@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test';
 
+import { ACTION_TOOLTIP_DELAY } from '../../src/components/ui/action-tooltip';
+
 import { expect, test } from './fixtures';
 
 const fixtureUrl = '/?fixture=long-transcript&compact-tools=true';
@@ -75,12 +77,7 @@ test('scrolls an expanded tool call as one payload', async ({ page }) => {
 
   const tool = page.locator('[data-message-id="fixture-verbose-tool"]');
   const disclosure = tool.locator('.activity-header');
-  const tooltip = page.locator('.ui-tooltip:visible');
-  await disclosure.hover();
-  await expect(tooltip).toHaveCount(1);
-  await expect(tooltip).toContainText(/^Expand .+ Details$/);
   await disclosure.click();
-  await expect(tooltip).toHaveCount(0);
 
   const details = tool.locator('.activity-details');
   const argumentsBody = details.locator('.activity-detail-body').nth(0);
@@ -129,6 +126,51 @@ test('scrolls an expanded tool call as one payload', async ({ page }) => {
   await expect
     .poll(() => resultBody.textContent())
     .toMatch(/RESULT_TAIL_SENTINEL$/);
+});
+
+test('discloses transcript activity without hover or keyboard hints', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto('/?fixture=long-transcript&showcase=true');
+  await expect(page.getByTestId('fixture-count')).toHaveText('13 messages');
+
+  const tooltip = page.locator('.ui-tooltip:visible');
+  for (const id of [
+    'fixture-tool-done',
+    'fixture-thinking-trace',
+    'fixture-skill-4998',
+  ]) {
+    await test.step(id, async () => {
+      const row = page.locator(`[data-message-id="${id}"]`);
+      const header = row.locator('.activity-header');
+      const details = row.locator('.activity-details');
+
+      const expectNoHints = async (): Promise<void> => {
+        await expect(header).not.toHaveAttribute('title');
+        await header.hover();
+        await page.clock.runFor(ACTION_TOOLTIP_DELAY + 50);
+        await expect(tooltip).toHaveCount(0);
+
+        await page.mouse.move(0, 0);
+        await page.keyboard.press('Tab');
+        await header.focus();
+        await expect(header.and(page.locator(':focus-visible'))).toBeFocused();
+        await page.clock.runFor(ACTION_TOOLTIP_DELAY + 50);
+        await expect(tooltip).toHaveCount(0);
+      };
+
+      await expect(header).toHaveAttribute('aria-expanded', 'false');
+      await expectNoHints();
+      await header.click();
+      await expect(header).toHaveAttribute('aria-expanded', 'true');
+      await expect(details).toBeVisible();
+      await expectNoHints();
+      await page.keyboard.press('Enter');
+      await expect(header).toHaveAttribute('aria-expanded', 'false');
+      await expect(details).toBeHidden();
+    });
+  }
 });
 
 test('expands an underfilled tool run and restores its geometry after a session switch', async ({
