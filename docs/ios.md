@@ -39,6 +39,8 @@ bun tauri ios build --target aarch64-sim --no-sign --features ios-ssh-smoke
 
 The CLI prints the archive or simulator `.app` path under `src-tauri/gen/apple/build/`. The Rust static library and embedded `dist/` are built through Xcode’s **Build Rust Code** phase. Build the device and simulator sequentially in a checkout; they share generated paths. Before repeating the simulator export, move aside the existing `src-tauri/gen/apple/build/arm64-sim/Tau.app`; the CLI does not overwrite it. Use the repo’s `bun tauri` launcher: it selects the SwiftPM backend required by the locked Rust–Swift bridge on Xcode 27. Install the simulator app with `xcrun simctl install booted <path-to-Tau.app>` and launch it with `xcrun simctl launch booted com.destiner.tau` (use the override if you supplied one).
 
+An unsigned simulator build can link and launch without being able to use its app-private Keychain. On the iOS 27 simulator, the `--no-sign` build was denied Keychain access and stopped before connecting. Use the signed device check below to verify the identity and SSH exchange; Tau never falls back to an ephemeral identity.
+
 The ordinary build has no Pi smoke exchange. The `ios-ssh-smoke` feature is opt-in and is intended for verification, not a permanent product control. Use the bundled Release path for install and offline checks, not `ios dev`, desktop `bun tauri dev`, or the browser fixtures. To run the iOS UI regression in Chromium with mocked native IPC (this does not exercise SSH):
 
 ```sh
