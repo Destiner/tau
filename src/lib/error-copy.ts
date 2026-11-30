@@ -28,8 +28,11 @@ const errorCopy = {
   projectOrder: 'The project order could not be saved. Try again.',
   remoteConnection:
     'Could not connect to the remote host. Check the SSH connection and try again.',
-  remoteConnectionUnavailableIos:
-    'Remote connections are unavailable in this version of Tau for iOS.',
+  iosSshSetup:
+    'Could not load the saved SSH setup. Enter it again or reopen this dialog to retry.',
+  iosSshKey:
+    'Could not access this device’s SSH key. Unlock the device and try again.',
+  iosSshCopy: 'Could not copy the public key. Try again.',
   remoteDirectory:
     'That remote directory could not be opened. Choose another directory or check its permissions.',
   remoteSessionUnavailable:

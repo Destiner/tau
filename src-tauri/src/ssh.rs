@@ -15,6 +15,9 @@ use std::{
 };
 use tauri::State;
 
+#[cfg(any(target_os = "ios", test))]
+mod embedded;
+
 const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const SSH_OUTPUT_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 const SSH_OPTIONS: [&str; 8] = [
@@ -298,6 +301,7 @@ fn normalize_ssh_arguments(words: Vec<String>) -> Result<Vec<String>, String> {
     Ok(options)
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub async fn probe_remote_project(
     telemetry: State<'_, Telemetry>,
@@ -310,6 +314,45 @@ pub async fn probe_remote_project(
     tauri::async_runtime::spawn_blocking(move || inspect_remote_directory(&connection_string, None))
         .await
         .map_err(|error| format!("Could not test the SSH connection: {error}"))?
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn probe_remote_project(
+    telemetry: State<'_, Telemetry>,
+    telemetry_context: Option<TraceContext>,
+    connection_string: String,
+    host_fingerprint: String,
+    working_directory: String,
+) -> Result<RemoteDirectoryListing, &'static str> {
+    let _span = telemetry_context
+        .as_ref()
+        .and_then(|context| telemetry.start_command_span(context, "probe_remote_project"));
+    embedded::setup::Setup::check(connection_string, host_fingerprint, working_directory).await
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn ios_ssh_public_key(
+    telemetry: State<'_, Telemetry>,
+    telemetry_context: Option<TraceContext>,
+) -> Result<String, &'static str> {
+    let _span = telemetry_context
+        .as_ref()
+        .and_then(|context| telemetry.start_command_span(context, "ios_ssh_public_key"));
+    embedded::setup::public_key().await
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn ios_ssh_setup(
+    telemetry: State<'_, Telemetry>,
+    telemetry_context: Option<TraceContext>,
+) -> Result<Option<embedded::setup::Setup>, &'static str> {
+    let _span = telemetry_context
+        .as_ref()
+        .and_then(|context| telemetry.start_command_span(context, "ios_ssh_setup"));
+    embedded::setup::read_setup()
 }
 
 #[tauri::command]
@@ -450,59 +493,111 @@ fn remote_directory_command(working_directory: Option<&str>) -> String {
     command
 }
 
+struct DirectoryListingLimits {
+    entries: usize,
+    expanded_bytes: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DirectoryListingError {
+    NotReported,
+    Incomplete,
+    TooLarge,
+}
+
 fn parse_directory_listing(
     connection_string: &str,
     output: &[u8],
 ) -> Result<RemoteDirectoryListing, String> {
-    let fields = output.split(|byte| *byte == 0).collect::<Vec<_>>();
-    let marker_index = fields
-        .iter()
-        .position(|field| field.ends_with(DIRECTORY_MARKER))
-        .ok_or_else(|| "SSH connected, but the remote directory was not reported.".to_string())?;
-    let host = fields
-        .get(marker_index + 1)
-        .map(|value| String::from_utf8_lossy(value).into_owned())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "Remote".into());
-    let working_directory = fields
-        .get(marker_index + 2)
-        .map(|value| String::from_utf8_lossy(value).into_owned())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "SSH connected, but the remote directory was not reported.".to_string())?;
-    let directory_start = marker_index + 3;
-    let directory_end = fields
-        .iter()
-        .skip(directory_start)
-        .position(|field| *field == DIRECTORY_END_MARKER)
-        .map(|index| directory_start + index)
-        .ok_or_else(|| {
-            "SSH connected, but the remote directory list was incomplete.".to_string()
-        })?;
-    let mut directories = fields[directory_start..directory_end]
-        .iter()
-        .filter_map(|value| {
-            let value = String::from_utf8_lossy(value);
-            let name = value.strip_prefix("./").unwrap_or(&value);
-            if name.is_empty() {
-                return None;
+    parse_directory_listing_with_limits(connection_string, output, None).map_err(|error| {
+        match error {
+            DirectoryListingError::NotReported => {
+                "SSH connected, but the remote directory was not reported."
             }
-            let path = if working_directory == "/" {
-                format!("/{name}")
-            } else {
-                format!("{working_directory}/{name}")
-            };
-            Some(RemoteDirectoryEntry {
-                name: name.into(),
-                path,
-            })
-        })
-        .collect::<Vec<_>>();
+            DirectoryListingError::Incomplete => {
+                "SSH connected, but the remote directory list was incomplete."
+            }
+            DirectoryListingError::TooLarge => "The remote directory listing is too large.",
+        }
+        .into()
+    })
+}
+
+fn parse_directory_listing_with_limits(
+    connection_string: &str,
+    output: &[u8],
+    limits: Option<DirectoryListingLimits>,
+) -> Result<RemoteDirectoryListing, DirectoryListingError> {
+    use DirectoryListingError::{Incomplete, NotReported, TooLarge};
+
+    let mut fields = output.split(|byte| *byte == 0);
+    fields
+        .find(|field| field.ends_with(DIRECTORY_MARKER))
+        .ok_or(NotReported)?;
+    let host = fields
+        .next()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(b"Remote");
+    let working_directory = fields
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or(NotReported)?;
+    if limits.as_ref().is_some_and(|limits| {
+        host.len() + working_directory.len() + connection_string.len() > limits.expanded_bytes
+    }) {
+        return Err(TooLarge);
+    }
+    let host = String::from_utf8_lossy(host);
+    let working_directory = String::from_utf8_lossy(working_directory);
+    let prefix = if working_directory == "/" {
+        ""
+    } else {
+        &working_directory
+    };
+    let end = fields
+        .clone()
+        .position(|field| field == DIRECTORY_END_MARKER)
+        .ok_or(Incomplete)?;
+    let mut directories = Vec::new();
+    let mut expanded_bytes = connection_string.len() + host.len() + working_directory.len();
+    if limits
+        .as_ref()
+        .is_some_and(|limits| expanded_bytes > limits.expanded_bytes)
+    {
+        return Err(TooLarge);
+    }
+    let path_prefix_bytes = prefix.len() + 1;
+    for field in fields.take(end) {
+        let name = field.strip_prefix(b"./").unwrap_or(field);
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(limits) = &limits {
+            if directories.len() >= limits.entries
+                || expanded_bytes + path_prefix_bytes + 2 * name.len() > limits.expanded_bytes
+            {
+                return Err(TooLarge);
+            }
+        }
+        let name = String::from_utf8_lossy(name);
+        if let Some(limits) = &limits {
+            // Lossy UTF-8 decoding can expand names, which occur in both fields.
+            expanded_bytes += path_prefix_bytes + 2 * name.len();
+            if expanded_bytes > limits.expanded_bytes {
+                return Err(TooLarge);
+            }
+        }
+        directories.push(RemoteDirectoryEntry {
+            path: format!("{prefix}/{name}"),
+            name: name.into_owned(),
+        });
+    }
     directories.sort_by_cached_key(|directory| directory.name.to_lowercase());
 
     Ok(RemoteDirectoryListing {
         connection_string: connection_string.into(),
-        working_directory,
-        host,
+        working_directory: working_directory.into_owned(),
+        host: host.into_owned(),
         directories,
     })
 }

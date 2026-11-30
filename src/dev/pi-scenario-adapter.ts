@@ -159,6 +159,14 @@ const ARCHIVED_SESSION = {
   path: `${PROJECT_PATH}/session-archived.jsonl`,
   name: 'Older archived work',
 };
+const iosSshPublicKey =
+  'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const iosSshSavedSetup = {
+  connectionString: 'dev@build.example -p 2222',
+  hostFingerprint: `SHA256:${'A'.repeat(43)}`,
+  workingDirectory: '/home/dev/Project Space',
+};
+
 const REQUIRED_NATIVE_COUNTS = {
   'reload-resources': {
     load_workspace: 1,
@@ -829,14 +837,65 @@ function installPiScenarioAdapter(scenarioName: string): void {
         count(command);
         return projectOpeningTarget(workspace);
       }
-      if (
-        isIosTarget &&
-        scenarioName === 'empty-workspace' &&
-        command === 'probe_remote_project'
-      ) {
-        requiredString(args, 'connectionString', command);
-        count(command);
-        return Promise.reject(new Error('Remote connections are unavailable.'));
+      if (isIosTarget && scenarioName === 'empty-workspace') {
+        if (command === 'ios_ssh_setup') {
+          count(command);
+          const mode = new URLSearchParams(window.location.search).get(
+            'ios-ssh-setup',
+          );
+          if (!mode) return null;
+          if (mode === 'delayed')
+            await new Promise((resolve) => setTimeout(resolve, 5_000));
+          return { ...iosSshSavedSetup };
+        }
+        if (command === 'ios_ssh_public_key') {
+          count(command);
+          return iosSshPublicKey;
+        }
+        if (command === 'plugin:clipboard-manager|write_text') {
+          requireEqual(
+            requiredString(args, 'text', command),
+            iosSshPublicKey,
+            command,
+          );
+          count(command);
+          return null;
+        }
+        if (command === 'probe_remote_project') {
+          requireEqual(
+            requiredString(args, 'connectionString', command),
+            iosSshSavedSetup.connectionString,
+            `${command}.connectionString`,
+          );
+          requireEqual(
+            requiredString(args, 'workingDirectory', command),
+            iosSshSavedSetup.workingDirectory,
+            `${command}.workingDirectory`,
+          );
+          const attempt = count(command);
+          const expectedPin =
+            attempt === 1
+              ? `SHA256:${'B'.repeat(42)}A`
+              : iosSshSavedSetup.hostFingerprint;
+          requireEqual(
+            requiredString(args, 'hostFingerprint', command),
+            expectedPin,
+            `${command}.hostFingerprint`,
+          );
+          if (attempt === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 5_000));
+            return Promise.reject('ios_ssh_host_key');
+          }
+          if (attempt === 2)
+            return Promise.reject('invalid args: fixture framework detail');
+          if (attempt === 3) return Promise.reject('ios_ssh_directory_size');
+          return {
+            connectionString: iosSshSavedSetup.connectionString,
+            host: 'build.example',
+            workingDirectory: '/srv/Project Space',
+            directories: [{ name: 'src', path: '/srv/Project Space/src' }],
+          };
+        }
       }
       if (
         (command === 'probe_remote_project' ||

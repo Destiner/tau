@@ -4,7 +4,9 @@
     :title="
       step === 'connection'
         ? 'SSH Connection'
-        : 'Choose Remote Working Directory'
+        : isIosTarget
+          ? 'Remote Working Directory'
+          : 'Choose Remote Working Directory'
     "
     width="md"
     :busy="connecting"
@@ -12,33 +14,135 @@
   >
     <form
       v-if="step === 'connection'"
+      id="remote-connection-form"
       class="remote-connection-form"
       @keydown="handleConnectionKeydown"
       @submit.prevent="submitConnection"
     >
+      <label
+        v-if="isIosTarget"
+        for="remote-connection-destination"
+        class="remote-ios-label"
+        >SSH Connection String</label
+      >
       <UiContextMenu
         :items="() => textFieldItems(() => connectionInput?.input)"
       >
         <UiInput
+          id="remote-connection-destination"
           ref="connectionInput"
-          v-model="connectionString"
+          :model-value="connectionString"
           :class="{ 'remote-ios-input': isIosTarget }"
           variant="mono"
-          :error="Boolean(connectionError)"
+          :error="destinationInvalid"
           type="text"
           inputmode="text"
           autocomplete="off"
           autocapitalize="off"
+          :autocorrect="isIosTarget ? 'off' : undefined"
           spellcheck="false"
-          placeholder="ssh user@example -p 1234"
-          aria-label="SSH Connection String"
-          :aria-describedby="
-            connectionError ? 'remote-connection-error' : undefined
+          :placeholder="
+            isIosTarget ? 'user@example -p 1234' : 'ssh user@example -p 1234'
           "
-          :aria-invalid="Boolean(connectionError)"
+          :aria-label="isIosTarget ? undefined : 'SSH Connection String'"
+          :aria-describedby="
+            destinationInvalid ? 'remote-connection-error' : undefined
+          "
+          :aria-invalid="destinationInvalid"
           :readonly="connecting || mode === 'retry'"
+          @update:model-value="updateDestination"
         />
       </UiContextMenu>
+      <template v-if="isIosTarget">
+        <label class="remote-ios-label">
+          Host Fingerprint
+          <UiInput
+            v-model="hostFingerprint"
+            class="remote-ios-input"
+            variant="mono"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="SHA256:…"
+            :readonly="connecting"
+            :error="fieldInvalid('fingerprint')"
+            :aria-invalid="fieldInvalid('fingerprint')"
+            :aria-describedby="
+              fieldInvalid('fingerprint')
+                ? 'remote-fingerprint-help remote-connection-error'
+                : 'remote-fingerprint-help'
+            "
+          />
+        </label>
+        <p
+          id="remote-fingerprint-help"
+          class="remote-ios-help"
+        >
+          Verify the host’s Ed25519 fingerprint from a trusted source, such as
+          the server console.
+        </p>
+        <label class="remote-ios-label">
+          Remote Directory
+          <UiInput
+            v-model="requestedDirectory"
+            class="remote-ios-input"
+            variant="mono"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="/home/user/project"
+            :readonly="connecting"
+            :error="fieldInvalid('directory')"
+            :aria-invalid="fieldInvalid('directory')"
+            :aria-describedby="
+              fieldInvalid('directory') ? 'remote-connection-error' : undefined
+            "
+          />
+        </label>
+        <div class="remote-ios-key">
+          <UiButton
+            :label="keyPending ? 'Copying…' : 'Copy Public Key'"
+            class="remote-ios-action"
+            :aria-disabled="keyPending || connecting || undefined"
+            :tooltip="keyPending || connecting ? false : undefined"
+            @click="copyPublicKey"
+          />
+          <p class="remote-ios-help">
+            Add this device’s public key to the remote user’s
+            <code>authorized_keys</code>.
+          </p>
+        </div>
+        <p
+          v-if="keyError"
+          class="remote-dialog-error"
+          role="alert"
+        >
+          {{ keyError }}
+        </p>
+        <p
+          v-if="keyCopied"
+          class="remote-ios-help"
+          role="status"
+        >
+          Public key copied.
+        </p>
+        <p
+          v-if="setupPending"
+          class="remote-ios-help"
+          role="status"
+        >
+          Loading saved SSH setup…
+        </p>
+        <p
+          v-if="setupError"
+          class="remote-dialog-error"
+          role="alert"
+        >
+          {{ setupError }}
+        </p>
+      </template>
       <p
         v-if="connectionError"
         id="remote-connection-error"
@@ -48,7 +152,7 @@
         {{ connectionError }}
       </p>
       <ul
-        v-if="mode === 'add' && recentDestinations.length"
+        v-if="!isIosTarget && mode === 'add' && recentDestinations.length"
         ref="recentList"
         class="remote-recent-list"
         role="list"
@@ -84,7 +188,7 @@
         </li>
       </ul>
       <p
-        v-if="mode === 'add' && forgetError"
+        v-if="!isIosTarget && mode === 'add' && forgetError"
         class="remote-dialog-error"
         role="alert"
       >
@@ -92,6 +196,31 @@
       </p>
     </form>
 
+    <div
+      v-else-if="isIosTarget"
+      class="remote-ios-result"
+    >
+      <p class="remote-ios-path">{{ workingDirectory }}</p>
+      <ul
+        v-if="directories.length"
+        class="remote-ios-directories"
+        aria-label="Remote subdirectories"
+        role="list"
+      >
+        <li
+          v-for="directory in directories"
+          :key="directory.path"
+        >
+          {{ directory.name }}
+        </li>
+      </ul>
+      <p
+        v-else
+        class="remote-ios-help"
+      >
+        No subdirectories.
+      </p>
+    </div>
     <div
       v-else
       class="remote-directory-dialog"
@@ -158,20 +287,38 @@
       #footer
     >
       <UiButton
-        label="Cancel"
+        ref="dismissButton"
+        :label="step === 'connection' ? 'Cancel' : 'Close'"
         size="md"
         :disabled="connecting"
         @click="cancel"
+      />
+      <UiButton
+        v-if="step === 'connection'"
+        type="submit"
+        form="remote-connection-form"
+        variant="primary"
+        :label="connecting ? 'Checking…' : 'Connect'"
+        class="remote-ios-action"
+        size="md"
+        :aria-disabled="connecting || undefined"
+        :tooltip="connecting ? false : undefined"
       />
     </template>
   </UiDialog>
 </template>
 
 <script setup lang="ts">
+import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { computed, nextTick, ref, watch } from 'vue';
 
-import type { SshDestination } from '../composables/state';
+import type {
+  RemoteDirectoryListing,
+  SshDestination,
+} from '../composables/state';
+import { errorCopy } from '../lib/error-copy';
 import isIosTarget from '../lib/native-target';
+import { invokeTraced } from '../lib/telemetry';
 import textFieldItems from '../lib/text-menu';
 
 import UiButton from './ui/UiButton.vue';
@@ -192,6 +339,10 @@ const open = defineModel<boolean>('open', { default: false });
 const connectionString = defineModel<string>('connectionString', {
   default: '',
 });
+const hostFingerprint = defineModel<string>('hostFingerprint', { default: '' });
+const requestedDirectory = defineModel<string>('requestedDirectory', {
+  default: '',
+});
 const directoryFilter = defineModel<string>('directoryFilter', { default: '' });
 const selectedIndex = defineModel<number>('selectedIndex', { default: 0 });
 
@@ -200,8 +351,13 @@ const props = withDefaults(
     step: 'connection' | 'directory';
     mode: 'add' | 'retry';
     connectionError: string;
+    connectionErrorField?: '' | 'destination' | 'fingerprint' | 'directory';
     connecting: boolean;
     directoryOptions: RemoteDirectoryOption[];
+    workingDirectory?: string;
+    directories?: RemoteDirectoryListing['directories'];
+    setupPending?: boolean;
+    setupError?: string;
     recentDestinations?: SshDestination[];
     forgetPending?: boolean;
     forgetError?: string;
@@ -209,6 +365,10 @@ const props = withDefaults(
   }>(),
   {
     recentDestinations: () => [],
+    connectionErrorField: '',
+    workingDirectory: '',
+    directories: () => [],
+    setupError: '',
     forgetError: '',
     returnFocus: undefined,
   },
@@ -221,8 +381,21 @@ const emit = defineEmits<{
   'forget-destination': [destination: SshDestination];
 }>();
 
+const destinationInvalid = computed(() =>
+  isIosTarget ? fieldInvalid('destination') : Boolean(props.connectionError),
+);
+function fieldInvalid(
+  field: 'destination' | 'fingerprint' | 'directory',
+): boolean {
+  return Boolean(props.connectionError && props.connectionErrorField === field);
+}
 const connectionInput = ref<InstanceType<typeof UiInput>>();
 const directoryFilterInput = ref<InstanceType<typeof UiInput>>();
+const dismissButton = ref<InstanceType<typeof UiButton>>();
+const keyPending = ref(false);
+const keyCopied = ref(false);
+const keyError = ref('');
+let keyRevision = 0;
 const recentList = ref<HTMLUListElement>();
 const recentActionsDisabled = computed(
   () => props.connecting || props.forgetPending,
@@ -233,6 +406,10 @@ watch(
   () => [open.value, props.mode, props.step],
   () => {
     forgetOrigin = undefined;
+    keyRevision += 1;
+    keyPending.value = false;
+    keyCopied.value = false;
+    keyError.value = '';
   },
   { flush: 'sync' },
 );
@@ -243,6 +420,7 @@ watch(
     if (!isOpen) return;
     void nextTick(() => {
       if (step === 'connection') connectionInput.value?.input?.focus();
+      else if (isIosTarget) dismissButton.value?.button?.focus();
       else directoryFilterInput.value?.input?.focus();
     });
   },
@@ -298,8 +476,39 @@ function forgetDestination(
   emit('forget-destination', destination);
 }
 
+async function copyPublicKey(): Promise<void> {
+  if (keyPending.value || props.connecting) return;
+  const revision = keyRevision;
+  keyPending.value = true;
+  keyCopied.value = false;
+  keyError.value = '';
+  let failureCopy: string = errorCopy.iosSshKey;
+  try {
+    const result = await invokeTraced<string>('ios_ssh_public_key');
+    if (revision !== keyRevision) return;
+    const publicKey = typeof result === 'string' ? result.trim() : '';
+    if (!/^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [^\r\n]+)?$/.test(publicKey)) {
+      keyError.value = failureCopy;
+      return;
+    }
+    failureCopy = errorCopy.iosSshCopy;
+    await writeText(publicKey);
+    if (revision === keyRevision) keyCopied.value = true;
+  } catch {
+    if (revision === keyRevision) keyError.value = failureCopy;
+  } finally {
+    if (revision === keyRevision) keyPending.value = false;
+  }
+}
+
 function cancel(): void {
   open.value = false;
+}
+
+function updateDestination(value: string): void {
+  if (isIosTarget && value.trim() !== connectionString.value.trim())
+    hostFingerprint.value = '';
+  connectionString.value = value;
 }
 
 function submitConnection(): void {
@@ -328,7 +537,12 @@ function handleConnectionKeydown(event: KeyboardEvent): void {
     !event.isComposing
   ) {
     event.preventDefault();
-    if (event.target === connectionInput.value?.input) submitConnection();
+    if (
+      event.target === connectionInput.value?.input ||
+      (isIosTarget && event.target instanceof HTMLInputElement)
+    ) {
+      submitConnection();
+    }
   }
   handleRecentKeys(event);
 }
@@ -428,6 +642,48 @@ function scrollSelected(): void {
 /* Prevent the iOS focus zoom from moving the dialog's actions offscreen. */
 .remote-ios-input {
   --text-sm: 16px;
+}
+
+.remote-ios-label {
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  gap: 4px;
+  font-size: var(--text-sm);
+}
+
+.remote-ios-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-ui);
+}
+
+.remote-ios-key {
+  display: flex;
+  align-items: center;
+  margin-top: 4px;
+  gap: 8px;
+}
+
+.remote-ios-action[aria-disabled='true'] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.remote-ios-path,
+.remote-ios-directories {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--text-sm);
+  user-select: text;
+}
+
+.remote-ios-directories {
+  padding: 4px 0 0;
+  color: var(--muted);
+  list-style: none;
 }
 
 .remote-directory-dialog {

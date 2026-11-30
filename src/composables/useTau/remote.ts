@@ -1,3 +1,5 @@
+import { watch } from 'vue';
+
 import { errorCopy } from '../../lib/error-copy';
 import isIosTarget from '../../lib/native-target';
 import {
@@ -33,8 +35,56 @@ import {
 import { mergeImportedProject } from './projects';
 import { writeWorkspace } from './workspace-writes';
 
+interface IosSshSetup {
+  connectionString: string;
+  hostFingerprint: string;
+  workingDirectory: string;
+}
+
+const iosSshErrors = new Map<string, string>([
+  [
+    'ios_ssh_destination',
+    'Enter an SSH destination as user@host, with an optional -p PORT.',
+  ],
+  ['ios_ssh_fingerprint', 'Enter the host’s Ed25519 SHA256 fingerprint.'],
+  ['ios_ssh_directory', errorCopy.remoteDirectory],
+  [
+    'ios_ssh_directory_size',
+    'This remote directory listing is too large. Enter a narrower directory path and try again.',
+  ],
+  [
+    'ios_ssh_host_key',
+    'The host key could not be verified. Compare the Ed25519 fingerprint with a trusted source before trying again.',
+  ],
+  ['ios_ssh_identity', errorCopy.iosSshKey],
+  [
+    'ios_ssh_auth',
+    'The host rejected this device’s key. Add the public key to the remote user’s authorized_keys and try again.',
+  ],
+  ['ios_ssh_connection', errorCopy.remoteConnection],
+  [
+    'ios_ssh_pi',
+    'Pi did not respond. Check that Pi runs in the remote user’s login shell and try again.',
+  ],
+]);
+
 let dialogRevision = 0;
 let openingIntent = 0;
+let needsIosSetup = true;
+
+if (isIosTarget) {
+  watch(
+    () => [
+      state.remoteConnectionString,
+      state.remoteHostFingerprint,
+      state.remoteRequestedDirectory,
+    ],
+    () => {
+      needsIosSetup = false;
+    },
+    { flush: 'sync' },
+  );
+}
 function dialogOwner(): () => boolean {
   const revision = dialogRevision;
   const lifecycle = currentLifecycle();
@@ -53,12 +103,35 @@ function openRemoteProjectDialog(): void {
   clearRemoteRetry();
   state.remoteDialogMode = 'add';
   state.remoteDialogStep = 'connection';
-  state.remoteConnectionString = '';
+  if (!isIosTarget) state.remoteConnectionString = '';
+  state.remoteSetupError = '';
+  state.remoteSetupPending = false;
   state.remoteConnectionError = '';
   state.remoteForgetError = '';
   state.remoteConnecting = false;
   clearRemoteDirectoryBrowser();
   state.remoteDialogOpen = true;
+  if (isIosTarget && needsIosSetup) void loadIosSshSetup();
+}
+
+async function loadIosSshSetup(): Promise<void> {
+  const ownsDialog = dialogOwner();
+  state.remoteSetupPending = true;
+  try {
+    const setup = await invokeTraced<IosSshSetup | null>('ios_ssh_setup');
+    if (!ownsDialog() || !needsIosSetup) return;
+    needsIosSetup = false;
+    if (setup) {
+      state.remoteConnectionString = setup.connectionString;
+      state.remoteHostFingerprint = setup.hostFingerprint;
+      state.remoteRequestedDirectory = setup.workingDirectory;
+    }
+  } catch {
+    if (ownsDialog() && needsIosSetup)
+      state.remoteSetupError = errorCopy.iosSshSetup;
+  } finally {
+    if (ownsDialog()) state.remoteSetupPending = false;
+  }
 }
 
 function closeRemoteProjectDialog(): void {
@@ -80,6 +153,7 @@ function closeRemoteProjectDialog(): void {
 
 function canUseRecentSshDestination(destination: SshDestination): boolean {
   return (
+    !isIosTarget &&
     !projectActionsDisabled.value &&
     state.remoteDialogOpen &&
     state.remoteDialogMode === 'add' &&
@@ -143,7 +217,7 @@ async function submitRemoteConnection(): Promise<void> {
     return;
   }
   if (state.remoteDialogMode === 'retry') {
-    await retryRemoteConnection();
+    if (!isIosTarget) await retryRemoteConnection();
     return;
   }
   if (state.remoteForgetPending) return;
@@ -151,26 +225,59 @@ async function submitRemoteConnection(): Promise<void> {
 
   const connectionString = state.remoteConnectionString.trim();
   if (!connectionString) {
+    state.remoteConnectionErrorField = 'destination';
     state.remoteConnectionError = 'Enter an SSH connection string.';
     return;
+  }
+  const args: Record<string, string> = { connectionString };
+  if (isIosTarget) {
+    const hostFingerprint = state.remoteHostFingerprint.trim();
+    if (!/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostFingerprint)) {
+      state.remoteConnectionErrorField = 'fingerprint';
+      state.remoteConnectionError =
+        'Enter the host’s Ed25519 SHA256 fingerprint.';
+      return;
+    }
+    const workingDirectory = state.remoteRequestedDirectory;
+    if (!workingDirectory.startsWith('/')) {
+      state.remoteConnectionErrorField = 'directory';
+      state.remoteConnectionError = 'Enter an absolute remote directory path.';
+      return;
+    }
+    Object.assign(args, { hostFingerprint, workingDirectory });
   }
   const ownsDialog = dialogOwner();
   state.remoteConnecting = true;
   state.remoteConnectionError = '';
+  state.remoteConnectionErrorField = '';
+  state.remoteSetupError = '';
   try {
     const listing = await invokeTraced<RemoteDirectoryListing>(
       'probe_remote_project',
-      { connectionString },
+      args,
     );
     if (!ownsDialog()) return;
-    applyRemoteDirectoryListing(listing, true);
-    state.remoteConnectionString = listing.connectionString;
+    if (isIosTarget) {
+      state.remoteWorkingDirectory = listing.workingDirectory;
+      state.remoteDirectories = listing.directories;
+    } else {
+      applyRemoteDirectoryListing(listing, true);
+    }
     state.remoteDialogStep = 'directory';
-  } catch {
+  } catch (error) {
     if (ownsDialog()) {
-      state.remoteConnectionError = isIosTarget
-        ? errorCopy.remoteConnectionUnavailableIos
-        : errorCopy.remoteConnection;
+      state.remoteConnectionError =
+        (isIosTarget && typeof error === 'string' && iosSshErrors.get(error)) ||
+        errorCopy.remoteConnection;
+      if (isIosTarget && error === 'ios_ssh_destination')
+        state.remoteConnectionErrorField = 'destination';
+      if (
+        isIosTarget &&
+        (error === 'ios_ssh_fingerprint' || error === 'ios_ssh_host_key')
+      )
+        state.remoteConnectionErrorField = 'fingerprint';
+      if (isIosTarget && error === 'ios_ssh_directory')
+        state.remoteConnectionErrorField = 'directory';
     }
   } finally {
     if (ownsDialog()) state.remoteConnecting = false;
@@ -188,6 +295,7 @@ function createRemote(activateProject: (project: ProjectSummary) => void): {
     choice: RemoteDirectoryChoice,
   ): Promise<void> {
     if (
+      isIosTarget ||
       projectActionsDisabled.value ||
       !state.remoteDialogOpen ||
       state.remoteDialogMode !== 'add' ||
