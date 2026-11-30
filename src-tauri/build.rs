@@ -10,7 +10,8 @@ const DEV_ICON_PATHS: [&str; 5] = [
 ];
 
 fn main() {
-    if tauri_build::is_dev() {
+    let target_os = env::var("CARGO_CFG_TARGET_OS").expect("missing Cargo target OS");
+    if tauri_build::is_dev() && !matches!(target_os.as_str(), "ios" | "android") {
         configure_dev_profile();
     }
     tauri_build::build()

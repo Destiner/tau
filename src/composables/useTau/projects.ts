@@ -1,6 +1,7 @@
 import { open } from '@tauri-apps/plugin-dialog';
 
 import { errorCopy } from '../../lib/error-copy';
+import isIosTarget from '../../lib/native-target';
 import {
   removeProjectUiState,
   stopControllerProcess,
@@ -80,7 +81,7 @@ function createProjects(
   }
 
   async function addLocalProject(): Promise<void> {
-    if (projectActionsDisabled.value || localOpening) return;
+    if (isIosTarget || projectActionsDisabled.value || localOpening) return;
     const intent = beginNavigation();
     localOpening = true;
     let selection: string | null;

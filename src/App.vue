@@ -78,8 +78,8 @@
           class="first-run-preparing"
           role="status"
         >
-          <UiSpinner label="Preparing Pi" />
-          <span>Preparing Pi</span>
+          <UiSpinner :label="preparationLabel" />
+          <span>{{ preparationLabel }}</span>
         </div>
         <template v-if="workspaceIsEmpty">
           <div class="first-run-version">
@@ -88,6 +88,7 @@
           </div>
           <div class="first-run-actions">
             <UiButton
+              v-if="!isIosTarget"
               ref="firstRunLocalProjectButton"
               label="Open Local Project"
               variant="ghost"
@@ -99,6 +100,8 @@
               label="Open Remote Project"
               variant="ghost"
               size="md"
+              :class="{ 'first-run-touch-action': isIosTarget }"
+              :tooltip="isIosTarget ? false : undefined"
               @click="openRemoteProjectDialog"
             />
           </div>
@@ -293,6 +296,7 @@
       @confirm="confirmProjectRemoval"
     />
     <QuitConfirmation
+      v-if="!isIosTarget"
       :open="quitRequest !== null"
       :session-count="quitSessionCount"
       :busy="quitBusy"
@@ -389,6 +393,7 @@ import {
 } from './lib/app-commands/binding';
 import { paletteLayerOpen } from './lib/app-commands/surface';
 import appVersion from './lib/app-version';
+import isIosTarget from './lib/native-target';
 import { recoverReload } from './lib/pi/runtime/reload';
 import {
   preferredSessionPickerId,
@@ -406,6 +411,7 @@ const FULLSCREEN_VIEWER_STATE_EVENT = 'tau:fullscreen-viewer-state';
 
 const LOADING_INDICATOR_DELAY_MS = 200;
 const PREPARATION_INDICATOR_DELAY_MS = 200;
+const preparationLabel = isIosTarget ? 'Loading workspace' : 'Preparing Pi';
 const EDITABLE_SELECTOR = 'input, textarea, select';
 
 interface QuitRequest {
@@ -807,12 +813,16 @@ register(
   'Session',
 );
 const firstRunProjectMenuItems = [
-  {
-    label: 'Open Local Project',
-    run: (): void => {
-      void commands.dispatch('project.openLocal', context());
-    },
-  },
+  ...(!isIosTarget
+    ? [
+        {
+          label: 'Open Local Project',
+          run: (): void => {
+            void commands.dispatch('project.openLocal', context());
+          },
+        },
+      ]
+    : []),
   {
     label: 'Open Remote Project',
     run: (): void => {
@@ -831,14 +841,16 @@ register(
   },
   'Project',
 );
-register(
-  'project.openLocal',
-  'Open Local Project',
-  'Mod+Shift+O',
-  safe,
-  () => addLocalProject(),
-  'Project',
-);
+if (!isIosTarget) {
+  register(
+    'project.openLocal',
+    'Open Local Project',
+    'Mod+Shift+O',
+    safe,
+    () => addLocalProject(),
+    'Project',
+  );
+}
 register(
   'project.openRemote',
   'Open Remote Project',
@@ -1133,22 +1145,24 @@ register(
   () => messageQueue.value?.openReview(),
   'Composer',
 );
-register(
-  'app.updates',
-  'Show Update Status',
-  undefined,
-  (ctx) => safe(ctx) && !workspaceShellVisible.value,
-  () => projectSidebar.value?.openUpdateStatus(),
-  'App',
-);
-register(
-  'app.checkUpdates',
-  'Check for Updates',
-  undefined,
-  (ctx) => safe(ctx) && !workspaceShellVisible.value,
-  () => update.check(true),
-  'App',
-);
+if (!isIosTarget) {
+  register(
+    'app.updates',
+    'Show Update Status',
+    undefined,
+    (ctx) => safe(ctx) && !workspaceShellVisible.value,
+    () => projectSidebar.value?.openUpdateStatus(),
+    'App',
+  );
+  register(
+    'app.checkUpdates',
+    'Check for Updates',
+    undefined,
+    (ctx) => safe(ctx) && !workspaceShellVisible.value,
+    () => update.check(true),
+    'App',
+  );
+}
 register(
   'app.reportIssue',
   'Report an Issue',
@@ -1157,16 +1171,18 @@ register(
   () => projectSidebar.value?.openIssueReporter(),
   'App',
 );
-register(
-  'app.quit',
-  'Quit Tau',
-  'Mod+Q',
-  (ctx) => !ctx.blocked,
-  async () => {
-    await invokeTraced('request_quit');
-  },
-  'App',
-);
+if (!isIosTarget) {
+  register(
+    'app.quit',
+    'Quit Tau',
+    'Mod+Q',
+    (ctx) => !ctx.blocked,
+    async () => {
+      await invokeTraced('request_quit');
+    },
+    'App',
+  );
+}
 register(
   'history.load',
   'Load Earlier Messages',
@@ -1546,22 +1562,26 @@ const remoteDirectoryOptions = computed(() => {
   });
 });
 
-watch(
-  () => !workspaceShellVisible.value,
-  (available) => {
-    update.setInteractiveAvailable(available);
-    void invokeTraced('set_check_for_updates_menu_enabled', {
-      enabled: available,
-    }).catch(() => undefined);
-  },
-  { immediate: true, flush: 'sync' },
-);
+if (!isIosTarget) {
+  watch(
+    () => !workspaceShellVisible.value,
+    (available) => {
+      update.setInteractiveAvailable(available);
+      void invokeTraced('set_check_for_updates_menu_enabled', {
+        enabled: available,
+      }).catch(() => undefined);
+    },
+    { immediate: true, flush: 'sync' },
+  );
+}
 
 onMounted(() => {
-  update.initialize();
+  if (!isIosTarget) update.initialize();
   void initialize();
-  void watchWindowFocus();
-  void watchMenuActions();
+  if (!isIosTarget) {
+    void watchWindowFocus();
+    void watchMenuActions();
+  }
   document.addEventListener('contextmenu', handleDocumentContextMenu);
   document.addEventListener('keydown', handleDocumentKeydown);
   window.addEventListener('keydown', handlePaletteEscape, true);
@@ -1572,7 +1592,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   paletteLayerOpen.value = false;
-  update.dispose();
+  if (!isIosTarget) update.dispose();
   dispose();
   clearTimeout(loadingIndicatorTimer);
   clearTimeout(preparationIndicatorTimer);
@@ -1601,11 +1621,18 @@ watch(
   { immediate: true },
 );
 
+function firstRunFocusTarget(): HTMLButtonElement | undefined {
+  return (
+    firstRunLocalProjectButton.value?.button ??
+    firstRunRemoteProjectButton.value?.button
+  );
+}
+
 watch(workspaceIsEmpty, (empty) => {
   if (!empty) return;
   void nextTick(() => {
-    if (!navigationBlockingSurface())
-      firstRunLocalProjectButton.value?.button?.focus();
+    if (!paletteOpen.value && !navigationBlockingSurface())
+      firstRunFocusTarget()?.focus();
   });
 });
 
@@ -1779,7 +1806,7 @@ function feedbackReturnFocus(): HTMLElement | undefined {
   if (previous?.isConnected) return previous;
   return (
     composerBar.value?.input ??
-    firstRunLocalProjectButton.value?.button ??
+    firstRunFocusTarget() ??
     projectSidebar.value?.openProjectButton
   );
 }
@@ -1832,7 +1859,7 @@ function projectTrustReturnFocus(): HTMLElement | undefined {
     [
       projectTrustOrigin(),
       composerBar.value?.input,
-      firstRunLocalProjectButton.value?.button,
+      firstRunFocusTarget(),
       projectSidebar.value?.openProjectButton,
     ].find((control) => control?.isConnected && !control.matches(':disabled'))
   );
@@ -1864,7 +1891,7 @@ function projectRenameReturnFocus(): HTMLElement | undefined {
     [
       renameOrigin,
       composerBar.value?.input,
-      firstRunLocalProjectButton.value?.button,
+      firstRunFocusTarget(),
       projectSidebar.value?.openProjectButton,
     ].find(
       (control) =>
@@ -1897,7 +1924,7 @@ function projectRemovalReturnFocus(): HTMLElement | undefined {
     return removalOrigin;
   return [
     composerBar.value?.input,
-    firstRunLocalProjectButton.value?.button,
+    firstRunFocusTarget(),
     projectSidebar.value?.openProjectButton,
   ].find(
     (control) => control?.isConnected && control.matches(':not(:disabled)'),
@@ -1910,7 +1937,8 @@ function remoteDialogReturnFocus(): HTMLElement | undefined {
   }
   return (
     firstRunRemoteProjectButton.value?.button ??
-    projectSidebar.value?.openProjectButton
+    projectSidebar.value?.openProjectButton ??
+    firstRunProjectTrigger.value?.button
   );
 }
 
@@ -2157,7 +2185,8 @@ function handleDocumentKeydown(event: KeyboardEvent): void {
     const binding = bindings.find(
       ({ shortcut }) =>
         shortcutMatches(event, shortcut, platform) &&
-        (!['Mod+N', 'Mod+Q'].includes(shortcut) ||
+        (isIosTarget ||
+          !['Mod+N', 'Mod+Q'].includes(shortcut) ||
           !('__TAURI_INTERNALS__' in window)),
     );
     if (binding) {
@@ -2197,6 +2226,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 function handleTitlebarMouseDown(event: MouseEvent): void {
   if (
+    isIosTarget ||
     event.button !== 0 ||
     event.detail > 1 ||
     isTitlebarControl(event.target)
@@ -2209,7 +2239,8 @@ function handleTitlebarMouseDown(event: MouseEvent): void {
 }
 
 function handleTitlebarDoubleClick(event: MouseEvent): void {
-  if (event.button !== 0 || isTitlebarControl(event.target)) return;
+  if (isIosTarget || event.button !== 0 || isTitlebarControl(event.target))
+    return;
   event.preventDefault();
   void getCurrentWindow()
     .toggleMaximize()
@@ -2331,6 +2362,11 @@ function isTitlebarControl(target: EventTarget | null): boolean {
 .first-run-actions {
   display: flex;
   gap: 2px;
+}
+
+/* Keep the first tap a native button click, not a double-tap zoom gesture. */
+.first-run-touch-action {
+  touch-action: manipulation;
 }
 
 .first-run-preparing {

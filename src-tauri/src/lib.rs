@@ -1,40 +1,39 @@
 mod admin;
 mod cloud;
-#[cfg(any(dev, test))]
+#[cfg(all(desktop, any(dev, test)))]
 mod dev_workspace;
 mod feedback;
 mod file_preview;
+mod host_process;
 mod models;
 mod pi;
 mod pi_helper;
 mod profile;
+#[cfg(desktop)]
 mod quit;
 mod saved_transcript;
 mod settings;
 mod ssh;
 mod storage;
 mod telemetry;
+#[cfg(desktop)]
 mod update;
 
-use std::time::Duration;
-
-use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::window::Color;
-use tauri::{AppHandle, Emitter, Manager, Runtime, Theme, WebviewWindow, WindowEvent};
-#[cfg(not(dev))]
+use tauri::Manager;
+#[cfg(all(desktop, not(dev)))]
 use tauri_plugin_window_state::StateFlags;
+#[cfg(desktop)]
+use {
+    std::time::Duration,
+    tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    tauri::window::Color,
+    tauri::{AppHandle, Emitter, Runtime, Theme, WebviewWindow, WindowEvent},
+};
 
-const NEW_SESSION_MENU_ID: &str = "tau-new-session";
-const NEW_SESSION_EVENT: &str = "tau://new-session";
-
-const LIGHT_CANVAS: Color = Color(252, 252, 252, 255);
-const DARK_CANVAS: Color = Color(16, 20, 28, 255);
-
+#[cfg(desktop)]
 pub fn update_swap_helper_exit_code() -> Option<i32> {
     update::swap_helper_exit_code()
 }
-
-const REVEAL_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -52,17 +51,19 @@ pub fn run() {
         .manage(pi::PiState::default())
         .manage(pi::project_trust::ProjectTrustState::default())
         .manage(file_preview::FilePreviewState::default())
-        .manage(quit::QuitState::default())
-        .manage(update::UpdateState::default())
         .manage(telemetry)
         .manage(cloud)
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(desktop)]
+    let builder = builder
+        .manage(quit::QuitState::default())
+        .manage(update::UpdateState::default())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(update::plugin());
     // Development windows start fresh; the plugin otherwise writes geometry
     // to one shared app-config file, independently of Tau's workspace store.
-    #[cfg(not(dev))]
+    #[cfg(all(desktop, not(dev)))]
     let builder = builder.plugin(
         tauri_plugin_window_state::Builder::default()
             .with_state_flags(
@@ -75,11 +76,12 @@ pub fn run() {
     );
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
-    #[cfg(dev)]
+    #[cfg(all(desktop, dev))]
     for window in &mut context.config_mut().app.windows {
         window.incognito = true;
     }
-    let app = builder
+    #[cfg(desktop)]
+    let builder = builder
         .menu(build_menu)
         .on_menu_event(|app, event| {
             if event.id() == NEW_SESSION_MENU_ID {
@@ -106,11 +108,14 @@ pub fn run() {
                 reveal_window_eventually(window);
             }
             Ok(())
-        })
+        });
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             admin::read_admin_mode,
             admin::set_admin_mode,
+            #[cfg(desktop)]
             admin::get_dismissed_update_version,
+            #[cfg(desktop)]
             admin::set_dismissed_update_version,
             feedback::submit_issue_report,
             cloud::read_cloud_connections,
@@ -128,8 +133,11 @@ pub fn run() {
             pi::start_pi,
             pi::start_pi_remote,
             pi::stop_pi,
+            #[cfg(desktop)]
             quit::request_quit,
+            #[cfg(desktop)]
             quit::pending_quit_request,
+            #[cfg(desktop)]
             quit::resolve_quit_request,
             saved_transcript::read_saved_transcript,
             saved_transcript::cancel_saved_transcript,
@@ -151,12 +159,19 @@ pub fn run() {
             storage::set_project_collapsed,
             storage::unarchive_session,
             telemetry::ingest::ingest_telemetry,
+            #[cfg(desktop)]
             update::update_snapshot,
+            #[cfg(desktop)]
             update::set_check_for_updates_menu_enabled,
+            #[cfg(desktop)]
             update::check_for_update,
+            #[cfg(desktop)]
             update::download_update,
+            #[cfg(desktop)]
             update::request_update_restart,
+            #[cfg(desktop)]
             update::install_update,
+            #[cfg(desktop)]
             update::restart_after_update,
         ])
         .build(context)
@@ -178,28 +193,36 @@ pub fn run() {
     });
 }
 
+#[cfg(desktop)]
+const NEW_SESSION_MENU_ID: &str = "tau-new-session";
+#[cfg(desktop)]
+const NEW_SESSION_EVENT: &str = "tau://new-session";
+
 /// The frontend shows the window once it has something to draw. One that never
 /// gets that far would otherwise leave Tau running with no window at all, so the
 /// wait is given an end.
+#[cfg(desktop)]
 fn reveal_window_eventually<R: Runtime>(window: WebviewWindow<R>) {
     std::thread::spawn(move || {
-        std::thread::sleep(REVEAL_TIMEOUT);
+        std::thread::sleep(Duration::from_secs(3));
         if matches!(window.is_visible(), Ok(false)) {
             let _ = window.show();
         }
     });
 }
 
+#[cfg(desktop)]
 fn canvas_color(theme: Theme) -> Color {
     match theme {
-        Theme::Dark => DARK_CANVAS,
-        _ => LIGHT_CANVAS,
+        Theme::Dark => Color(16, 20, 28, 255),
+        _ => Color(252, 252, 252, 255),
     }
 }
 
 /// Mirrors the menu Tauri builds by default, which is what carries the standard
 /// window and text editing shortcuts, and adds Tau's own actions to it. A
 /// shortcut that lives only in a key handler works but cannot be discovered.
+#[cfg(desktop)]
 fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let package_info = app.package_info();
     let config = app.config();

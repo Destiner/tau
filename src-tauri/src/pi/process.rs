@@ -43,8 +43,7 @@ pub(super) fn spawn_child(command: &mut Command) -> Result<SpawnedChild, String>
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = command
-        .spawn()
+    let mut child = crate::host_process::spawn(command)
         .map_err(|error| format!("Could not start pi: {error}"))?;
     let stdin = child
         .stdin

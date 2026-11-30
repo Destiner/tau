@@ -1,4 +1,5 @@
 import { errorCopy } from '../../lib/error-copy';
+import isIosTarget from '../../lib/native-target';
 import {
   cancelPendingPrompt,
   registerConnectedSession,
@@ -166,7 +167,11 @@ async function submitRemoteConnection(): Promise<void> {
     state.remoteConnectionString = listing.connectionString;
     state.remoteDialogStep = 'directory';
   } catch {
-    if (ownsDialog()) state.remoteConnectionError = errorCopy.remoteConnection;
+    if (ownsDialog()) {
+      state.remoteConnectionError = isIosTarget
+        ? errorCopy.remoteConnectionUnavailableIos
+        : errorCopy.remoteConnection;
+    }
   } finally {
     if (ownsDialog()) state.remoteConnecting = false;
   }

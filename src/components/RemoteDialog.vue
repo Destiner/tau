@@ -22,6 +22,7 @@
         <UiInput
           ref="connectionInput"
           v-model="connectionString"
+          :class="{ 'remote-ios-input': isIosTarget }"
           variant="mono"
           :error="Boolean(connectionError)"
           type="text"
@@ -152,6 +153,17 @@
         </UiListOption>
       </div>
     </div>
+    <template
+      v-if="isIosTarget"
+      #footer
+    >
+      <UiButton
+        label="Cancel"
+        size="md"
+        :disabled="connecting"
+        @click="cancel"
+      />
+    </template>
   </UiDialog>
 </template>
 
@@ -159,6 +171,7 @@
 import { computed, nextTick, ref, watch } from 'vue';
 
 import type { SshDestination } from '../composables/state';
+import isIosTarget from '../lib/native-target';
 import textFieldItems from '../lib/text-menu';
 
 import UiButton from './ui/UiButton.vue';
@@ -285,6 +298,10 @@ function forgetDestination(
   emit('forget-destination', destination);
 }
 
+function cancel(): void {
+  open.value = false;
+}
+
 function submitConnection(): void {
   if (!props.connecting && !(props.mode === 'add' && props.forgetPending)) {
     emit('submit-connection');
@@ -406,6 +423,11 @@ function scrollSelected(): void {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* Prevent the iOS focus zoom from moving the dialog's actions offscreen. */
+.remote-ios-input {
+  --text-sm: 16px;
 }
 
 .remote-directory-dialog {

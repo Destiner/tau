@@ -1,0 +1,4 @@
+platform :ios, '26.0'
+
+target 'tau_iOS' do
+end

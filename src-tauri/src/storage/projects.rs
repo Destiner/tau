@@ -216,6 +216,7 @@ fn register_local_project(registry: &mut ProjectRegistry, path: &str) {
 }
 
 pub(super) fn import_project_inner(path: String) -> Result<ProjectSummary, String> {
+    crate::pi::require_local_pi()?;
     let path = normalized_project_path(&path)?;
     let registry = mutate_projects(|registry| {
         register_local_project(registry, &path);
@@ -236,6 +237,7 @@ pub(super) fn import_remote_project_inner(
     working_directory: String,
     host: String,
 ) -> Result<RemoteProjectImportResult, String> {
+    crate::ssh::require_ssh()?;
     import_remote_project_at(
         &project_registry_path()?,
         connection_string,
@@ -390,6 +392,23 @@ mod tests {
     use super::*;
     use crate::models::RemoteSessionRecord;
     use std::ffi::{OsStr, OsString};
+
+    #[test]
+    fn missing_registry_loads_a_real_empty_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry_path = directory.path().join("projects.json");
+        let workspace = snapshot(&read_json_or_default(&registry_path).unwrap()).unwrap();
+
+        assert!(workspace.projects.is_empty());
+        assert!(workspace.active_project_path.is_empty());
+        assert!(workspace.recent_ssh_destinations.is_empty());
+        assert!(
+            !registry_path.exists(),
+            "reading must not seed the workspace"
+        );
+        #[cfg(mobile)]
+        assert!(workspace.pi_path.is_none());
+    }
 
     fn legacy_registry() -> ProjectRegistry {
         serde_json::from_str(r#"{

@@ -15,11 +15,8 @@ serde_json = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# WKWebView background colors otherwise silently do nothing on macOS.
-# This uses private WebKit API; Tau is distributed outside the Mac App Store.
-tauri = { version = "2", features = ["macos-private-api", "protocol-asset"] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-clipboard-manager = "2"
-tauri-plugin-dialog = "2"
 dirs = "6"
 opentelemetry = "0.32"
 opentelemetry-semantic-conventions = { version = "0.32", features = ["semconv_experimental"] }
@@ -30,8 +27,6 @@ reqwest = { version = "0.13.4", default-features = false, features = ["rustls", 
 shell-words = "1"
 sha2 = "0.10"
 tauri-plugin-opener = "2"
-tauri-plugin-updater = "=2.10.1"
-tauri-plugin-window-state = "2.4.1"
 tokio = { version = "1", features = ["rt", "time"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
@@ -40,10 +35,22 @@ time = { version = "0.3", features = ["formatting"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "=2.10.1"
+tauri-plugin-window-state = "2.4.1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# WKWebView background colors need this on macOS; iOS must not link private WebKit APIs.
+tauri = { version = "2", features = ["macos-private-api"] }
 flate2 = "1"
 tar = "0.4"
 security-framework = "3.7"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+
+[patch.crates-io]
+# Tao 0.35.3's scene callback drops its return value before UIKit can retain it.
+# Remove this when Tauri ships a Tao release containing tauri-apps/tao#1245.
+tao = { git = "https://github.com/tauri-apps/tao", rev = "f2163508104413ef0609178dcebdd5803b496211" }

@@ -52,6 +52,10 @@ jobs:
         run: bun x playwright install chromium webkit
       - name: Browser tests
         run: bun run test:e2e:ci --retries=1
+      - name: iOS first-run browser test
+        env:
+          TAURI_ENV_PLATFORM: ios
+        run: bun run test:e2e tests/e2e/ios-first-run.e2e.ts --retries=1
 
   native:
     runs-on: macos-15

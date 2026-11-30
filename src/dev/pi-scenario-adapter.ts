@@ -28,6 +28,7 @@ import {
   type SshDestination,
   type WorkspaceSnapshot,
 } from '../composables/state';
+import isIosTarget from '../lib/native-target';
 import type { PiBridgeEvent } from '../lib/pi/bridge';
 
 import { createCloudCommandHandler } from './cloud-fixture';
@@ -179,7 +180,7 @@ const REQUIRED_NATIVE_COUNTS = {
   },
   'empty-workspace': {
     load_workspace: 1,
-    'plugin:dialog|open': 1,
+    'plugin:dialog|open': isIosTarget ? 0 : 1,
   },
   'project-opening': {
     load_workspace: 1,
@@ -506,6 +507,7 @@ const initialWorkspace: WorkspaceSnapshot = {
 function scenarioWorkspace(scenarioName: string): WorkspaceSnapshot {
   const workspace = structuredClone(initialWorkspace);
   if (scenarioName === 'empty-workspace') {
+    if (isIosTarget) workspace.piPath = null;
     workspace.activeProjectPath = '';
     workspace.projects = [];
     return workspace;
@@ -826,6 +828,15 @@ function installPiScenarioAdapter(scenarioName: string): void {
         );
         count(command);
         return projectOpeningTarget(workspace);
+      }
+      if (
+        isIosTarget &&
+        scenarioName === 'empty-workspace' &&
+        command === 'probe_remote_project'
+      ) {
+        requiredString(args, 'connectionString', command);
+        count(command);
+        return Promise.reject(new Error('Remote connections are unavailable.'));
       }
       if (
         (command === 'probe_remote_project' ||

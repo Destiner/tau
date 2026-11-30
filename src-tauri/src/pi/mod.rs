@@ -144,6 +144,13 @@ fn record_ownership_cleanup(
         telemetry.force_flush_metrics();
     }
 }
+pub(crate) fn require_local_pi() -> Result<(), String> {
+    if !crate::host_process::SUPPORTED {
+        return Err("Local Pi projects are not supported on this device.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn start_pi(
@@ -184,6 +191,7 @@ fn start_pi_with<R: Runtime>(
     project_path: String,
     session_path: Option<String>,
 ) -> Result<u64, String> {
+    require_local_pi()?;
     validate_runtime_id(&runtime_id)?;
     validate_start_paths(&project_path, session_path.as_deref())?;
     let resolved_pi_path = resolve_pi_binary();

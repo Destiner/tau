@@ -1,0 +1,8 @@
+#!/bin/sh
+# swift-rs 1.0.7 cross-compiles via compiler flags and expects the native
+# SwiftPM output layout. Xcode 27's Swift Build default instead links for macOS.
+if [ "$1" = build ]; then
+  shift
+  exec /usr/bin/xcrun swift build --build-system native "$@"
+fi
+exec /usr/bin/xcrun swift "$@"
