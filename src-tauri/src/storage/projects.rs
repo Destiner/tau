@@ -237,7 +237,11 @@ pub(super) fn import_remote_project_inner(
     working_directory: String,
     host: String,
 ) -> Result<RemoteProjectImportResult, String> {
-    crate::ssh::require_ssh()?;
+    #[cfg(not(target_os = "ios"))]
+    crate::ssh::require_openssh()?;
+    #[cfg(target_os = "ios")]
+    let connection_string =
+        crate::ssh::embedded::setup::validate_import(&connection_string, &working_directory)?;
     import_remote_project_at(
         &project_registry_path()?,
         connection_string,

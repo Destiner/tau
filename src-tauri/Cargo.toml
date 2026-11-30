@@ -10,9 +10,6 @@ edition = "2021"
 name = "tau_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-[features]
-ios-ssh-smoke = []
-
 [build-dependencies]
 serde_json = "1"
 tauri-build = { version = "2", features = [] }
@@ -30,7 +27,7 @@ reqwest = { version = "0.13.4", default-features = false, features = ["rustls", 
 shell-words = "1"
 sha2 = "0.10"
 tauri-plugin-opener = "2"
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 time = { version = "0.3", features = ["formatting"] }
@@ -52,7 +49,7 @@ security-framework = "3.7"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 russh = { version = "=0.65.4", default-features = false, features = ["ring"] }
-tokio = { version = "1", features = ["net"] }
+tokio = { version = "1", features = ["macros", "net"] }
 getrandom = "0.4"
 zeroize = "1"
 security-framework-sys = "2.17"
@@ -61,7 +58,7 @@ core-foundation = "0.10"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 russh = { version = "=0.65.4", default-features = false, features = ["ring"] }
-tokio = { version = "1", features = ["net", "macros", "test-util"] }
+tokio = { version = "1", features = ["io-util", "net", "macros", "process", "test-util"] }
 getrandom = "0.4"
 zeroize = "1"
 

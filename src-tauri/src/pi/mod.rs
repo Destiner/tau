@@ -1,9 +1,12 @@
+#[cfg(any(target_os = "ios", test))]
+mod embedded;
 mod environment;
 mod ownership;
 mod process;
 pub(crate) mod project_trust;
 mod transport;
 
+#[cfg(not(target_os = "ios"))]
 use crate::ssh::{remote_pi_command, SshConnection};
 use crate::telemetry::{trace_context::TraceContext, Telemetry};
 use environment::{
@@ -11,19 +14,19 @@ use environment::{
     validate_start_paths,
 };
 use opentelemetry::Value as TelemetryValue;
-use ownership::send_pi_to_state;
 use ownership::{
-    claim_pi_frontend_inner, spawn_command, stop_runtime_process, validate_owner_id, PiManager,
-    PiOwnership, StoppedRuntime,
+    claim_pi_frontend_inner, spawn_command, validate_owner_id, PiOwnership, StoppedRuntime,
 };
+#[cfg(not(target_os = "ios"))]
+use ownership::{send_pi_to_state, stop_runtime_process};
 use serde_json::Value;
 #[cfg(not(dev))]
 use std::path::PathBuf;
-use std::{
-    process::Command,
-    sync::{atomic::Ordering, Arc, Mutex},
-};
+#[cfg(not(target_os = "ios"))]
+use std::sync::atomic::Ordering;
+use std::{process::Command, sync::Arc};
 use tauri::{AppHandle, Runtime, State};
+#[cfg(not(target_os = "ios"))]
 use transport::{emit_pi_event, PiEvent};
 
 pub(crate) use environment::login_shell_pi_agent_dir;
@@ -265,33 +268,57 @@ pub async fn start_pi_remote(
         .as_ref()
         .and_then(|context| telemetry.start_command_span(context, "start_pi_remote"));
     let span_context = command_span.as_ref().map(|span| span.span_context());
-    let inner = Arc::clone(&state.inner);
-    let probe_owner = owner_id.clone();
-    let (command, trust) = tauri::async_runtime::spawn_blocking(move || {
-        prepare_remote_pi(
-            &inner,
-            &probe_owner,
-            connection_string,
+    #[cfg(target_os = "ios")]
+    {
+        use crate::ssh::embedded::{setup, ExecChannel};
+        setup::validate_remote_paths(&working_directory, session_path.as_deref())?;
+        embedded::start(
+            app,
+            Arc::clone(&state.inner),
+            span_context,
+            owner_id,
+            runtime_id,
             working_directory,
             session_path,
+            |command| async move {
+                let endpoint = setup::resolve_endpoint(&connection_string)?;
+                let key = Arc::new(setup::load_identity().await?);
+                ExecChannel::open(&endpoint, key, &command).await
+            },
         )
-    })
-    .await
-    .map_err(|_| "Tau could not prepare the remote Pi runtime. Try again.".to_string())??;
+        .await
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let inner = Arc::clone(&state.inner);
+        let probe_owner = owner_id.clone();
+        let (command, trust) = tauri::async_runtime::spawn_blocking(move || {
+            prepare_remote_pi(
+                &inner,
+                &probe_owner,
+                connection_string,
+                working_directory,
+                session_path,
+            )
+        })
+        .await
+        .map_err(|_| "Tau could not prepare the remote Pi runtime. Try again.".to_string())??;
 
-    spawn_command(
-        app,
-        &state,
-        &telemetry,
-        span_context.as_ref(),
-        owner_id,
-        runtime_id,
-        command,
-        Some(trust),
-    )
+        spawn_command(
+            app,
+            &state,
+            &telemetry,
+            span_context.as_ref(),
+            owner_id,
+            runtime_id,
+            command,
+            Some(trust),
+        )
+    }
 }
+#[cfg(not(target_os = "ios"))]
 fn prepare_remote_pi(
-    manager: &Mutex<PiManager>,
+    manager: &std::sync::Mutex<ownership::PiManager>,
     owner_id: &str,
     connection_string: String,
     working_directory: String,
@@ -312,6 +339,26 @@ fn prepare_remote_pi(
     Ok((command, trust))
 }
 
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn send_pi(
+    state: State<'_, PiState>,
+    owner_id: String,
+    runtime_id: String,
+    request: Value,
+) -> Result<(), String> {
+    let (process, acknowledgement) =
+        ownership::queue_pi_request(&state, &owner_id, &runtime_id, request)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        process::wait_for_pi_write(&process, acknowledgement, process::PI_WRITE_TIMEOUT)
+    })
+    .await
+    .map_err(|_| {
+        "The Pi input stream is unavailable. Reopen the session and try again.".to_string()
+    })?
+}
+
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn send_pi<R: Runtime>(
     app: AppHandle<R>,
@@ -325,8 +372,10 @@ pub fn send_pi<R: Runtime>(
         let failed_generation = state.inner.lock().ok().and_then(|manager| {
             manager.require_owner(&owner_id).ok()?;
             manager.processes.get(&runtime_id).and_then(|process| {
-                (process.owner_id == owner_id && !process.usable.load(Ordering::Acquire))
-                    .then_some(process.generation)
+                (matches!(process.handle, process::RuntimeHandle::Child(_))
+                    && process.owner_id == owner_id
+                    && !process.usable.load(Ordering::Acquire))
+                .then_some(process.generation)
             })
         });
         if let Some(generation) = failed_generation {
@@ -345,6 +394,24 @@ pub fn send_pi<R: Runtime>(
     }
     result
 }
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn stop_pi(
+    state: State<'_, PiState>,
+    telemetry: State<'_, Telemetry>,
+    telemetry_context: Option<TraceContext>,
+    owner_id: String,
+    runtime_id: String,
+) -> Result<(), String> {
+    let command_span = telemetry_context
+        .as_ref()
+        .and_then(|context| telemetry.start_command_span(context, "stop_pi"));
+    let generation = embedded::stop(&state.inner, &owner_id, &runtime_id).await?;
+    record_explicit_stop(&telemetry, command_span.as_ref(), &runtime_id, generation);
+    Ok(())
+}
+
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn stop_pi(
     state: State<'_, PiState>,
@@ -356,7 +423,6 @@ pub fn stop_pi(
     let command_span = telemetry_context
         .as_ref()
         .and_then(|context| telemetry.start_command_span(context, "stop_pi"));
-    let span_context = command_span.as_ref().map(|span| span.span_context());
     let mut manager = state
         .inner
         .lock()
@@ -368,10 +434,27 @@ pub fn stop_pi(
         .filter(|process| process.owner_id == owner_id)
         .map(|process| process.generation);
     stop_runtime_process(&mut manager, &runtime_id)?;
-    if let Some(generation) = stopped_generation {
+    drop(manager);
+    record_explicit_stop(
+        &telemetry,
+        command_span.as_ref(),
+        &runtime_id,
+        stopped_generation,
+    );
+    Ok(())
+}
+
+fn record_explicit_stop(
+    telemetry: &Telemetry,
+    command_span: Option<&crate::telemetry::CommandSpan>,
+    runtime_id: &str,
+    generation: Option<u64>,
+) {
+    if let Some(generation) = generation {
+        let span_context = command_span.map(|span| span.span_context());
         telemetry.record_process_lifecycle(
             "pi.process.stopped",
-            &runtime_id,
+            runtime_id,
             Some(generation),
             span_context.as_ref(),
             &[(
@@ -381,5 +464,4 @@ pub fn stop_pi(
         );
         telemetry.record_pi_process_exit(true);
     }
-    Ok(())
 }

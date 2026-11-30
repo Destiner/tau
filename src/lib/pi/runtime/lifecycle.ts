@@ -26,6 +26,7 @@ import {
   type SessionController,
 } from '../../../composables/state';
 import { errorCopy, rpcFailureCopy } from '../../error-copy';
+import isIosTarget from '../../native-target';
 import { invokeTraced, startRpcSpan } from '../../telemetry';
 import { PiRpcMethod, PiRpcOutcome } from '../../telemetry/attributes';
 import { TraceContext } from '../../telemetry/trace-context';
@@ -226,6 +227,8 @@ const materializationVerificationRetries = new Map<
   MaterializationVerificationRetry
 >();
 
+const embeddedLaunches = new WeakMap<SessionController, symbol>();
+
 async function startController(
   controller: SessionController,
   project: ProjectSummary,
@@ -234,6 +237,11 @@ async function startController(
   parentContext?: TraceContext,
 ): Promise<void> {
   if (controller.starting || controller.disposed) return;
+  const embeddedLaunch =
+    isIosTarget && project.connectionString ? Symbol() : undefined;
+  if (embeddedLaunch) embeddedLaunches.set(controller, embeddedLaunch);
+  const ownsLaunch = (): boolean =>
+    !embeddedLaunch || embeddedLaunches.get(controller) === embeddedLaunch;
   retireProjectTrustGeneration(controller, controller.generation);
   controller.projectTrustSuspended = false;
   // A grant confirmed while this launch is in flight may be too late for Pi.
@@ -305,7 +313,7 @@ async function startController(
   let startedGeneration: number | undefined;
   try {
     if (project.connectionString) {
-      controller.generation = await invokeTraced<number>(
+      const generation = await invokeTraced<number>(
         'start_pi_remote',
         {
           ...piOwnerArgs(),
@@ -316,6 +324,8 @@ async function startController(
         },
         parentContext,
       );
+      if (!ownsLaunch()) return;
+      controller.generation = generation;
     } else {
       controller.generation = await invokeTraced<number>(
         'start_pi',
@@ -344,6 +354,7 @@ async function startController(
     await requestBootstrap(controller, parentContext);
   } catch {
     if (
+      !ownsLaunch() ||
       controller.disposed ||
       (startedGeneration !== undefined &&
         controller.generation !== startedGeneration)
@@ -805,29 +816,53 @@ function watchRemoteConnection(controller: SessionController): void {
     controller.key,
     setTimeout(() => {
       remoteConnectionTimers.delete(controller.key);
-      if (controller.disposed || !controller.connectingRemote) return;
-      controller.remoteConnectionTimedOut = true;
-      if (controller.pendingPrompt) {
-        cancelPendingPrompt(controller, remoteConnectionTimeoutMessage, false);
-      }
-      if (controller.recoveringRuntime) {
-        controller.recoveringRuntime = false;
-        controller.runtimeDisconnected = true;
-        setControllerLifecycle(
-          controller,
-          { starting: false, connectingRemote: false, syncing: false },
-          'bridge_event_failed',
-        );
-        setControllerError(controller, remoteReconnectFailureMessage);
-      } else {
-        presentRemoteConnectionError(
-          controller,
-          remoteConnectionTimeoutMessage,
-        );
-      }
-      void stopControllerProcess(controller, undefined, false);
+      void expireRemoteConnection(controller);
     }, remoteConnectionTimeoutMs),
   );
+}
+
+async function expireRemoteConnection(
+  controller: SessionController,
+): Promise<void> {
+  if (controller.disposed || !controller.connectingRemote) return;
+  if (isIosTarget) embeddedLaunches.delete(controller);
+  const pendingEmbeddedStart = isIosTarget && !controller.generation;
+  if (pendingEmbeddedStart) {
+    // Embedded SSH reserves the runtime before publishing a generation. Cancel
+    // the reservation before offering Retry so the stop cannot hit its successor.
+    try {
+      await invokeTraced('stop_pi', {
+        ...piOwnerArgs(),
+        runtimeId: controller.runtimeId,
+      });
+    } catch {
+      // A replacement embedded start still fences the previous reservation.
+    }
+    if (
+      controller.disposed ||
+      !controller.connectingRemote ||
+      embeddedLaunches.has(controller)
+    )
+      return;
+  }
+  controller.remoteConnectionTimedOut = true;
+  if (controller.pendingPrompt) {
+    cancelPendingPrompt(controller, remoteConnectionTimeoutMessage, false);
+  }
+  if (controller.recoveringRuntime) {
+    controller.recoveringRuntime = false;
+    controller.runtimeDisconnected = true;
+    setControllerLifecycle(
+      controller,
+      { starting: false, connectingRemote: false, syncing: false },
+      'bridge_event_failed',
+    );
+    setControllerError(controller, remoteReconnectFailureMessage);
+  } else {
+    presentRemoteConnectionError(controller, remoteConnectionTimeoutMessage);
+  }
+  if (!pendingEmbeddedStart)
+    void stopControllerProcess(controller, undefined, false);
 }
 
 function clearRemoteConnectionWatch(controller: SessionController): void {

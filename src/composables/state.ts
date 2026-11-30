@@ -8,6 +8,7 @@ import { computed, reactive } from 'vue';
 
 import type { CommandOption } from '../lib/commands';
 import { errorCopy, feedbackTitle } from '../lib/error-copy';
+import isIosTarget from '../lib/native-target';
 import invokesExtensionCommand, {
   isReloadCommand,
 } from '../lib/pi/extension-command';
@@ -1522,7 +1523,7 @@ function presentRemoteConnectionError(
   };
   state.remoteDialogMode = 'retry';
   state.remoteDialogStep = 'connection';
-  state.remoteConnectionString = project.connectionString;
+  if (!isIosTarget) state.remoteConnectionString = project.connectionString;
   clearRemoteDirectoryBrowser();
   state.remoteConnectionError = message;
   state.remoteConnecting = false;

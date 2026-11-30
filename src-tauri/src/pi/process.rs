@@ -18,13 +18,28 @@ use std::{
 pub(super) struct PiProcess {
     pub(super) owner_id: String,
     pub(super) generation: u64,
-    pub(super) child: Arc<Mutex<Child>>,
+    pub(super) handle: RuntimeHandle,
     pub(super) writer: PiWriter,
     pub(super) usable: Arc<AtomicBool>,
     pub(super) trust: Option<super::project_trust::TrustLaunch>,
 }
 
+#[derive(Clone)]
+pub(super) enum RuntimeHandle {
+    Child(Arc<Mutex<Child>>),
+    #[cfg(any(target_os = "ios", test))]
+    Embedded(super::embedded::EmbeddedHandle),
+}
+
 impl PiProcess {
+    #[cfg(test)]
+    pub(super) fn child(&self) -> &Arc<Mutex<Child>> {
+        match &self.handle {
+            RuntimeHandle::Child(child) => child,
+            _ => panic!("expected a child runtime"),
+        }
+    }
+
     pub(super) fn close_stdin(&self) {
         self.usable.store(false, Ordering::Release);
         // Closing the shared sender also fences retained process handles. The
@@ -33,6 +48,10 @@ impl PiProcess {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
+        #[cfg(any(target_os = "ios", test))]
+        if let RuntimeHandle::Embedded(handle) = &self.handle {
+            handle.close_input.notify_one();
+        }
     }
 }
 type SpawnedChild = (Arc<Mutex<Child>>, PiWriter, ChildStdout, ChildStderr);
@@ -68,11 +87,10 @@ pub(super) fn spawn_child(command: &mut Command) -> Result<SpawnedChild, String>
     Ok((child, writer, stdout, stderr))
 }
 
-pub(super) fn send_pi_line(
+pub(super) fn queue_pi_line(
     process: &PiProcess,
     line: Vec<u8>,
-    timeout: Duration,
-) -> Result<(), String> {
+) -> Result<mpsc::Receiver<std::io::Result<()>>, String> {
     if !process.usable.load(Ordering::Acquire) {
         return Err("Pi is no longer accepting requests. Restart Tau and try again.".into());
     }
@@ -92,14 +110,21 @@ pub(super) fn send_pi_line(
             result: result_sender,
         })
         .map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => {
+            tokio::sync::mpsc::error::TrySendError::Full(_) => {
                 "Pi is still accepting another request. Try again.".to_string()
             }
-            mpsc::TrySendError::Disconnected(_) => {
+            tokio::sync::mpsc::error::TrySendError::Closed(_) => {
                 "The Pi input stream is unavailable. Reopen the session and try again.".to_string()
             }
         })?;
+    Ok(result_receiver)
+}
 
+pub(super) fn wait_for_pi_write(
+    process: &PiProcess,
+    result_receiver: mpsc::Receiver<std::io::Result<()>>,
+    timeout: Duration,
+) -> Result<(), String> {
     match result_receiver.recv_timeout(timeout) {
         Ok(Ok(())) => Ok(()),
         Ok(Err(_)) => {
@@ -135,58 +160,65 @@ pub(super) fn stop_processes(processes: &[&PiProcess]) -> Vec<Result<(), String>
     for process in processes {
         process.close_stdin();
     }
-    let children = processes
+    let handles = processes
         .iter()
-        .map(|process| &process.child)
+        .map(|process| &process.handle)
         .collect::<Vec<_>>();
-    stop_children(&children, PI_STOP_GRACE_PERIOD)
+    stop_handles(&handles, PI_STOP_GRACE_PERIOD)
 }
 
 pub(super) fn stop_child(child: &Arc<Mutex<Child>>) -> Result<(), String> {
-    stop_children(&[child], Duration::ZERO).remove(0)
+    stop_handles(&[&RuntimeHandle::Child(Arc::clone(child))], Duration::ZERO).remove(0)
 }
 
-fn stop_children(
-    children: &[&Arc<Mutex<Child>>],
-    grace_period: Duration,
-) -> Vec<Result<(), String>> {
+fn stop_handles(handles: &[&RuntimeHandle], grace_period: Duration) -> Vec<Result<(), String>> {
     let started = Instant::now();
     let kill_after = started + grace_period;
     let deadline = started + PI_STOP_TIMEOUT;
-    let mut results = vec![None; children.len()];
-    let mut errors = vec![None; children.len()];
-    let mut kill_sent = vec![false; children.len()];
+    let mut results = vec![None; handles.len()];
+    let mut errors = vec![None; handles.len()];
+    let mut kill_sent = vec![false; handles.len()];
 
-    // All children share a deadline: quitting with many warm runtimes must not
-    // wait through one grace period per SSH connection. A blocked stdin writer
-    // cannot deliver EOF, so killing the direct child remains the fallback.
+    // All runtimes share a deadline, including when writers cannot deliver EOF.
     loop {
-        for (index, child) in children.iter().enumerate() {
+        for (index, handle) in handles.iter().enumerate() {
             if results[index].is_some() {
                 continue;
             }
-            match child.try_lock() {
-                Ok(mut child) => match child.try_wait() {
-                    Ok(Some(_)) => results[index] = Some(Ok(())),
-                    Ok(None) if !kill_sent[index] && Instant::now() >= kill_after => {
-                        match child.kill() {
-                            Ok(()) => kill_sent[index] = true,
-                            Err(_) => {
-                                errors[index] =
-                                    Some("Tau could not stop Pi. Try again.".to_string());
+            match handle {
+                RuntimeHandle::Child(child) => match child.try_lock() {
+                    Ok(mut child) => match child.try_wait() {
+                        Ok(Some(_)) => results[index] = Some(Ok(())),
+                        Ok(None) if !kill_sent[index] && Instant::now() >= kill_after => {
+                            match child.kill() {
+                                Ok(()) => kill_sent[index] = true,
+                                Err(_) => {
+                                    errors[index] =
+                                        Some("Tau could not stop Pi. Try again.".to_string());
+                                }
                             }
                         }
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        errors[index] =
-                            Some("Tau could not check whether Pi stopped. Try again.".to_string());
+                        Ok(None) => {}
+                        Err(_) => {
+                            errors[index] = Some(
+                                "Tau could not check whether Pi stopped. Try again.".to_string(),
+                            );
+                        }
+                    },
+                    Err(std::sync::TryLockError::WouldBlock) => {}
+                    Err(std::sync::TryLockError::Poisoned(_)) => {
+                        results[index] =
+                            Some(Err("Pi process state is unavailable. Try again.".into()));
                     }
                 },
-                Err(std::sync::TryLockError::WouldBlock) => {}
-                Err(std::sync::TryLockError::Poisoned(_)) => {
-                    results[index] =
-                        Some(Err("Pi process state is unavailable. Try again.".into()));
+                #[cfg(any(target_os = "ios", test))]
+                RuntimeHandle::Embedded(handle) => {
+                    if handle.finished.load(Ordering::Acquire) {
+                        results[index] = Some(Ok(()));
+                    } else if !kill_sent[index] && Instant::now() >= kill_after {
+                        handle.force_close.notify_one();
+                        kill_sent[index] = true;
+                    }
                 }
             }
         }

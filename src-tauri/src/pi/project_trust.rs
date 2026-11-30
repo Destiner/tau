@@ -4,6 +4,7 @@ use super::{
         resolve_pi_binary, CaptureFailure,
     },
     ownership::{PiManager, PiState},
+    process::RuntimeHandle,
 };
 use crate::{
     models::ProjectRecord,
@@ -304,8 +305,14 @@ fn live_binding(
                 && process.usable.load(Ordering::Acquire)
         })
         .ok_or(TrustError::Mismatch)?;
-    if process
-        .child
+    #[cfg(not(any(target_os = "ios", test)))]
+    let RuntimeHandle::Child(child) = &process.handle;
+    #[cfg(any(target_os = "ios", test))]
+    let RuntimeHandle::Child(child) = &process.handle
+    else {
+        return Err(TrustError::Unsupported);
+    };
+    if child
         .lock()
         .map_err(|_| TrustError::Unavailable)?
         .try_wait()

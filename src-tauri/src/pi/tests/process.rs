@@ -1,5 +1,9 @@
 use super::*;
 
+fn send_pi_line(process: &PiProcess, line: Vec<u8>, timeout: Duration) -> Result<(), String> {
+    wait_for_pi_write(process, queue_pi_line(process, line)?, timeout)
+}
+
 #[test]
 fn replacing_a_runtime_waits_for_eof_before_starting_its_successor() {
     let _lock = ENVIRONMENT_LOCK
@@ -78,7 +82,7 @@ fn a_blocked_pi_write_returns_within_its_timeout() {
 #[test]
 fn waiting_for_exit_does_not_block_process_termination() {
     let process = sleeping_process(1);
-    let child = Arc::clone(&process.child);
+    let child = Arc::clone(process.child());
     let waiter = thread::spawn(move || wait_for_child(&child));
     thread::sleep(Duration::from_millis(25));
     let started = Instant::now();

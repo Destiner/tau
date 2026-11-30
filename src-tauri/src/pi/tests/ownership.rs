@@ -80,7 +80,7 @@ fn frontend_takeover_stops_stale_runtime_before_replacement_starts() {
     .expect("start first frontend runtime");
     expect_outer_event(&events, "started", first_generation);
     let old_child =
-        Arc::clone(&state.inner.lock().expect("Pi manager").processes["runtime-a"].child);
+        Arc::clone(state.inner.lock().expect("Pi manager").processes["runtime-a"].child());
 
     let outcome =
         claim_pi_frontend_inner(&state.inner, "owner-b".into(), 1).expect("replace frontend owner");
@@ -141,7 +141,7 @@ fn frontend_takeover_retries_kill_after_child_lock_contention() {
     let state = PiState::default();
     claim_pi_frontend_inner(&state.inner, "owner-a".into(), 0).expect("first claim");
     let process = sleeping_process(1);
-    let child = Arc::clone(&process.child);
+    let child = Arc::clone(process.child());
     state
         .inner
         .lock()
@@ -208,7 +208,7 @@ fn failed_takeover_retains_only_children_that_could_not_be_stopped() {
         .processes
         .insert("responsive".into(), responsive.clone());
     manager.processes.insert("locked".into(), locked.clone());
-    let guard = locked.child.lock().expect("hold child lock");
+    let guard = locked.child().lock().expect("hold child lock");
 
     let (_, stopped) = stop_stale_processes(&mut manager).expect_err("locked child times out");
 
@@ -248,7 +248,7 @@ fn app_shutdown_does_not_wait_for_an_in_flight_write_acknowledgement() {
     let state = Arc::new(PiState::default());
     claim_for_test(&state, "owner-a");
     let process = sleeping_process(1);
-    let (sender, requests) = mpsc::sync_channel(1);
+    let (sender, mut requests) = tokio::sync::mpsc::channel(1);
     *process.writer.lock().expect("writer lock") = Some(sender);
     state
         .inner
@@ -265,16 +265,18 @@ fn app_shutdown_does_not_wait_for_an_in_flight_write_acknowledgement() {
             json!({"type": "get_state"}),
         )
     });
-    let pending = requests
-        .recv_timeout(PI_WRITE_TIMEOUT)
-        .expect("write awaiting acknowledgement");
+    let pending = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(PI_WRITE_TIMEOUT, requests.recv()).await
+    })
+    .expect("write did not reach the queue")
+    .expect("write awaiting acknowledgement");
     let started = Instant::now();
 
     state.shutdown();
 
     assert!(started.elapsed() < PI_STOP_TIMEOUT);
     assert!(process
-        .child
+        .child()
         .lock()
         .expect("child lock")
         .try_wait()
@@ -302,7 +304,7 @@ fn app_shutdown_uses_one_grace_period_for_unresponsive_children() {
     assert!(started.elapsed() < PI_STOP_TIMEOUT);
     for process in &processes {
         let status = process
-            .child
+            .child()
             .lock()
             .expect("child lock")
             .try_wait()
@@ -328,7 +330,7 @@ fn stopping_one_runtime_keeps_other_processes() {
     let second = &manager.processes["second"];
     assert!(second.usable.load(Ordering::Acquire));
     assert!(second
-        .child
+        .child()
         .lock()
         .expect("second child")
         .try_wait()

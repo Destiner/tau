@@ -592,7 +592,7 @@ fn native_binding_checks_the_managed_process_and_pins_startup_identity() {
             PiProcess {
                 owner_id: runtime.owner_id.clone(),
                 generation: runtime.generation,
-                child,
+                handle: RuntimeHandle::Child(child),
                 writer,
                 usable: Arc::new(AtomicBool::new(true)),
                 trust: Some(launch),

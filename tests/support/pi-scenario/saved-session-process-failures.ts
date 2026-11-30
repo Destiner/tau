@@ -207,6 +207,7 @@ const savedSessionPromptProcessExit = definePiScenario({
 });
 
 export {
+  processFailure,
   rawBridgeError,
   rawExitMessage,
   rawStderr,

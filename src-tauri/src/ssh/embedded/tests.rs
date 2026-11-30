@@ -1,13 +1,27 @@
-use super::{proof, run_command, Endpoint, ExecChannel, ExecEvent};
+use super::{run_command, Endpoint, ExecChannel, ExecEvent, SocketGuard};
 use russh::keys::ssh_key::{private::Ed25519Keypair, HashAlg, PrivateKey, PublicKey};
 use russh::{server, Channel, ChannelId};
-use serde_json::{json, Value};
 use std::{net::Ipv4Addr, sync::Arc, time::Duration};
-use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle, time::timeout};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+    task::JoinHandle,
+    time::timeout,
+};
 
-const USER: &str = "fixture";
+#[cfg(unix)]
+use {
+    russh::ChannelMsg,
+    std::{io, process::Stdio},
+    tokio::{
+        io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+        process::{Child, Command},
+    },
+};
+
+pub(super) const USER: &str = "fixture";
 const COMMAND: &str = "fixture command";
-const CWD: &str = "/fixture/Project 'with spaces' $(not-a-command)";
+pub(crate) const CWD: &str = "/fixture/Project 'with spaces' $(not-a-command)";
 const WATCHDOG: Duration = Duration::from_secs(5);
 
 fn random_key() -> PrivateKey {
@@ -17,70 +31,88 @@ fn random_key() -> PrivateKey {
 }
 
 #[derive(Clone, Copy)]
-enum ProofReply {
-    Good,
-    WrongId,
-    WrongCommand,
-    Failed,
-    EmptyState,
-    PartialEof,
-    MissingPi,
+pub(crate) enum RuntimeReply {
+    Echo,
+    Frames,
+    Eof,
+    Nonzero,
+    Rekey,
     Stall,
-    Oversized,
+    BlockWrites,
+    HoldOpen,
 }
 
+#[cfg(unix)]
+type ProcessCommand = Arc<dyn Fn(&str) -> Command + Send + Sync>;
+
 #[derive(Clone)]
-enum Script {
+pub(crate) enum Script {
     Command,
     OversizedCommand,
     Echo,
     Rekey,
-    Proof(ProofReply),
+    Runtime(RuntimeReply),
     #[cfg(unix)]
     Directory(String),
+    #[cfg(unix)]
+    Settings {
+        command: String,
+        agent_dir: std::path::PathBuf,
+    },
+    #[cfg(unix)]
+    Process(ProcessCommand),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Seen {
+pub(crate) enum Seen {
     Connected,
     AuthOffered,
     Authenticated,
     Exec,
+    /// A complete runtime stdin line, without its newline.
     Request(String),
+    InputEof,
+    #[cfg(unix)]
+    ProcessExit(u32),
     Closed,
 }
 
-const EXEC_EVENTS: [Seen; 4] = [
+pub(crate) const EXEC_EVENTS: [Seen; 4] = [
     Seen::Connected,
     Seen::AuthOffered,
     Seen::Authenticated,
     Seen::Exec,
 ];
 
-struct Fixture {
+pub(crate) struct Fixture {
     port: u16,
-    pin: String,
-    key: Arc<PrivateKey>,
+    pub(super) pin: String,
+    pub(crate) key: Arc<PrivateKey>,
     seen: mpsc::UnboundedReceiver<Seen>,
     server: JoinHandle<()>,
 }
 
 impl Fixture {
-    async fn start(script: Script) -> Self {
-        Self::start_with_retry(script.clone(), script).await
-    }
-
-    async fn start_with_retry(first: Script, retry: Script) -> Self {
+    pub(crate) async fn start(script: Script) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let key = Arc::new(random_key());
         let authorized = key.public_key().clone();
         let host = random_key();
         let pin = host.fingerprint(HashAlg::Sha256).to_string();
-        let limits = match first {
+        let defaults = server::Config::default();
+        let limits = match script {
             // Only the traffic after the exec request exceeds this write limit.
-            Script::Rekey => russh::Limits::new(4096, 1 << 30, Duration::from_secs(3600)),
-            _ => russh::Limits::default(),
+            Script::Rekey | Script::Runtime(RuntimeReply::Rekey) => {
+                russh::Limits::new(4096, 1 << 30, Duration::from_secs(3600))
+            }
+            _ => defaults.limits,
+        };
+        // With no initial credit, the client cannot send data that would trigger a window update.
+        let window_size = if matches!(script, Script::Runtime(RuntimeReply::BlockWrites)) {
+            0
+        } else {
+            defaults.window_size
         };
         let config = Arc::new(server::Config {
             keys: vec![host],
@@ -88,20 +120,28 @@ impl Fixture {
             auth_rejection_time_initial: Some(Duration::ZERO),
             inactivity_timeout: None,
             limits,
-            ..Default::default()
+            window_size,
+            ..defaults
         });
         let (send, seen) = mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
-            let mut first = Some(first);
             loop {
                 let (socket, _) = listener.accept().await.unwrap();
+                let socket = socket.into_std().unwrap();
+                // run_stream owns a detached task; aborting the fixture must also close its socket.
+                let _socket = SocketGuard(socket.try_clone().unwrap());
+                let socket = TcpStream::from_std(socket).unwrap();
                 send.send(Seen::Connected).unwrap();
                 let handler = Handler {
-                    script: first.take().unwrap_or_else(|| retry.clone()),
+                    script: script.clone(),
                     authorized: authorized.clone(),
                     seen: send.clone(),
                     input: Vec::new(),
                     executing: None,
+                    #[cfg(unix)]
+                    process_channel: None,
+                    #[cfg(unix)]
+                    process_task: None,
                 };
                 if let Ok(running) = server::run_stream(config.clone(), socket, handler).await {
                     // Pin rejection and rekey policy may terminate the SSH session with an error.
@@ -119,24 +159,35 @@ impl Fixture {
         }
     }
 
-    fn destination(&self, user: &str) -> String {
+    pub(super) fn destination(&self, user: &str) -> String {
         format!("ssh -p {} {user}@127.0.0.1", self.port)
     }
 
-    fn endpoint(&self) -> Endpoint {
+    pub(crate) fn endpoint(&self) -> Endpoint {
         Endpoint::parse(&self.destination(USER), &self.pin).unwrap()
     }
 
-    async fn ended(&mut self) -> Vec<Seen> {
+    pub(crate) async fn next_seen(&mut self) -> Seen {
+        timeout(WATCHDOG, self.seen.recv())
+            .await
+            .expect("timed out waiting for SSH fixture event")
+            .expect("SSH fixture stopped unexpectedly")
+    }
+
+    pub(crate) async fn ended(&mut self) -> Vec<Seen> {
         timeout(WATCHDOG, async {
             let mut events = Vec::new();
-            while let Some(event) = self.seen.recv().await {
+            loop {
+                let event = self
+                    .seen
+                    .recv()
+                    .await
+                    .expect("SSH fixture stopped unexpectedly");
                 if event == Seen::Closed {
                     return events;
                 }
                 events.push(event);
             }
-            panic!("SSH fixture stopped unexpectedly");
         })
         .await
         .expect("client did not tear down the SSH connection")
@@ -155,6 +206,19 @@ struct Handler {
     seen: mpsc::UnboundedSender<Seen>,
     input: Vec<u8>,
     executing: Option<ChannelId>,
+    #[cfg(unix)]
+    process_channel: Option<Channel<server::Msg>>,
+    #[cfg(unix)]
+    process_task: Option<JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl Drop for Handler {
+    fn drop(&mut self) {
+        if let Some(task) = &self.process_task {
+            task.abort();
+        }
+    }
 }
 
 fn finish(
@@ -165,30 +229,6 @@ fn finish(
     session.eof(channel)?;
     session.exit_status_request(channel, status)?;
     session.close(channel)
-}
-
-fn response(id: &Value, success: bool, state: Value) -> Vec<u8> {
-    let mut bytes = serde_json::to_vec(&json!({
-        "type": "response", "id": id, "command": "get_state", "success": success, "data": state,
-    }))
-    .unwrap();
-    bytes.push(b'\n');
-    bytes
-}
-
-fn state() -> Value {
-    json!({
-        "sessionId": "fixture-session",
-        "sessionFile": "/fixture/session.jsonl",
-        "thinkingLevel": "off",
-        "isStreaming": false,
-        "isCompacting": false,
-        "steeringMode": "one-at-a-time",
-        "followUpMode": "one-at-a-time",
-        "autoCompactionEnabled": true,
-        "messageCount": 0,
-        "pendingMessageCount": 0,
-    })
 }
 
 fn send_oversized_output(
@@ -202,55 +242,18 @@ fn send_oversized_output(
     Ok(())
 }
 
-fn reply_to_proof(
-    case: ProofReply,
-    id: &Value,
+fn send_runtime_frames(
     session: &mut server::Session,
     channel: ChannelId,
 ) -> Result<(), russh::Error> {
-    match case {
-        ProofReply::Good => {
-            let reply = response(id, true, state());
-            // The startup event and first half of the response share a write; stderr
-            // then arrives before the rest of the response while stdin is still open.
-            let split = reply.len() / 2;
-            let startup = b"{\"type\":\"startup\"}\n";
-            session.data(channel, [startup.as_slice(), &reply[..split]].concat())?;
-            session.extended_data(channel, 1, b"fixture diagnostic\n".as_slice())?;
-            session.data(channel, reply[split..].to_vec())
-        }
-        ProofReply::WrongId => {
-            session.data(channel, response(&json!("wrong-id"), true, state()))?;
-            finish(session, channel, 0)
-        }
-        ProofReply::WrongCommand => {
-            let mut reply: Value = serde_json::from_slice(&response(id, true, state())).unwrap();
-            reply["command"] = json!("get_messages");
-            let mut bytes = serde_json::to_vec(&reply).unwrap();
-            bytes.push(b'\n');
-            session.data(channel, bytes)?;
-            finish(session, channel, 0)
-        }
-        ProofReply::Failed => {
-            // A matching success on stderr is not a protocol response.
-            session.extended_data(channel, 1, response(id, true, state()))?;
-            session.data(channel, response(id, false, state()))?;
-            finish(session, channel, 0)
-        }
-        ProofReply::EmptyState => {
-            session.data(channel, response(id, true, json!({})))?;
-            finish(session, channel, 0)
-        }
-        ProofReply::PartialEof => {
-            let mut reply = response(id, true, state());
-            reply.pop();
-            session.data(channel, reply)?;
-            finish(session, channel, 0)
-        }
-        ProofReply::Stall => session.data(channel, b"{\"type\":\"startup\"}\n".as_slice()),
-        ProofReply::Oversized => send_oversized_output(session, channel),
-        ProofReply::MissingPi => panic!("stdin reached a process that failed to launch"),
-    }
+    session.data(channel, b"{\"type\":\"fixture\",\"text\":\"\xc3".as_slice())?;
+    session.extended_data(channel, 1, b"{\"type\":\"stderr\"}\n".as_slice())?;
+    session.data(
+        channel,
+        b"\xa9\"}\n__TAU_PI_TRUST__{\"type\":\"private\"}\n{\"type\":\"fixture\",\"text\":\"second\"}\r\n"
+            .as_slice(),
+    )?;
+    finish(session, channel, 0)
 }
 
 impl server::Handler for Handler {
@@ -284,6 +287,10 @@ impl server::Handler for Handler {
         reply: server::ChannelOpenHandle,
         _session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        #[cfg(unix)]
+        if matches!(&self.script, Script::Process(_)) {
+            assert!(self.process_channel.replace(_channel).is_none());
+        }
         reply.accept().await;
         Ok(())
     }
@@ -296,13 +303,23 @@ impl server::Handler for Handler {
     ) -> Result<(), Self::Error> {
         let command = std::str::from_utf8(data).unwrap();
         match &self.script {
-            Script::Proof(_) => assert_pi_command(command),
+            Script::Runtime(_) => assert_pi_command(command),
             #[cfg(unix)]
-            Script::Directory(expected) => assert!(command == expected),
+            Script::Process(_) => (),
+            #[cfg(unix)]
+            Script::Directory(expected)
+            | Script::Settings {
+                command: expected, ..
+            } => {
+                assert!(command == expected)
+            }
             _ => assert_eq!(command, COMMAND),
         }
         assert!(self.executing.replace(channel).is_none());
         self.seen.send(Seen::Exec).unwrap();
+        if matches!(self.script, Script::Runtime(RuntimeReply::HoldOpen)) {
+            return Ok(());
+        }
         session.channel_success(channel)?;
         match &self.script {
             Script::Command => {
@@ -314,18 +331,39 @@ impl server::Handler for Handler {
                 send_oversized_output(session, channel)?;
                 finish(session, channel, 0)
             }
-            Script::Proof(ProofReply::MissingPi) => {
-                session.extended_data(channel, 1, b"pi: not found\n".as_slice())?;
-                finish(session, channel, 127)
+            Script::Runtime(RuntimeReply::Frames) => send_runtime_frames(session, channel),
+            Script::Runtime(RuntimeReply::Eof) => {
+                session.data(channel, br#"{"type":"without-newline"}"#.as_slice())?;
+                session.eof(channel)
+            }
+            Script::Runtime(RuntimeReply::Nonzero) => {
+                session.extended_data(channel, 1, b"pi: fixture diagnostic\n".as_slice())?;
+                finish(session, channel, 23)
             }
             #[cfg(unix)]
-            Script::Directory(expected) => {
-                let output = std::process::Command::new("/bin/sh")
-                    .args(["-c", expected])
+            Script::Process(build) => {
+                let mut command = build(command);
+                let channel = self.process_channel.take().unwrap();
+                let seen = self.seen.clone();
+                self.process_task = Some(tokio::spawn(async move {
+                    bridge_process(&mut command, channel, seen).await;
+                }));
+                Ok(())
+            }
+            #[cfg(unix)]
+            Script::Directory(_) | Script::Settings { .. } => {
+                let mut process = std::process::Command::new("/bin/sh");
+                process
+                    .args(["-c", command])
                     .env_clear()
-                    .env("PATH", "/usr/bin:/bin")
-                    .output()
-                    .unwrap();
+                    .env("PATH", "/usr/bin:/bin");
+                if let Script::Settings { agent_dir, .. } = &self.script {
+                    process
+                        .env("SHELL", "/bin/sh")
+                        .env("HOME", agent_dir)
+                        .env("PI_CODING_AGENT_DIR", agent_dir);
+                }
+                let output = process.output().unwrap();
                 if !output.stdout.is_empty() {
                     session.data(channel, output.stdout)?;
                 }
@@ -350,30 +388,166 @@ impl server::Handler for Handler {
                 session.extended_data(channel, 1, b"diagnostic\n".as_slice())?;
                 session.data(channel, bytes.to_vec())
             }
-            Script::Rekey => session.data(channel, vec![b'r'; 8192]),
-            Script::Proof(ProofReply::MissingPi) => Ok(()),
-            Script::Proof(case) => {
-                self.input.extend_from_slice(bytes);
-                if let Some(line) = self.input.strip_suffix(b"\n") {
-                    let request: Value = serde_json::from_slice(line).unwrap();
-                    assert_eq!(request["type"], "get_state");
-                    assert!(request["id"].as_str().is_some_and(|id| !id.is_empty()));
-                    self.seen
-                        .send(Seen::Request(request["id"].as_str().unwrap().into()))
-                        .unwrap();
-                    self.input.clear();
-                    reply_to_proof(case, &request["id"], session, channel)?;
+            Script::Rekey | Script::Runtime(RuntimeReply::Rekey) => {
+                session.data(channel, vec![b'r'; 8192])
+            }
+            #[cfg(unix)]
+            Script::Process(_) => Ok(()), // The channel reader owns forwarding for this script.
+            Script::Runtime(mode @ (RuntimeReply::Echo | RuntimeReply::Stall)) => {
+                for fragment in bytes.split_inclusive(|&byte| byte == b'\n') {
+                    if let Some(line_end) = fragment.strip_suffix(b"\n") {
+                        self.input.extend_from_slice(line_end);
+                        let line = String::from_utf8(std::mem::take(&mut self.input)).unwrap();
+                        self.seen.send(Seen::Request(line)).unwrap();
+                    } else {
+                        self.input.extend_from_slice(fragment);
+                    }
+                }
+                if matches!(mode, RuntimeReply::Echo) {
+                    session.data(channel, bytes.to_vec())?;
                 }
                 Ok(())
             }
             _ => panic!("unexpected fixture stdin"),
         }
     }
+
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        match self.script {
+            Script::Runtime(RuntimeReply::Echo) => {
+                self.seen.send(Seen::InputEof).unwrap();
+                finish(session, channel, 0)
+            }
+            Script::Runtime(RuntimeReply::Stall | RuntimeReply::BlockWrites) => {
+                self.seen.send(Seen::InputEof).unwrap();
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(unix)]
+struct ProcessGroup(Child);
+
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.id() {
+            // The login shell may still be preparing the helper when the test fails.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn bridge_process(
+    command: &mut Command,
+    channel: Channel<server::Msg>,
+    seen: mpsc::UnboundedSender<Seen>,
+) {
+    const PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+    let (mut reader, writer) = channel.split();
+    let result = timeout(PROCESS_TIMEOUT, async {
+        let mut child = ProcessGroup(
+            command
+                .process_group(0)
+                .kill_on_drop(true)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?,
+        );
+        let mut stdin = child.0.stdin.take().unwrap();
+        let stdout = child.0.stdout.take().unwrap();
+        let stderr = child.0.stderr.take().unwrap();
+        let input = async {
+            while let Some(message) = reader.wait().await {
+                match message {
+                    ChannelMsg::Data { data } => {
+                        if let Err(error) = stdin.write_all(&data).await {
+                            if error.kind() == io::ErrorKind::BrokenPipe {
+                                break;
+                            }
+                            return Err(error);
+                        }
+                    }
+                    ChannelMsg::Eof => {
+                        let _ = seen.send(Seen::InputEof);
+                        break;
+                    }
+                    ChannelMsg::Close => return Err(io::ErrorKind::ConnectionAborted.into()),
+                    _ => (),
+                }
+            }
+            Ok(())
+        };
+        let output = async {
+            tokio::try_join!(
+                forward_output(stdout, &writer, false),
+                forward_output(stderr, &writer, true),
+            )?;
+            Ok::<(), io::Error>(())
+        };
+        tokio::pin!(output);
+        tokio::select! {
+            result = input => {
+                result?;
+                drop(stdin);
+                output.await?;
+            }
+            result = &mut output => result?,
+        }
+        child.0.wait().await
+    })
+    .await;
+    let status = match result {
+        Ok(Ok(status)) => status.code().unwrap_or(255) as u32,
+        Ok(Err(error)) => {
+            eprintln!("SSH fixture process bridge failed: {}", error.kind());
+            255
+        }
+        Err(_) => {
+            eprintln!("SSH fixture process bridge timed out");
+            255
+        }
+    };
+    let _ = seen.send(Seen::ProcessExit(status));
+    let _ = timeout(WATCHDOG, async {
+        writer.eof().await?;
+        writer.exit_status(status).await?;
+        writer.close().await
+    })
+    .await;
+}
+
+#[cfg(unix)]
+async fn forward_output(
+    mut input: impl AsyncRead + Unpin,
+    writer: &russh::ChannelWriteHalf<server::Msg>,
+    stderr: bool,
+) -> io::Result<()> {
+    let mut bytes = [0; 8192];
+    loop {
+        let count = input.read(&mut bytes).await?;
+        if count == 0 {
+            return Ok(());
+        }
+        let chunk = bytes[..count].to_vec();
+        if stderr {
+            writer.extended_data_bytes(1, chunk).await
+        } else {
+            writer.data_bytes(chunk).await
+        }
+        .map_err(|_| io::ErrorKind::BrokenPipe)?;
+    }
 }
 
 fn assert_pi_command(command: &str) {
-    // The proof peer simulates Pi. pi_helper's bootstrap tests exercise real shell
-    // execution, helper installation, path quoting, and preservation of RPC stdin.
     let words = shell_words::split(command).unwrap();
     assert_eq!(words.len(), 6);
     let wrapper = shell_words::split(&words[5]).unwrap();
@@ -388,10 +562,14 @@ fn assert_pi_command(command: &str) {
         .map(|octal| u8::from_str_radix(octal, 8).unwrap())
         .collect::<Vec<_>>();
     let bootstrap = shell_words::split(std::str::from_utf8(&decoded).unwrap()).unwrap();
-    assert_eq!(bootstrap.len(), 8);
+    let session_path = match &bootstrap[8..] {
+        [] => None,
+        [flag, path] if flag == "--session" => Some(path.as_str()),
+        _ => panic!("unexpected Pi bootstrap arguments"),
+    };
     assert_eq!(bootstrap[6], CWD);
     assert!(!bootstrap[7].is_empty());
-    assert!(command == super::super::remote_pi_command(CWD, None, &bootstrap[7]));
+    assert!(command == super::super::remote_pi_command(CWD, session_path, &bootstrap[7]));
 }
 
 #[test]
@@ -488,9 +666,10 @@ async fn rejects_wrong_client_key_and_edited_user_without_executing() {
 #[tokio::test]
 async fn exchanges_multiple_writes_over_one_exec_channel() {
     let mut server = Fixture::start(Script::Echo).await;
-    let mut channel = ExecChannel::open(&server.endpoint(), server.key.clone(), COMMAND)
+    let (mut reader, writer) = ExecChannel::open(&server.endpoint(), server.key.clone(), COMMAND)
         .await
-        .unwrap();
+        .unwrap()
+        .split();
     for request in [
         b"first request\n".as_slice(),
         b"second request\n".as_slice(),
@@ -500,18 +679,18 @@ async fn exchanges_multiple_writes_over_one_exec_channel() {
         tokio::time::pause();
         let idle = timeout(
             super::SSH_COMMAND_TIMEOUT + Duration::from_secs(1),
-            channel.next(),
+            reader.next(),
         )
         .await;
         tokio::time::resume();
         assert!(idle.is_err(), "quiet channel reported a transport event");
 
-        channel.write(request).await.unwrap();
+        writer.write(request).await.unwrap();
         timeout(WATCHDOG, async {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             while stdout.len() < request.len() || stderr.len() < b"diagnostic\n".len() {
-                match channel.next().await.unwrap() {
+                match reader.next().await.unwrap() {
                     ExecEvent::Stdout(bytes) => stdout.extend_from_slice(&bytes),
                     ExecEvent::Stderr(bytes) => stderr.extend_from_slice(&bytes),
                     _ => panic!("channel terminated before the echo"),
@@ -523,22 +702,23 @@ async fn exchanges_multiple_writes_over_one_exec_channel() {
         .await
         .unwrap();
     }
-    channel.close().await;
+    reader.close(&writer).await;
     assert_eq!(server.ended().await, EXEC_EVENTS);
 }
 
 #[tokio::test]
 async fn closes_when_peer_initiates_rekey() {
     let mut server = Fixture::start(Script::Rekey).await;
-    let mut channel = ExecChannel::open(&server.endpoint(), server.key.clone(), COMMAND)
+    let (mut reader, writer) = ExecChannel::open(&server.endpoint(), server.key.clone(), COMMAND)
         .await
-        .unwrap();
-    channel.write(b"trigger rekey\n").await.unwrap();
+        .unwrap()
+        .split();
+    writer.write(b"trigger rekey\n").await.unwrap();
     // The peer never sends EOF, exit status, or close; only the client should end the session.
     assert_eq!(server.ended().await, EXEC_EVENTS);
     timeout(WATCHDOG, async {
         loop {
-            match channel.next().await {
+            match reader.next().await {
                 Ok(ExecEvent::Stdout(_)) => (),
                 Ok(ExecEvent::Closed) | Err(_) => break,
                 _ => panic!("unexpected channel event during rekey"),
@@ -547,7 +727,7 @@ async fn closes_when_peer_initiates_rekey() {
     })
     .await
     .expect("channel remained open after rekey");
-    channel.close().await;
+    reader.close(&writer).await;
 }
 
 #[cfg(unix)]
@@ -581,99 +761,4 @@ async fn runs_the_directory_probe_with_quoted_paths_and_reports_missing_director
     assert_ne!(output.status, 0);
     assert!(parse_directory_listing(&server.destination(USER), &output.stdout).is_err());
     server.ended().await;
-}
-
-async fn run_proof(server: &Fixture) -> Result<(), &'static str> {
-    timeout(
-        Duration::from_secs(20),
-        proof::check_pi(&server.endpoint(), server.key.clone(), CWD),
-    )
-    .await
-    .expect("Pi proof did not enforce its bounds")
-}
-
-fn proof_request(seen: &[Seen]) -> &str {
-    let Some([Seen::Request(id)]) = seen.strip_prefix(EXEC_EVENTS.as_slice()) else {
-        panic!("expected exactly one exec and one get_state on this connection");
-    };
-    id
-}
-
-#[tokio::test]
-async fn proof_correlates_fragmented_stdout_and_retries_with_a_fresh_request() {
-    let mut server = Fixture::start_with_retry(
-        Script::Proof(ProofReply::WrongId),
-        Script::Proof(ProofReply::Good),
-    )
-    .await;
-    assert_eq!(run_proof(&server).await, Err("ios_ssh_pi"));
-    let first = server.ended().await;
-    assert!(server.seen.try_recv().is_err(), "unexpected replay");
-    assert_eq!(run_proof(&server).await, Ok(()));
-    let second = server.ended().await;
-    assert_ne!(proof_request(&first), proof_request(&second));
-}
-
-#[tokio::test]
-async fn proof_rejects_uncorrelated_failed_empty_and_incomplete_replies() {
-    for reply in [
-        ProofReply::WrongCommand,
-        ProofReply::Failed,
-        ProofReply::EmptyState,
-        ProofReply::PartialEof,
-    ] {
-        let mut server = Fixture::start(Script::Proof(reply)).await;
-        assert_eq!(run_proof(&server).await, Err("ios_ssh_pi"));
-        proof_request(&server.ended().await);
-    }
-}
-
-#[tokio::test]
-async fn proof_reports_missing_pi() {
-    let mut server = Fixture::start(Script::Proof(ProofReply::MissingPi)).await;
-    assert_eq!(run_proof(&server).await, Err("ios_ssh_pi"));
-    assert_eq!(server.ended().await, EXEC_EVENTS);
-}
-
-#[tokio::test]
-async fn proof_bounds_oversized_and_stalled_output_and_tears_down() {
-    let mut oversized = Fixture::start(Script::Proof(ProofReply::Oversized)).await;
-    assert_eq!(
-        timeout(WATCHDOG, run_proof(&oversized))
-            .await
-            .expect("proof did not stop on oversized stdout"),
-        Err("ios_ssh_pi")
-    );
-    proof_request(&oversized.ended().await);
-
-    let mut stalled = Fixture::start(Script::Proof(ProofReply::Stall)).await;
-    assert_eq!(run_proof(&stalled).await, Err("ios_ssh_pi"));
-    proof_request(&stalled.ended().await);
-}
-
-#[tokio::test]
-async fn cancelling_an_in_flight_proof_tears_down_without_replay() {
-    let mut server = Fixture::start(Script::Proof(ProofReply::Stall)).await;
-    let endpoint = server.endpoint();
-    let mut proof = Box::pin(proof::check_pi(&endpoint, server.key.clone(), CWD));
-    let mut seen = Vec::new();
-    timeout(WATCHDOG, async {
-        loop {
-            let event = tokio::select! {
-                result = &mut proof => panic!("proof returned before cancellation: {result:?}"),
-                event = server.seen.recv() => event.expect("fixture stopped"),
-            };
-            let requested = matches!(&event, Seen::Request(_));
-            seen.push(event);
-            if requested {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("proof did not send get_state");
-    proof_request(&seen);
-    drop(proof);
-    assert!(server.ended().await.is_empty());
-    assert!(server.seen.try_recv().is_err(), "unexpected replay");
 }

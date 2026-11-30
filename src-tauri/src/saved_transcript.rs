@@ -1,8 +1,9 @@
 //! Read-only, deliberately narrow Pi v3 projection. A miss leaves RPC hydration authoritative.
+#[cfg(not(target_os = "ios"))]
+use crate::ssh::SshConnection;
 use crate::{
     models::{ProjectRegistry, TauSessionRegistry},
     profile::{self, SESSION_REGISTRY_FILENAME},
-    ssh::SshConnection,
     storage,
 };
 use serde::Serialize;
@@ -12,18 +13,20 @@ use std::{
     fs::{self, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(not(target_os = "ios"))]
+use std::{process::Stdio, time::Instant};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_LINE: usize = 8 * 1024 * 1024;
+#[cfg(not(target_os = "ios"))]
 const SSH_DEADLINE: Duration = Duration::from_secs(10);
 static READ_GENERATION: AtomicU64 = AtomicU64::new(0);
 static READ_SLOT: Mutex<()> = Mutex::new(());
@@ -166,6 +169,13 @@ fn same_file(_before: &fs::Metadata, _after: &fs::Metadata) -> bool {
     false
 }
 
+#[cfg(target_os = "ios")]
+fn read_remote(_connection: &str, _path: &str, _current: &impl Fn() -> bool) -> Option<Vec<u8>> {
+    // Let the pinned Pi runtime hydrate the history instead of fetching a preview.
+    None
+}
+
+#[cfg(not(target_os = "ios"))]
 fn read_remote(connection: &str, path: &str, current: &impl Fn() -> bool) -> Option<Vec<u8>> {
     // Python supplies a single-file fstat consistency check and byte ceiling. No remote file writes.
     let script = "import os,sys,stat\np=sys.argv[1]\ntry:\n fd=os.open(p,os.O_RDONLY|os.O_NONBLOCK); f=os.fdopen(fd,'rb'); a=os.fstat(f.fileno())\n if not stat.S_ISREG(a.st_mode) or a.st_size>67108864: sys.exit(1)\n b=f.read(67108865); z=os.fstat(f.fileno()); f.close()\n if len(b)>67108864 or len(b)!=a.st_size or (a.st_dev,a.st_ino,a.st_size,a.st_mtime_ns)!=(z.st_dev,z.st_ino,z.st_size,z.st_mtime_ns): sys.exit(1)\n sys.stdout.buffer.write(b)\nexcept (OSError,ValueError): sys.exit(1)";
