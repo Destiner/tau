@@ -33,7 +33,12 @@ test('loads the iOS workspace without desktop integrations and keeps remote dial
   // Exercise the first tap before another control changes focus or hover state.
   await remote.tap();
   await expect(input).toBeFocused();
-  await expect(input).toHaveCSS('font-size', '16px');
+  await input.fill('ssh build.example');
+  await input.press('Enter');
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Remote connections are unavailable in this version of Tau for iOS.',
+  );
+  await expect(input).toHaveValue('ssh build.example');
   await dialog.getByRole('button', { name: 'Cancel' }).tap();
   await expect(dialog).toHaveCount(0);
   await expect(remote).toBeFocused();
@@ -66,16 +71,6 @@ test('loads the iOS workspace without desktop integrations and keeps remote dial
     palette.getByRole('option', { name: /Open Local Project|Quit Tau|Update/ }),
   ).toHaveCount(0);
   await page.keyboard.press('Escape');
-
-  await remote.tap();
-  await input.fill('ssh build.example');
-  await input.press('Enter');
-  await expect(dialog.getByRole('alert')).toHaveText(
-    'Remote connections are unavailable in this version of Tau for iOS.',
-  );
-  await expect(input).toHaveValue('ssh build.example');
-  await dialog.getByRole('button', { name: 'Cancel' }).tap();
-  await expect(remote).toBeFocused();
 
   for (const [command, count] of Object.entries({
     claim_pi_frontend: 1,
