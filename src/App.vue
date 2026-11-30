@@ -100,6 +100,8 @@
               label="Open Remote Project"
               variant="ghost"
               size="md"
+              :class="{ 'first-run-touch-action': isIosTarget }"
+              :tooltip="isIosTarget ? false : undefined"
               @click="openRemoteProjectDialog"
             />
           </div>
@@ -2360,6 +2362,11 @@ function isTitlebarControl(target: EventTarget | null): boolean {
 .first-run-actions {
   display: flex;
   gap: 2px;
+}
+
+/* Keep the first tap a native button click, not a double-tap zoom gesture. */
+.first-run-touch-action {
+  touch-action: manipulation;
 }
 
 .first-run-preparing {

@@ -26,6 +26,17 @@ test('loads the iOS workspace without desktop integrations and keeps remote dial
     page.getByRole('button', { name: 'Open Local Project' }),
   ).toHaveCount(0);
   await expect(remote).toBeFocused();
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
+
+  const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
+  const input = dialog.getByRole('textbox', { name: 'SSH Connection String' });
+  // Exercise the first tap before another control changes focus or hover state.
+  await remote.tap();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveCSS('font-size', '16px');
+  await dialog.getByRole('button', { name: 'Cancel' }).tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(remote).toBeFocused();
 
   await page
     .locator('.first-run-titlebar')
@@ -55,15 +66,6 @@ test('loads the iOS workspace without desktop integrations and keeps remote dial
     palette.getByRole('option', { name: /Open Local Project|Quit Tau|Update/ }),
   ).toHaveCount(0);
   await page.keyboard.press('Escape');
-
-  await remote.tap();
-  const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
-  const input = dialog.getByRole('textbox', { name: 'SSH Connection String' });
-  await expect(input).toBeFocused();
-  await expect(input).toHaveCSS('font-size', '16px');
-  await dialog.getByRole('button', { name: 'Cancel' }).tap();
-  await expect(dialog).toHaveCount(0);
-  await expect(remote).toBeFocused();
 
   await remote.tap();
   await input.fill('ssh build.example');
