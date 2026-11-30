@@ -66,7 +66,7 @@ TAURI_ENV_PLATFORM=ios bun run test:e2e tests/e2e/ios-first-run.e2e.ts
 
    Append the copied public line on its own line, preserving existing keys. The phone generates an Ed25519 identity; its private key stays on the device in an app-scoped, nonsynchronizing `WhenUnlockedThisDeviceOnly` Keychain item. This is protection at rest, not Secure Enclave signing. An inaccessible or corrupt identity must not be silently replaced.
 
-4. Enter an explicit `user@host`, optionally with `-p PORT` (for example, `ssh -p 2222 user@host`), the independently verified fingerprint, and an absolute project directory. Executable paths, advanced desktop SSH options, appended commands and invalid ports are not supported. Allow Local Network access if the VM is on the LAN. At most one nonsecret setup is retained in the native app profile, and only after a successful check.
+4. Enter an explicit `user@host`, optionally with `-p PORT` (for example, `ssh -p 2222 user@host`), the independently verified fingerprint, and an absolute project directory. Executable paths, advanced desktop SSH options, appended commands and invalid ports are not supported. Allow Local Network access if the VM is on the LAN. At most one nonsecret setup is retained in the native app profile, and only after a successful check. The saved destination is rendered from the parsed user, host and port.
 
 ## Physical iPhone and VM owner check
 
@@ -84,9 +84,9 @@ Report the build and iOS version and pass/fail without host details, keys, trans
 
 ## Native transport handoff and boundaries
 
-The embedded transport contract is `ssh::embedded::Endpoint::parse` for the restricted endpoint, `run_command` for a bounded one-shot command, and `ExecChannel::{open, write, next, close}` for non-PTY full-duplex exec. `next` exposes stdout and stderr separately, exit status, EOF, closure and errors. Dropping the channel shuts down its socket. Operations and teardown must be bounded, including cancellation; callers must handle partial output and never assume EOF implies a successful exit.
+The embedded transport contract is `ssh::embedded::Endpoint::parse` for the restricted endpoint, `run_command` for a bounded one-shot command, and `ExecChannel::{open, write, next, close}` for non-PTY full-duplex exec. `next` exposes stdout and stderr separately, exit status, EOF, closure and errors. A quiet channel waits for the next event without a read deadline; one-shot commands and the smoke exchange impose their own deadlines. Dropping the channel shuts down its socket. Callers must handle partial output and never assume EOF implies a successful exit.
 
-The normal directory check uses the existing remote directory command and listing parser and does not launch Pi. Only `proof::check_pi`, compiled with `ios-ssh-smoke`, starts the existing remote Pi command, keeps stdin open, frames stdout, drains stderr separately, and requires a matching successful `get_state` response with meaningful state. It is a smoke proof, not a session runtime or an arbitrary-shell IPC surface.
+The normal directory check uses the existing remote directory command and listing parser and does not launch Pi. On iOS it rejects listings over 512 entries or 512 KiB of expanded text, including each child’s full path, rather than returning a partial list. Only `proof::check_pi`, compiled with `ios-ssh-smoke`, starts the existing remote Pi command, keeps stdin open, frames stdout, drains stderr separately, and requires a matching successful `get_state` response with meaningful state. It is a smoke proof, not a session runtime or an arbitrary-shell IPC surface.
 
 Host verification precedes authentication and binds the independently supplied fingerprint to the host and effective port. With russh 0.65.4 the host-key callback cannot recheck the key on rekey, so a second `kex_done` fails closed and shuts down the proof transport rather than accepting an unchecked key or disabling rekey. Long-lived session integration must account for that limitation.
 

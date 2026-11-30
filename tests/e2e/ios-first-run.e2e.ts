@@ -91,6 +91,11 @@ test('loads the iOS workspace without desktop integrations and keeps remote dial
     'Could not connect to the remote host. Check the SSH connection and try again.',
   );
   await connect.tap();
+  await expect(alert).toHaveText(
+    'This remote directory listing is too large. Enter a narrower directory path and try again.',
+  );
+  await expect(path).toHaveValue(directory);
+  await connect.tap();
   const result = page.getByRole('dialog', { name: 'Remote Working Directory' });
   await expect(
     result.getByText('/srv/Project Space', { exact: true }),
@@ -150,7 +155,7 @@ test('loads the iOS workspace without desktop integrations and keeps remote dial
     ios_ssh_setup: 1,
     ios_ssh_public_key: 1,
     'plugin:clipboard-manager|write_text': 1,
-    probe_remote_project: 3,
+    probe_remote_project: 4,
     list_remote_directories: 0,
     import_remote_project: 0,
     start_pi: 0,

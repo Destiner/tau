@@ -888,6 +888,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
           }
           if (attempt === 2)
             return Promise.reject('invalid args: fixture framework detail');
+          if (attempt === 3) return Promise.reject('ios_ssh_directory_size');
           return {
             connectionString: iosSshSavedSetup.connectionString,
             host: 'build.example',

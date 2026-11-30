@@ -496,6 +496,17 @@ async fn exchanges_multiple_writes_over_one_exec_channel() {
         b"first request\n".as_slice(),
         b"second request\n".as_slice(),
     ] {
+        // No input is pending, so there should be no transport event even after
+        // the deadline used by one-shot commands. Then keep using the same channel.
+        tokio::time::pause();
+        let idle = timeout(
+            super::SSH_COMMAND_TIMEOUT + Duration::from_secs(1),
+            channel.next(),
+        )
+        .await;
+        tokio::time::resume();
+        assert!(idle.is_err(), "quiet channel reported a transport event");
+
         channel.write(request).await.unwrap();
         timeout(WATCHDOG, async {
             let mut stdout = Vec::new();

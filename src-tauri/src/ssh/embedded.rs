@@ -1,7 +1,7 @@
 mod identity;
 #[cfg(any(test, feature = "ios-ssh-smoke"))]
 mod proof;
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", test))]
 pub(super) mod setup;
 #[cfg(test)]
 mod tests;
@@ -47,6 +47,14 @@ impl Endpoint {
             port: destination.port.unwrap_or(22),
             pin,
         })
+    }
+
+    fn canonical_destination(&self) -> String {
+        if self.port == 22 {
+            format!("{}@{}", self.user, self.host)
+        } else {
+            format!("{}@{} -p {}", self.user, self.host, self.port)
+        }
     }
 }
 
@@ -185,25 +193,21 @@ impl ExecChannel {
     }
 
     pub(super) async fn next(&mut self) -> Result<ExecEvent, &'static str> {
-        timeout(SSH_COMMAND_TIMEOUT, async {
-            loop {
-                match self.channel.wait().await {
-                    Some(ChannelMsg::Data { data }) => return Ok(ExecEvent::Stdout(data.to_vec())),
-                    Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
-                        return Ok(ExecEvent::Stderr(data.to_vec()));
-                    }
-                    Some(ChannelMsg::Eof) => return Ok(ExecEvent::Eof),
-                    Some(ChannelMsg::ExitStatus { exit_status }) => {
-                        return Ok(ExecEvent::Exit(exit_status));
-                    }
-                    Some(ChannelMsg::Close) => return Ok(ExecEvent::Closed),
-                    Some(ChannelMsg::ExitSignal { .. }) | None => return Err(CONNECTION_ERROR),
-                    _ => (),
+        loop {
+            match self.channel.wait().await {
+                Some(ChannelMsg::Data { data }) => return Ok(ExecEvent::Stdout(data.to_vec())),
+                Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
+                    return Ok(ExecEvent::Stderr(data.to_vec()));
                 }
+                Some(ChannelMsg::Eof) => return Ok(ExecEvent::Eof),
+                Some(ChannelMsg::ExitStatus { exit_status }) => {
+                    return Ok(ExecEvent::Exit(exit_status));
+                }
+                Some(ChannelMsg::Close) => return Ok(ExecEvent::Closed),
+                Some(ChannelMsg::ExitSignal { .. }) | None => return Err(CONNECTION_ERROR),
+                _ => (),
             }
-        })
-        .await
-        .map_err(|_| CONNECTION_ERROR)?
+        }
     }
 
     pub(super) async fn close(self) {

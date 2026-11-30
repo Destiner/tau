@@ -49,6 +49,10 @@ const iosSshErrors = new Map<string, string>([
   ['ios_ssh_fingerprint', 'Enter the host’s Ed25519 SHA256 fingerprint.'],
   ['ios_ssh_directory', errorCopy.remoteDirectory],
   [
+    'ios_ssh_directory_size',
+    'This remote directory listing is too large. Enter a narrower directory path and try again.',
+  ],
+  [
     'ios_ssh_host_key',
     'The host key could not be verified. Compare the Ed25519 fingerprint with a trusted source before trying again.',
   ],

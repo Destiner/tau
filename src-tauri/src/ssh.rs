@@ -493,59 +493,109 @@ fn remote_directory_command(working_directory: Option<&str>) -> String {
     command
 }
 
+struct DirectoryListingLimits {
+    entries: usize,
+    expanded_bytes: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DirectoryListingError {
+    NotReported,
+    Incomplete,
+    TooLarge,
+}
+
 fn parse_directory_listing(
     connection_string: &str,
     output: &[u8],
 ) -> Result<RemoteDirectoryListing, String> {
-    let fields = output.split(|byte| *byte == 0).collect::<Vec<_>>();
-    let marker_index = fields
-        .iter()
-        .position(|field| field.ends_with(DIRECTORY_MARKER))
-        .ok_or_else(|| "SSH connected, but the remote directory was not reported.".to_string())?;
-    let host = fields
-        .get(marker_index + 1)
-        .map(|value| String::from_utf8_lossy(value).into_owned())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "Remote".into());
-    let working_directory = fields
-        .get(marker_index + 2)
-        .map(|value| String::from_utf8_lossy(value).into_owned())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "SSH connected, but the remote directory was not reported.".to_string())?;
-    let directory_start = marker_index + 3;
-    let directory_end = fields
-        .iter()
-        .skip(directory_start)
-        .position(|field| *field == DIRECTORY_END_MARKER)
-        .map(|index| directory_start + index)
-        .ok_or_else(|| {
-            "SSH connected, but the remote directory list was incomplete.".to_string()
-        })?;
-    let mut directories = fields[directory_start..directory_end]
-        .iter()
-        .filter_map(|value| {
-            let value = String::from_utf8_lossy(value);
-            let name = value.strip_prefix("./").unwrap_or(&value);
-            if name.is_empty() {
-                return None;
+    parse_directory_listing_with_limits(connection_string, output, None).map_err(|error| {
+        match error {
+            DirectoryListingError::NotReported => {
+                "SSH connected, but the remote directory was not reported."
             }
-            let path = if working_directory == "/" {
-                format!("/{name}")
-            } else {
-                format!("{working_directory}/{name}")
-            };
-            Some(RemoteDirectoryEntry {
-                name: name.into(),
-                path,
-            })
+            DirectoryListingError::Incomplete => {
+                "SSH connected, but the remote directory list was incomplete."
+            }
+            DirectoryListingError::TooLarge => "The remote directory listing is too large.",
+        }
+        .into()
+    })
+}
+
+fn parse_directory_listing_with_limits(
+    connection_string: &str,
+    output: &[u8],
+    limits: Option<DirectoryListingLimits>,
+) -> Result<RemoteDirectoryListing, DirectoryListingError> {
+    use DirectoryListingError::{Incomplete, NotReported, TooLarge};
+
+    let mut fields = output.split(|byte| *byte == 0);
+    fields
+        .find(|field| field.ends_with(DIRECTORY_MARKER))
+        .ok_or(NotReported)?;
+    let host = fields
+        .next()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(b"Remote");
+    let working_directory = fields
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or(NotReported)?;
+    if limits.as_ref().is_some_and(|limits| {
+        host.len() + working_directory.len() + connection_string.len() > limits.expanded_bytes
+    }) {
+        return Err(TooLarge);
+    }
+    let host = String::from_utf8_lossy(host);
+    let working_directory = String::from_utf8_lossy(working_directory);
+    let prefix = if working_directory == "/" {
+        ""
+    } else {
+        &working_directory
+    };
+    let end = fields
+        .clone()
+        .position(|field| field == DIRECTORY_END_MARKER)
+        .ok_or(Incomplete)?;
+    let names = fields.take(end).filter_map(|field| {
+        let name = field.strip_prefix(b"./").unwrap_or(field);
+        (!name.is_empty()).then_some(name)
+    });
+    if let Some(limits) = limits {
+        // Count both copies of each name and the repeated cwd before allocating paths.
+        let mut bytes = connection_string.len() + host.len() + working_directory.len();
+        if bytes > limits.expanded_bytes {
+            return Err(TooLarge);
+        }
+        for (index, name) in names.clone().enumerate() {
+            let path_prefix_bytes = prefix.len() + 1;
+            if index >= limits.entries
+                || bytes + path_prefix_bytes + 2 * name.len() > limits.expanded_bytes
+            {
+                return Err(TooLarge);
+            }
+            bytes += path_prefix_bytes + 2 * String::from_utf8_lossy(name).len();
+            if bytes > limits.expanded_bytes {
+                return Err(TooLarge);
+            }
+        }
+    }
+    let mut directories = names
+        .map(|name| {
+            let name = String::from_utf8_lossy(name);
+            RemoteDirectoryEntry {
+                path: format!("{prefix}/{name}"),
+                name: name.into_owned(),
+            }
         })
         .collect::<Vec<_>>();
     directories.sort_by_cached_key(|directory| directory.name.to_lowercase());
 
     Ok(RemoteDirectoryListing {
         connection_string: connection_string.into(),
-        working_directory,
-        host,
+        working_directory: working_directory.into_owned(),
+        host: host.into_owned(),
         directories,
     })
 }
