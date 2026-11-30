@@ -229,8 +229,6 @@ impl ExecChannel {
 
 pub(super) struct CommandOutput {
     pub(super) stdout: Vec<u8>,
-    #[cfg(test)]
-    pub(super) stderr: Vec<u8>,
     pub(super) status: u32,
 }
 
@@ -242,24 +240,23 @@ pub(super) async fn run_command(
     let mut exec = ExecChannel::open(endpoint, key, command).await?;
     let result = timeout(SSH_COMMAND_TIMEOUT, async {
         exec.channel.eof().await.map_err(|_| CONNECTION_ERROR)?;
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let mut stdout = Vec::new();
+        let mut stderr_bytes = 0;
         let mut status = None;
         loop {
             match exec.next().await? {
                 ExecEvent::Stdout(bytes) => stdout.extend_from_slice(&bytes),
-                ExecEvent::Stderr(bytes) => stderr.extend_from_slice(&bytes),
+                ExecEvent::Stderr(bytes) => stderr_bytes += bytes.len(),
                 ExecEvent::Exit(code) => status = Some(code),
                 ExecEvent::Eof => (),
                 ExecEvent::Closed => break,
             }
-            if stdout.len() + stderr.len() > SSH_OUTPUT_LIMIT_BYTES {
+            if stdout.len() + stderr_bytes > SSH_OUTPUT_LIMIT_BYTES {
                 return Err(CONNECTION_ERROR);
             }
         }
         Ok(CommandOutput {
             stdout,
-            #[cfg(test)]
-            stderr,
             status: status.ok_or(CONNECTION_ERROR)?,
         })
     })

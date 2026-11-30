@@ -558,38 +558,40 @@ fn parse_directory_listing_with_limits(
         .clone()
         .position(|field| field == DIRECTORY_END_MARKER)
         .ok_or(Incomplete)?;
-    let names = fields.take(end).filter_map(|field| {
+    let mut directories = Vec::new();
+    let mut expanded_bytes = connection_string.len() + host.len() + working_directory.len();
+    if limits
+        .as_ref()
+        .is_some_and(|limits| expanded_bytes > limits.expanded_bytes)
+    {
+        return Err(TooLarge);
+    }
+    let path_prefix_bytes = prefix.len() + 1;
+    for field in fields.take(end) {
         let name = field.strip_prefix(b"./").unwrap_or(field);
-        (!name.is_empty()).then_some(name)
-    });
-    if let Some(limits) = limits {
-        // Count both copies of each name and the repeated cwd before allocating paths.
-        let mut bytes = connection_string.len() + host.len() + working_directory.len();
-        if bytes > limits.expanded_bytes {
-            return Err(TooLarge);
+        if name.is_empty() {
+            continue;
         }
-        for (index, name) in names.clone().enumerate() {
-            let path_prefix_bytes = prefix.len() + 1;
-            if index >= limits.entries
-                || bytes + path_prefix_bytes + 2 * name.len() > limits.expanded_bytes
+        if let Some(limits) = &limits {
+            if directories.len() >= limits.entries
+                || expanded_bytes + path_prefix_bytes + 2 * name.len() > limits.expanded_bytes
             {
                 return Err(TooLarge);
             }
-            bytes += path_prefix_bytes + 2 * String::from_utf8_lossy(name).len();
-            if bytes > limits.expanded_bytes {
+        }
+        let name = String::from_utf8_lossy(name);
+        if let Some(limits) = &limits {
+            // Lossy UTF-8 decoding can expand names, which occur in both fields.
+            expanded_bytes += path_prefix_bytes + 2 * name.len();
+            if expanded_bytes > limits.expanded_bytes {
                 return Err(TooLarge);
             }
         }
+        directories.push(RemoteDirectoryEntry {
+            path: format!("{prefix}/{name}"),
+            name: name.into_owned(),
+        });
     }
-    let mut directories = names
-        .map(|name| {
-            let name = String::from_utf8_lossy(name);
-            RemoteDirectoryEntry {
-                path: format!("{prefix}/{name}"),
-                name: name.into_owned(),
-            }
-        })
-        .collect::<Vec<_>>();
     directories.sort_by_cached_key(|directory| directory.name.to_lowercase());
 
     Ok(RemoteDirectoryListing {

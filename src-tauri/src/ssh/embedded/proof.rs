@@ -35,20 +35,17 @@ async fn exchange(channel: &mut ExecChannel, id: &str) -> Result<(), &'static st
     let mut received = 0;
     let mut line = Vec::new();
     loop {
-        let chunk = match channel.next().await.map_err(|_| PI_ERROR)? {
-            ExecEvent::Stdout(chunk) => chunk,
-            ExecEvent::Stderr(chunk) => {
-                received += chunk.len();
-                if received > PROOF_OUTPUT_LIMIT {
-                    return Err(PI_ERROR);
-                }
-                continue;
-            }
+        let (chunk, is_stdout) = match channel.next().await.map_err(|_| PI_ERROR)? {
+            ExecEvent::Stdout(chunk) => (chunk, true),
+            ExecEvent::Stderr(chunk) => (chunk, false),
             ExecEvent::Exit(_) | ExecEvent::Eof | ExecEvent::Closed => return Err(PI_ERROR),
         };
         received += chunk.len();
         if received > PROOF_OUTPUT_LIMIT {
             return Err(PI_ERROR);
+        }
+        if !is_stdout {
+            continue;
         }
         for segment in chunk.split_inclusive(|&byte| byte == b'\n') {
             line.extend_from_slice(segment);

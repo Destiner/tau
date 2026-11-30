@@ -449,7 +449,6 @@ async fn verifies_the_host_before_auth_and_never_learns_a_changed_pin() {
         .await
         .unwrap();
     assert_eq!(output.stdout, b"fixture stdout\n");
-    assert_eq!(output.stderr, b"fixture stderr\n");
     assert_eq!(output.status, 23);
     assert_eq!(server.ended().await, EXEC_EVENTS);
 }
