@@ -14,7 +14,7 @@ import {
   savedReply,
 } from '../support/pi-scenario/ios-remote-project';
 
-import { expect, test } from './fixtures';
+import { expect, pauseClock, test } from './fixtures';
 import { releaseGate, waitForGate } from './pi-scenario-gates';
 
 // Run with TAURI_ENV_PLATFORM=ios so Playwright builds the iOS frontend variant.
@@ -224,9 +224,7 @@ test('mocked iOS IPC: loads without desktop integrations and keeps remote dialog
 test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, and reconnects explicitly', async ({
   page,
 }) => {
-  const time = new Date('2026-01-02T12:00:00Z');
-  await page.clock.install({ time });
-  await page.clock.pauseAt(time);
+  await pauseClock(page);
   await page.goto('/?test-scenario=ios-remote-project');
   const setup = page.getByRole('dialog', { name: 'SSH Connection' });
   const picker = page.getByRole('dialog', {
