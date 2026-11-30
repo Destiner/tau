@@ -227,7 +227,28 @@ const materializationVerificationRetries = new Map<
   MaterializationVerificationRetry
 >();
 
-const embeddedLaunches = new WeakMap<SessionController, symbol>();
+interface EmbeddedLaunch {
+  status: 'current' | 'expiring' | 'expired';
+  requireAcknowledgement: boolean;
+  acknowledgedGeneration?: number;
+}
+
+const embeddedLaunches = new WeakMap<SessionController, EmbeddedLaunch>();
+
+function acceptsEmbeddedLaunchEvent(
+  controller: SessionController,
+  generation: number,
+): boolean {
+  const launch = embeddedLaunches.get(controller);
+  // After a timeout, even a new `started` event may belong to the expired
+  // launch. Only the successor's start reply can confirm its generation.
+  return (
+    !launch ||
+    (launch.status === 'current' &&
+      (!launch.requireAcknowledgement ||
+        generation === launch.acknowledgedGeneration))
+  );
+}
 
 async function startController(
   controller: SessionController,
@@ -236,12 +257,29 @@ async function startController(
   preserveMessages = false,
   parentContext?: TraceContext,
 ): Promise<void> {
-  if (controller.starting || controller.disposed) return;
-  const embeddedLaunch =
-    isIosTarget && project.connectionString ? Symbol() : undefined;
+  const previousLaunch = embeddedLaunches.get(controller);
+  if (
+    controller.starting ||
+    controller.disposed ||
+    previousLaunch?.status === 'expiring'
+  )
+    return;
+  const embeddedLaunch: EmbeddedLaunch | undefined =
+    isIosTarget && project.connectionString
+      ? {
+          status: 'current',
+          requireAcknowledgement: Boolean(
+            previousLaunch &&
+            (previousLaunch.status === 'expired' ||
+              previousLaunch.requireAcknowledgement),
+          ),
+        }
+      : undefined;
   if (embeddedLaunch) embeddedLaunches.set(controller, embeddedLaunch);
   const ownsLaunch = (): boolean =>
-    !embeddedLaunch || embeddedLaunches.get(controller) === embeddedLaunch;
+    !embeddedLaunch ||
+    (embeddedLaunch.status === 'current' &&
+      embeddedLaunches.get(controller) === embeddedLaunch);
   retireProjectTrustGeneration(controller, controller.generation);
   controller.projectTrustSuspended = false;
   // A grant confirmed while this launch is in flight may be too late for Pi.
@@ -298,7 +336,8 @@ async function startController(
   clearMaterializationVerificationWatch(controller);
   clearAbortWatch(controller);
   clearRemoteConnectionWatch(controller);
-  if (project.connectionString) watchRemoteConnection(controller);
+  if (project.connectionString)
+    watchRemoteConnection(controller, embeddedLaunch);
   if (!preserveMessages && controller.messages.length === 0) {
     controller.messages = [];
   }
@@ -325,6 +364,7 @@ async function startController(
         parentContext,
       );
       if (!ownsLaunch()) return;
+      if (embeddedLaunch) embeddedLaunch.acknowledgedGeneration = generation;
       controller.generation = generation;
     } else {
       controller.generation = await invokeTraced<number>(
@@ -461,6 +501,7 @@ function rpcDispatchStillCurrent(
 ): boolean {
   return (
     !controller.disposed &&
+    (embeddedLaunches.get(controller)?.status ?? 'current') === 'current' &&
     controller.generation === snapshot.generation &&
     controller.sessionId === snapshot.sessionId &&
     controller.sessionPath === snapshot.sessionPath &&
@@ -810,40 +851,53 @@ const sessionNameRefreshTimers = new Map<
   ReturnType<typeof setTimeout>
 >();
 
-function watchRemoteConnection(controller: SessionController): void {
+function watchRemoteConnection(
+  controller: SessionController,
+  embeddedLaunch?: EmbeddedLaunch,
+): void {
   clearRemoteConnectionWatch(controller);
   remoteConnectionTimers.set(
     controller.key,
     setTimeout(() => {
       remoteConnectionTimers.delete(controller.key);
-      void expireRemoteConnection(controller);
+      void expireRemoteConnection(controller, embeddedLaunch);
     }, remoteConnectionTimeoutMs),
   );
 }
 
 async function expireRemoteConnection(
   controller: SessionController,
+  embeddedLaunch?: EmbeddedLaunch,
 ): Promise<void> {
   if (controller.disposed || !controller.connectingRemote) return;
-  if (isIosTarget) embeddedLaunches.delete(controller);
-  const pendingEmbeddedStart = isIosTarget && !controller.generation;
-  if (pendingEmbeddedStart) {
-    // Embedded SSH reserves the runtime before publishing a generation. Cancel
-    // the reservation before offering Retry so the stop cannot hit its successor.
+  if (embeddedLaunch) {
+    if (embeddedLaunches.get(controller) !== embeddedLaunch) return;
+    // Stop the reservation or installed runtime before admitting another launch.
+    // In either case, the expiring launch's events and IPC reply are now stale.
+    embeddedLaunch.status = 'expiring';
+    const generation = controller.generation;
+    controller.projectTrustSuspended = true;
+    retireProjectTrustGeneration(
+      controller,
+      controller.projectTrust?.generation ?? generation,
+    );
+    let stopped = false;
     try {
       await invokeTraced('stop_pi', {
         ...piOwnerArgs(),
         runtimeId: controller.runtimeId,
       });
+      stopped = true;
     } catch {
-      // A replacement embedded start still fences the previous reservation.
+      // Retry can replace a failed stop; Reconnect must try stopping again.
     }
-    if (
-      controller.disposed ||
-      !controller.connectingRemote ||
-      embeddedLaunches.has(controller)
-    )
-      return;
+    if (!controller.disposed) {
+      if (stopped) reconcileStoppedController(controller, generation);
+      else if (controller.recoveringRuntime)
+        controller.recoveryStopFailed = true;
+    }
+    embeddedLaunch.status = 'expired';
+    if (controller.disposed) return;
   }
   controller.remoteConnectionTimedOut = true;
   if (controller.pendingPrompt) {
@@ -861,8 +915,9 @@ async function expireRemoteConnection(
   } else {
     presentRemoteConnectionError(controller, remoteConnectionTimeoutMessage);
   }
-  if (!pendingEmbeddedStart)
-    void stopControllerProcess(controller, undefined, false);
+  if (!embeddedLaunch) void stopControllerProcess(controller, undefined, false);
+  else if (!controller.generation)
+    await discardReleasedEmptySession(controller);
 }
 
 function clearRemoteConnectionWatch(controller: SessionController): void {
@@ -1514,6 +1569,7 @@ async function discardReleasedEmptySession(
     !ephemeral ||
     workspaceContainsSession(controller) ||
     controller.materializationVerified ||
+    state.remoteRetry?.controllerKey === controller.key ||
     controller.runtimeDisconnected ||
     controller.setupFailure ||
     controller.commandRefreshFailed ||
@@ -1601,6 +1657,33 @@ async function stopControllerProcess(
   // predecessor sat idle must not be read as permission to drop the successor
   // that landed while it was in flight.
   const replacedDuringStop = controller.sessionId !== stoppedSessionId;
+  reconcileStoppedController(controller, generation, parentContext);
+
+  if (!replacedDuringStop && (await discardReleasedEmptySession(controller))) {
+    return;
+  }
+
+  if (
+    (replacedDuringStop ||
+      (restartSelected && isControllerSelected(controller))) &&
+    !controller.disposed &&
+    !controller.phantom &&
+    !controller.runtimeDisconnected
+  ) {
+    const project = state.workspace?.projects.find(
+      (item) => item.path === controller.projectPath,
+    );
+    if (project) {
+      void startController(controller, project, controller.sessionPath);
+    }
+  }
+}
+
+function reconcileStoppedController(
+  controller: SessionController,
+  generation: number,
+  parentContext?: TraceContext,
+): void {
   clearSessionReplacementWatch(controller);
   clearSessionNameRefresh(controller);
   clearCommandRefreshWatch(controller);
@@ -1647,29 +1730,11 @@ async function stopControllerProcess(
   controller.pendingSettingRequestId = '';
   controller.remoteConnectionTimedOut = false;
   clearSettingRequestWatch(controller);
-
-  if (!replacedDuringStop && (await discardReleasedEmptySession(controller))) {
-    return;
-  }
-
-  if (
-    (replacedDuringStop ||
-      (restartSelected && isControllerSelected(controller))) &&
-    !controller.disposed &&
-    !controller.phantom &&
-    !controller.runtimeDisconnected
-  ) {
-    const project = state.workspace?.projects.find(
-      (item) => item.path === controller.projectPath,
-    );
-    if (project) {
-      void startController(controller, project, controller.sessionPath);
-    }
-  }
 }
 
 export {
   startController,
+  acceptsEmbeddedLaunchEvent,
   refreshModelScope,
   requestBootstrap,
   rpcDispatchStillCurrent,

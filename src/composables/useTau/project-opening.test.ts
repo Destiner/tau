@@ -3,6 +3,10 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  handleBridgeEvent,
+  remoteConnectionTimeoutMs,
+} from '../../lib/pi/runtime';
+import {
   createController,
   presentRemoteConnectionError,
   state,
@@ -41,6 +45,13 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({
   open: vi.fn(async () => null),
+}));
+
+const nativeTarget = vi.hoisted(() => ({ ios: false }));
+vi.mock('../../lib/native-target', () => ({
+  get default(): boolean {
+    return nativeTarget.ios;
+  },
 }));
 
 function session(
@@ -99,6 +110,7 @@ function resetState(projects: ProjectSummary[] = []): void {
   state.removingProjectPaths = [];
   state.remoteDialogOpen = false;
   state.remoteDialogMode = 'add';
+  state.remoteRetry = undefined;
   state.remoteDialogStep = 'connection';
   state.remoteConnectionString = '';
   state.remoteConnectionError = '';
@@ -124,6 +136,7 @@ async function expectActive(
 let tau: ReturnType<typeof useTau> | undefined;
 
 beforeEach(() => {
+  nativeTarget.ios = false;
   vi.mocked(invoke)
     .mockReset()
     .mockImplementation(async (command) => {
@@ -488,34 +501,85 @@ describe('project opening', () => {
     await expectActive(empty.path, sessionId);
   });
 
-  it('opens a first remote project into a new session', async () => {
-    const remote = project('ssh:example:/empty', [], {
-      connectionString: 'dev@example',
-    });
-    vi.mocked(invoke).mockImplementation(async (command) => {
-      if (command === 'import_remote_project')
-        return { project: remote, recentSshDestinations: [savedDestination] };
-      if (command === 'start_pi_remote') return 1;
-      return undefined;
-    });
-    tau = useTau();
-    tau.openRemoteProjectDialog();
-    state.remoteDialogStep = 'directory';
-    state.remoteConnectionString = 'dev@example';
-    state.remoteDirectoryHost = 'example';
-    state.remoteWorkingDirectory = '/empty';
+  it.each(['iOS', 'desktop'])(
+    'retries a slow first remote import on %s without discarding its empty session',
+    async (platform) => {
+      nativeTarget.ios = platform === 'iOS';
+      const remote = project('ssh:example:/empty', [], {
+        connectionString: 'dev@example',
+        workingDirectory: '/empty',
+      });
+      let launches = 0;
+      vi.mocked(invoke).mockImplementation(async (command) => {
+        if (command === 'import_remote_project')
+          return { project: remote, recentSshDestinations: [savedDestination] };
+        if (command === 'start_pi_remote') return ++launches;
+        return undefined;
+      });
+      tau = useTau();
+      tau.openRemoteProjectDialog();
+      state.remoteDialogStep = 'directory';
+      state.remoteConnectionString = 'dev@example';
+      state.remoteDirectoryHost = 'example';
+      state.remoteWorkingDirectory = '/empty';
 
-    await tau.chooseRemoteDirectory('/empty', 'select');
+      vi.useFakeTimers();
+      try {
+        await tau.chooseRemoteDirectory('/empty', 'select');
+        await vi.advanceTimersByTimeAsync(0);
+        const controller = tau.activeController.value!;
+        expect(controller).toMatchObject({
+          projectPath: remote.path,
+          phantom: true,
+          draft: '',
+          generation: 1,
+        });
+        expect(controller.bootstrapStateRequestId).not.toBe('');
 
-    await vi.waitFor(() => {
-      expect(state.activeProjectPath).toBe(remote.path);
-      expect(state.activeSessionId).toMatch(/^phantom-/);
-    });
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith(
-      'start_pi_remote',
-      expect.anything(),
-    );
-  });
+        await vi.advanceTimersByTimeAsync(remoteConnectionTimeoutMs);
+        expect(state.remoteConnectionError).toContain('timed out');
+        expect(state.remoteRetry?.controllerKey).toBe(controller.key);
+        expect(controller.generation).toBe(0);
+        expect(tau.activeController.value).toBe(controller);
+        expect(tau.projectSessions(remote)).toHaveLength(1);
+
+        await tau.submitRemoteConnection();
+        expect(launches).toBe(2);
+        expect(controller.generation).toBe(2);
+        const respond = (
+          id: string,
+          command: string,
+          data: object,
+        ): Promise<void> =>
+          handleBridgeEvent({
+            runtimeId: controller.runtimeId,
+            generation: 2,
+            kind: 'rpc',
+            line: JSON.stringify({
+              type: 'response',
+              id,
+              command,
+              success: true,
+              data,
+            }),
+          });
+        await respond(controller.bootstrapStateRequestId, 'get_state', {
+          sessionId: 'new-pi-session',
+          sessionFile: '/remote/new-pi-session.jsonl',
+          isStreaming: false,
+        });
+        await respond(controller.startMessagesRequestId, 'get_messages', {
+          messages: [],
+        });
+        expect(state.remoteDialogOpen).toBe(false);
+        expect(state.remoteRetry).toBeUndefined();
+        expect(tau.activeController.value).toBe(controller);
+        expect(controller).toMatchObject({ ready: true, starting: false });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('keeps a draft-bearing ephemeral session eligible when reopening its project', async () => {
     const sourceSession = session('source', { selected: true });
