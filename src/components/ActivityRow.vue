@@ -10,9 +10,7 @@
           variant="plain"
           :label="name"
           :disabled="!expandable"
-          :tooltip="{
-            text: `${expanded ? 'Collapse' : 'Expand'} ${name} Details`,
-          }"
+          :tooltip="false"
         >
           <template #caption>
             <span class="activity-name">{{ name }}</span>
