@@ -401,7 +401,13 @@ const state = reactive({
   remoteDialogMode: 'add' as RemoteDialogMode,
   remoteDialogStep: 'connection' as RemoteDialogStep,
   remoteConnectionString: '',
+  remoteHostFingerprint: '',
+  remoteRequestedDirectory: '',
+  remoteSetupPending: false,
+  remoteSetupError: '',
   remoteConnectionError: '',
+  remoteConnectionErrorField: '' as
+    '' | 'destination' | 'fingerprint' | 'directory',
   remoteConnecting: false,
   remoteForgetPending: false,
   remoteForgetError: '',

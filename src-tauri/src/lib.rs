@@ -145,6 +145,10 @@ pub fn run() {
             settings::read_remote_model_scope,
             ssh::list_remote_directories,
             ssh::probe_remote_project,
+            #[cfg(target_os = "ios")]
+            ssh::ios_ssh_public_key,
+            #[cfg(target_os = "ios")]
+            ssh::ios_ssh_setup,
             storage::archive_session,
             storage::forget_ssh_destination,
             storage::import_project,

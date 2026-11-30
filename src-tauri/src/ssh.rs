@@ -15,6 +15,9 @@ use std::{
 };
 use tauri::State;
 
+#[cfg(any(target_os = "ios", test))]
+mod embedded;
+
 const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const SSH_OUTPUT_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 const SSH_OPTIONS: [&str; 8] = [
@@ -298,6 +301,7 @@ fn normalize_ssh_arguments(words: Vec<String>) -> Result<Vec<String>, String> {
     Ok(options)
 }
 
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub async fn probe_remote_project(
     telemetry: State<'_, Telemetry>,
@@ -310,6 +314,45 @@ pub async fn probe_remote_project(
     tauri::async_runtime::spawn_blocking(move || inspect_remote_directory(&connection_string, None))
         .await
         .map_err(|error| format!("Could not test the SSH connection: {error}"))?
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn probe_remote_project(
+    telemetry: State<'_, Telemetry>,
+    telemetry_context: Option<TraceContext>,
+    connection_string: String,
+    host_fingerprint: String,
+    working_directory: String,
+) -> Result<RemoteDirectoryListing, &'static str> {
+    let _span = telemetry_context
+        .as_ref()
+        .and_then(|context| telemetry.start_command_span(context, "probe_remote_project"));
+    embedded::setup::Setup::check(connection_string, host_fingerprint, working_directory).await
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn ios_ssh_public_key(
+    telemetry: State<'_, Telemetry>,
+    telemetry_context: Option<TraceContext>,
+) -> Result<String, &'static str> {
+    let _span = telemetry_context
+        .as_ref()
+        .and_then(|context| telemetry.start_command_span(context, "ios_ssh_public_key"));
+    embedded::setup::public_key().await
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn ios_ssh_setup(
+    telemetry: State<'_, Telemetry>,
+    telemetry_context: Option<TraceContext>,
+) -> Result<Option<embedded::setup::Setup>, &'static str> {
+    let _span = telemetry_context
+        .as_ref()
+        .and_then(|context| telemetry.start_command_span(context, "ios_ssh_setup"));
+    embedded::setup::read_setup()
 }
 
 #[tauri::command]

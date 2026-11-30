@@ -320,13 +320,20 @@
     <RemoteDialog
       v-model:open="state.remoteDialogOpen"
       v-model:connection-string="state.remoteConnectionString"
+      v-model:host-fingerprint="state.remoteHostFingerprint"
+      v-model:requested-directory="state.remoteRequestedDirectory"
       v-model:directory-filter="state.remoteDirectoryFilter"
       v-model:selected-index="state.remoteDirectorySelectedIndex"
       :step="state.remoteDialogStep"
       :mode="state.remoteDialogMode"
       :connection-error="state.remoteConnectionError"
+      :connection-error-field="state.remoteConnectionErrorField"
       :connecting="state.remoteConnecting"
       :directory-options="remoteDirectoryOptions"
+      :working-directory="state.remoteWorkingDirectory"
+      :directories="state.remoteDirectories"
+      :setup-pending="state.remoteSetupPending"
+      :setup-error="state.remoteSetupError"
       :recent-destinations="state.workspace?.recentSshDestinations"
       :forget-pending="state.remoteForgetPending"
       :forget-error="state.remoteForgetError"
@@ -1523,7 +1530,7 @@ const showWorkingIndicator = computed(() => {
   return messages.value[messages.value.length - 1]?.kind !== 'assistant';
 });
 const remoteDirectoryOptions = computed(() => {
-  if (!state.remoteWorkingDirectory) return [];
+  if (isIosTarget || !state.remoteWorkingDirectory) return [];
   const options = [] as Array<{
     name: string;
     path: string;

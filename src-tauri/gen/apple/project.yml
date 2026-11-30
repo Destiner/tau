@@ -49,6 +49,7 @@ targets:
       path: tau_iOS/Info.plist
       properties:
         LSRequiresIPhoneOS: true
+        NSLocalNetworkUsageDescription: Tau connects to SSH hosts on your local network.
         # Tao opts in to the UIScene lifecycle through this key.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
