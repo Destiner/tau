@@ -159,9 +159,28 @@ for (const editDuringReload of [false, true]) {
 test('reload is not sent or queued during streaming or compaction', async ({
   page,
 }) => {
-  await page.goto('/?test-scenario=reload-busy');
+  let resumeAdapter!: () => void;
+  const adapterResponse = new Promise<void>((resolve) => {
+    resumeAdapter = resolve;
+  });
+  await page.route('**/assets/pi-scenario-adapter-*.js', async (route) => {
+    await adapterResponse;
+    await route.continue();
+  });
+  await page.goto('/?test-scenario=reload-busy', {
+    waitUntil: 'domcontentloaded',
+  });
+
+  // Start waiting before the dynamic import can install the scenario API.
+  const [, adapterWasReady] = await Promise.all([
+    waitForGate(page, 'before-streaming'),
+    page
+      .evaluate(() => Boolean(window.__TAU_PI_SCENARIO__))
+      .finally(resumeAdapter),
+  ]);
+  expect(adapterWasReady).toBe(false);
+
   const composer = page.getByRole('textbox', { name: 'Message Pi' });
-  await waitForGate(page, 'before-streaming');
   await composer.fill('/reload');
   await composer.press('Escape');
   await releaseGate(page, 'before-streaming');
