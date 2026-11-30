@@ -96,6 +96,9 @@ pub(super) fn load_project_registry() -> Result<ProjectRegistry, String> {
     read_json_or_default(&project_registry_path()?)
 }
 pub fn pi_agent_dir() -> Result<PathBuf, String> {
+    if !crate::host_process::SUPPORTED {
+        return Ok(profile::current()?.data_dir().join("pi"));
+    }
     if let Some(path) = configured_pi_agent_dir(std::env::var_os("PI_CODING_AGENT_DIR"), None) {
         return Ok(path);
     }

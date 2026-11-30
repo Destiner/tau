@@ -16,6 +16,7 @@ use crate::telemetry::{trace_context::TraceContext, Telemetry};
 
 const PREFERENCES_FILE: &str = "preferences.json";
 const WRITE_ERROR: &str = "Preferences could not be saved.";
+#[cfg(desktop)]
 const MAX_DISMISSED_VERSION_LEN: usize = 128;
 
 #[derive(Default, Deserialize, Serialize)]
@@ -68,11 +69,13 @@ pub async fn set_admin_mode(
     .map_err(|_| WRITE_ERROR.to_string())?
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn get_dismissed_update_version() -> Option<String> {
     read_preferences_in(&resolve_preferences_dir()).dismissed_update_version
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 pub fn set_dismissed_update_version(version: Option<String>) -> Result<(), String> {
     let version = version

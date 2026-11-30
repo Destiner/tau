@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-#[cfg(not(dev))]
+#[cfg(not(all(desktop, dev)))]
 pub const APP_DIRECTORY_NAME: &str = "tau";
 
-#[cfg(dev)]
+#[cfg(all(desktop, dev))]
 pub const SESSION_REGISTRY_FILENAME: &str = ".tau-dev.json";
-#[cfg(not(dev))]
+#[cfg(not(all(desktop, dev)))]
 pub const SESSION_REGISTRY_FILENAME: &str = ".tau.json";
 
 #[cfg(dev)]
@@ -17,22 +17,22 @@ pub const ENVIRONMENT_NAME: &str = "production";
 pub struct StorageProfile {
     data_dir: PathBuf,
     session_root: Option<PathBuf>,
-    #[cfg(any(dev, test))]
+    #[cfg(any(all(desktop, dev), test))]
     temporary: Option<tempfile::TempDir>,
 }
 
 impl StorageProfile {
-    #[cfg(any(not(dev), test))]
+    #[cfg(any(not(all(desktop, dev)), test))]
     fn persistent(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
             session_root: None,
-            #[cfg(any(dev, test))]
+            #[cfg(any(all(desktop, dev), test))]
             temporary: None,
         }
     }
 
-    #[cfg(any(dev, test))]
+    #[cfg(any(all(desktop, dev), test))]
     pub(crate) fn ephemeral() -> Result<Self, String> {
         let temporary = tempfile::Builder::new()
             .prefix("tau-dev-")
@@ -65,18 +65,18 @@ impl StorageProfile {
         root.join(format!("--{safe_path}--"))
     }
 
-    #[cfg(any(dev, test))]
+    #[cfg(any(all(desktop, dev), test))]
     pub fn temporary_root(&self) -> Option<&Path> {
         self.temporary.as_ref().map(tempfile::TempDir::path)
     }
 }
 
 static PROFILE: LazyLock<Result<StorageProfile, String>> = LazyLock::new(|| {
-    #[cfg(dev)]
+    #[cfg(all(desktop, dev))]
     {
         StorageProfile::ephemeral()
     }
-    #[cfg(not(dev))]
+    #[cfg(not(all(desktop, dev)))]
     {
         dirs::data_dir()
             .map(|path| StorageProfile::persistent(path.join(APP_DIRECTORY_NAME)))
@@ -97,7 +97,11 @@ pub fn app_data_dir() -> PathBuf {
 
 pub fn initialize() -> Result<(), String> {
     let _profile = current()?;
-    #[cfg(dev)]
+    // Prepare the app-container folder before cloud or telemetry use it.
+    #[cfg(target_os = "ios")]
+    std::fs::create_dir_all(_profile.data_dir())
+        .map_err(|error| format!("Could not create the application data folder: {error}"))?;
+    #[cfg(all(desktop, dev))]
     {
         crate::dev_workspace::seed(_profile)?;
         eprintln!(
@@ -109,7 +113,7 @@ pub fn initialize() -> Result<(), String> {
 }
 
 pub fn cleanup() {
-    #[cfg(dev)]
+    #[cfg(all(desktop, dev))]
     if let Ok(profile) = current() {
         if let Some(root) = profile.temporary_root() {
             // Tauri exits without dropping statics. All Pi writers and telemetry

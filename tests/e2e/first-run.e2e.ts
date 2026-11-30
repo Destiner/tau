@@ -5,6 +5,10 @@ const scenarioUrl = '/?test-scenario=empty-workspace';
 test('prepares Pi then offers and navigates both project actions in the empty workspace', async ({
   page,
 }) => {
+  test.skip(
+    process.env.TAURI_ENV_PLATFORM === 'ios',
+    'Desktop-target public actions',
+  );
   await test.step('shows preparation feedback while ownership is pending', async () => {
     await page.clock.install();
     await page.goto(`${scenarioUrl}&ownership-delay=3000`);
@@ -21,6 +25,20 @@ test('prepares Pi then offers and navigates both project actions in the empty wo
     await expect(localProject).toBeVisible();
     await expect(localProject).toBeFocused();
     await expect(page.locator('.first-run-preparing')).toHaveCount(0);
+    for (const command of [
+      'plugin:window|show',
+      'update_snapshot',
+      'set_check_for_updates_menu_enabled',
+      'pending_quit_request',
+    ]) {
+      expect(
+        await page.evaluate(
+          (name) => window.__TAU_PI_SCENARIO__?.nativeInvocationCount(name),
+          command,
+        ),
+        command,
+      ).toBe(1);
+    }
     await localProject.click();
     await expect(page.getByRole('alert')).toHaveCount(0);
     await page.getByRole('button', { name: 'Open Remote Project' }).click();

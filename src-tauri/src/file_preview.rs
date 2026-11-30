@@ -364,7 +364,7 @@ fn validate_path(path: &str) -> Result<(), String> {
 }
 
 fn run_transfer(command: &mut Command, timeout: Duration) -> Result<ExitStatus, String> {
-    let mut child = command.spawn().map_err(|_| unavailable())?;
+    let mut child = crate::host_process::spawn(command).map_err(|_| unavailable())?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -385,7 +385,7 @@ fn run_transfer_with_output(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<(ExitStatus, Vec<u8>), String> {
-    let mut child = command.spawn().map_err(|_| unavailable())?;
+    let mut child = crate::host_process::spawn(command).map_err(|_| unavailable())?;
     let started = Instant::now();
     loop {
         match child.try_wait() {

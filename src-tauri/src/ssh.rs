@@ -49,6 +49,14 @@ pub struct SshConnection {
 
 impl SshConnection {
     pub fn parse(connection_string: &str) -> Result<Self, String> {
+        Self::parse_with_process_support(connection_string, crate::host_process::SUPPORTED)
+    }
+
+    fn parse_with_process_support(
+        connection_string: &str,
+        supported: bool,
+    ) -> Result<Self, String> {
+        check_ssh_support(supported)?;
         let connection_string = connection_string.trim();
         let mut words = ssh_words(connection_string)?;
         if words.is_empty() {
@@ -167,6 +175,17 @@ impl SshConnection {
             .arg(remote_command);
         command
     }
+}
+
+pub(crate) fn require_ssh() -> Result<(), String> {
+    check_ssh_support(crate::host_process::SUPPORTED)
+}
+
+fn check_ssh_support(supported: bool) -> Result<(), String> {
+    if !supported {
+        return Err("SSH connections are not supported on this device yet.".into());
+    }
+    Ok(())
 }
 
 fn ssh_words(connection_string: &str) -> Result<Vec<String>, String> {
@@ -325,12 +344,12 @@ pub fn run_remote_command(connection_string: &str, remote_command: &str) -> Resu
 }
 
 fn run_ssh_command(connection: &SshConnection, remote_command: &str) -> Result<Output, String> {
-    let mut child = connection
-        .command(remote_command)
+    let mut command = connection.command(remote_command);
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = crate::host_process::spawn(&mut command)
         .map_err(|error| format!("Could not start SSH: {error}"))?;
     let stdout = child
         .stdout
@@ -567,6 +586,27 @@ fn resolve_ssh_binary() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_ssh_rejects_aliases_and_explicit_executables() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("ssh");
+        std::fs::write(&executable, "").unwrap();
+        let connection = format!(
+            "{} work-box",
+            shell_words::quote(executable.to_str().unwrap())
+        );
+
+        for input in ["work-box", "ssh work-box", &connection] {
+            let error = SshConnection::parse_with_process_support(input, false)
+                .err()
+                .expect("SSH must be unavailable even with an explicit executable");
+            assert!(error.contains("not supported"));
+        }
+
+        let desktop = SshConnection::parse_with_process_support(&connection, true).unwrap();
+        assert_eq!(desktop.command("pwd").get_program(), executable);
+    }
 
     #[test]
     fn drains_oversized_ssh_output_without_storing_it_all() {

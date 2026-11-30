@@ -5,6 +5,7 @@
     aria-label="Projects and Sessions"
   >
     <header
+      v-if="!isIosTarget"
       class="sidebar-titlebar"
       @mousedown="handleTitlebarMouseDown"
       @dblclick="handleTitlebarDoubleClick"
@@ -259,7 +260,10 @@
           :session-id="state.activeSessionId || undefined"
         />
       </div>
-      <UpdateStatus ref="updateStatus" />
+      <UpdateStatus
+        v-if="!isIosTarget"
+        ref="updateStatus"
+      />
     </footer>
 
     <div
@@ -308,6 +312,7 @@ import {
   appCommandLookupKey,
   type AppCommandHint,
 } from '../lib/app-commands/binding';
+import isIosTarget from '../lib/native-target';
 import {
   applyHeldOrder,
   heldSessions,
@@ -648,19 +653,20 @@ function handleOpenRemoteProject(): void {
   void openRemoteProjectDialog();
 }
 
-/** The project menu's two ways to add a project. */
 function projectMenuItems(): UiMenuItem[] {
+  const remote: UiMenuItem = {
+    label: 'Open Remote Project',
+    disabled: projectActionsDisabled.value,
+    run: handleOpenRemoteProject,
+  };
+  if (isIosTarget) return [remote];
   return [
     {
       label: 'Open Local Project',
       disabled: projectActionsDisabled.value,
       run: handleOpenLocalProject,
     },
-    {
-      label: 'Open Remote Project',
-      disabled: projectActionsDisabled.value,
-      run: handleOpenRemoteProject,
-    },
+    remote,
   ];
 }
 

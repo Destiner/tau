@@ -44,6 +44,8 @@ See [development storage](docs/development-storage.md) for lifetime and isolatio
 boundaries. The staged [keyboard and command palette inventory](docs/keyboard.md)
 documents the approved target keymap.
 
+For a bundled build on an iPhone, see [personal iOS installation](docs/ios.md).
+
 ## Roadmap
 
 - Search

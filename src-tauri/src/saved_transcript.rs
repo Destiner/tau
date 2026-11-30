@@ -174,14 +174,12 @@ fn read_remote(connection: &str, path: &str, current: &impl Fn() -> bool) -> Opt
         shell_words::quote(script),
         shell_words::quote(path)
     );
-    let mut child = SshConnection::parse(connection)
-        .ok()?
-        .command(&command)
+    let mut command = SshConnection::parse(connection).ok()?.command(&command);
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = crate::host_process::spawn(&mut command).ok()?;
     let stdout = child.stdout.take()?;
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();

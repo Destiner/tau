@@ -6,6 +6,11 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [vue()],
+  define: {
+    'import.meta.env.TAURI_ENV_PLATFORM': JSON.stringify(
+      process.env.TAURI_ENV_PLATFORM ?? '',
+    ),
+  },
   worker: { format: 'es' as const },
 
   // Keep Rust errors visible alongside Vite output.

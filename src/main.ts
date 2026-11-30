@@ -4,6 +4,7 @@ import { createApp } from 'vue';
 
 import App from './App.vue';
 import { loadAdminMode } from './lib/admin-mode';
+import isIosTarget from './lib/native-target';
 import {
   initTelemetry,
   installFrontendErrorCapture,
@@ -145,6 +146,7 @@ async function mountApp(): Promise<void> {
  * leave the window hidden for the rest of the run.
  */
 function revealWindow(): void {
+  if (isIosTarget) return;
   try {
     // that case degrades the same way: log and move on, never an uncaught
 

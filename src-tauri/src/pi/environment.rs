@@ -68,6 +68,9 @@ fn resolve_executable(
     absolute_candidates: &[&str],
     home_candidates: &[&str],
 ) -> Option<PathBuf> {
+    if !crate::host_process::SUPPORTED {
+        return None;
+    }
     if let Some(path) = env::var_os(environment_variable).map(PathBuf::from) {
         if is_executable_file(&path) {
             return Some(path);
@@ -197,7 +200,7 @@ pub(crate) fn login_shell_pi_agent_dir() -> Option<&'static OsString> {
 fn query_login_shell_environment() -> LoginShellEnvironment {
     // Windows processes already inherit a usable environment, and none of
     // these flags mean anything to its shells.
-    if cfg!(windows) {
+    if !crate::host_process::SUPPORTED || cfg!(windows) {
         return LoginShellEnvironment::default();
     }
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
@@ -283,12 +286,11 @@ fn capture_stdout_inner(
 ) -> Result<Vec<u8>, CaptureFailure> {
     #[cfg(unix)]
     command.process_group(0);
-    let child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| CaptureFailure::NotStarted)?;
+        .stderr(Stdio::null());
+    let child = crate::host_process::spawn(&mut command).map_err(|_| CaptureFailure::NotStarted)?;
     capture_child_stdout(child, timeout, require_success).ok_or(CaptureFailure::Unknown)
 }
 
