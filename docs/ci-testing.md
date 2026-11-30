@@ -5,12 +5,12 @@
 `.github/workflows/ci.yml` reports `check` as the aggregate gate for three parallel macOS lanes:
 
 - `frontend`: frozen Bun install, frontend lint, typecheck/build, Chromium install, and Vitest. The rendered transcript-search projection/range tests launch headless Chromium; local `bun run test` also requires `bun x playwright install chromium` once.
-- `browser`: frozen Bun install, Chromium/WebKit install, isolated e2e bundle, functional tests in both browsers.
+- `browser`: frozen Bun install, Chromium/WebKit install, desktop functional tests in both browsers, and a focused iOS first-run test in Chromium.
 - `native`: frozen Bun install, stable Rust, formatting, Vite bundle, Clippy (all targets, warnings denied), and Cargo tests. Tauri's `generate_context!` needs real `dist` assets even during checks/tests; Bun also runs the Pi stdio adapter in native tests.
 
 `check` runs even if a lane fails or is skipped and succeeds only when all three succeed. PR concurrency cancels older runs for the same PR, not another PR. Installs remain frozen; Bun caches downloads by OS, architecture, and lockfile, not `node_modules`. Rust caches compiler/platform/dependency inputs; Playwright installs the locked browsers. The topology shortens the critical path to the longest lane plus the aggregate job, subject to runner and cache availability; it is not a hosted-CI speed guarantee.
 
-The PR workflow runs `bun run test:e2e:ci --retries=1`: its bounded WebKit preflight must succeed, then both functional browser projects run. Two Chromium performance guards remain outside the PR functional gate. Run them only through `bun run test:e2e:performance`; that isolated command uses one worker, no tracing, and zero retries. The real-Pi contract canary is opt-in (see [reproduction](reproduction.md#real-pi-compatibility-canary)).
+The PR workflow runs `bun run test:e2e:ci --retries=1`: its bounded WebKit preflight must succeed, then both desktop functional browser projects run. The next step runs the [iOS first-run regression](ios.md#build-without-signing-credentials) in Chromium with `TAURI_ENV_PLATFORM=ios` and one retry. It runs separately so Playwright rebuilds the shared e2e bundle for iOS after the desktop suite finishes. Two Chromium performance guards remain outside the PR functional gate. Run them only through `bun run test:e2e:performance`; that isolated command uses one worker, no tracing, and zero retries. The real-Pi contract canary is opt-in (see [reproduction](reproduction.md#real-pi-compatibility-canary)).
 
 ## Browser execution
 
