@@ -405,6 +405,25 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn rejects_a_missing_remote_directory() {
+        use super::super::tests::{Fixture, Script, EXEC_EVENTS};
+
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("Missing directory");
+        let path = missing.to_str().unwrap();
+        let mut peer =
+            Fixture::start(Script::Directory(remote_directory_command(Some(path)))).await;
+        assert_eq!(
+            inspect_directory(&peer.endpoint(), peer.key.clone(), path)
+                .await
+                .err(),
+            Some(DIRECTORY_ERROR)
+        );
+        assert_eq!(peer.ended().await, EXEC_EVENTS);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn reads_pi_model_scope_over_the_authenticated_saved_endpoint() {
         use super::super::tests::{Fixture, Script, EXEC_EVENTS, USER};
         use crate::settings::{parse_remote_model_scope, remote_settings_command};

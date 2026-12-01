@@ -50,7 +50,6 @@ pub(crate) enum Script {
     Command,
     OversizedCommand,
     Echo,
-    Rekey,
     Runtime(RuntimeReply),
     #[cfg(unix)]
     Directory(String),
@@ -103,7 +102,7 @@ impl Fixture {
         let defaults = server::Config::default();
         let limits = match script {
             // Only the traffic after the exec request exceeds this write limit.
-            Script::Rekey | Script::Runtime(RuntimeReply::Rekey) => {
+            Script::Runtime(RuntimeReply::Rekey) => {
                 russh::Limits::new(4096, 1 << 30, Duration::from_secs(3600))
             }
             _ => defaults.limits,
@@ -388,9 +387,7 @@ impl server::Handler for Handler {
                 session.extended_data(channel, 1, b"diagnostic\n".as_slice())?;
                 session.data(channel, bytes.to_vec())
             }
-            Script::Rekey | Script::Runtime(RuntimeReply::Rekey) => {
-                session.data(channel, vec![b'r'; 8192])
-            }
+            Script::Runtime(RuntimeReply::Rekey) => session.data(channel, vec![b'r'; 8192]),
             #[cfg(unix)]
             Script::Process(_) => Ok(()), // The channel reader owns forwarding for this script.
             Script::Runtime(mode @ (RuntimeReply::Echo | RuntimeReply::Stall)) => {
@@ -704,61 +701,4 @@ async fn exchanges_multiple_writes_over_one_exec_channel() {
     }
     reader.close(&writer).await;
     assert_eq!(server.ended().await, EXEC_EVENTS);
-}
-
-#[tokio::test]
-async fn closes_when_peer_initiates_rekey() {
-    let mut server = Fixture::start(Script::Rekey).await;
-    let (mut reader, writer) = ExecChannel::open(&server.endpoint(), server.key.clone(), COMMAND)
-        .await
-        .unwrap()
-        .split();
-    writer.write(b"trigger rekey\n").await.unwrap();
-    // The peer never sends EOF, exit status, or close; only the client should end the session.
-    assert_eq!(server.ended().await, EXEC_EVENTS);
-    timeout(WATCHDOG, async {
-        loop {
-            match reader.next().await {
-                Ok(ExecEvent::Stdout(_)) => (),
-                Ok(ExecEvent::Closed) | Err(_) => break,
-                _ => panic!("unexpected channel event during rekey"),
-            }
-        }
-    })
-    .await
-    .expect("channel remained open after rekey");
-    reader.close(&writer).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn runs_the_directory_probe_with_quoted_paths_and_reports_missing_directories() {
-    use super::super::{parse_directory_listing, remote_directory_command};
-    let root = tempfile::tempdir().unwrap();
-    let project = root.path().join("Project 'with spaces' $(not-a-command)");
-    std::fs::create_dir_all(project.join("Child project")).unwrap();
-    let command = remote_directory_command(project.to_str());
-    let mut server = Fixture::start(Script::Directory(command.clone())).await;
-    let output = run_command(&server.endpoint(), server.key.clone(), &command)
-        .await
-        .unwrap();
-    assert_eq!(output.status, 0);
-    let listing = parse_directory_listing(&server.destination(USER), &output.stdout).unwrap();
-    assert_eq!(
-        listing.working_directory,
-        project.canonicalize().unwrap().to_str().unwrap()
-    );
-    assert_eq!(listing.directories.len(), 1);
-    assert_eq!(listing.directories[0].name, "Child project");
-    server.ended().await;
-
-    let missing = project.join("Missing directory");
-    let command = remote_directory_command(missing.to_str());
-    let mut server = Fixture::start(Script::Directory(command.clone())).await;
-    let output = run_command(&server.endpoint(), server.key.clone(), &command)
-        .await
-        .unwrap();
-    assert_ne!(output.status, 0);
-    assert!(parse_directory_listing(&server.destination(USER), &output.stdout).is_err());
-    server.ended().await;
 }

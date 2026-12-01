@@ -180,14 +180,6 @@ impl ExecChannel {
         .map_err(|_| CONNECTION_ERROR)?
     }
 
-    pub(super) async fn next(&mut self) -> Result<ExecEvent, &'static str> {
-        loop {
-            if let Some(event) = map_event(self.channel.wait().await)? {
-                return Ok(event);
-            }
-        }
-    }
-
     pub(crate) fn split(self) -> (ExecReader, ExecWriter) {
         let (reader, writer) = self.channel.split();
         (
@@ -198,11 +190,6 @@ impl ExecChannel {
             },
             ExecWriter(writer),
         )
-    }
-
-    pub(super) async fn close(self) {
-        let (reader, writer) = self.split();
-        reader.close(&writer).await;
     }
 }
 
@@ -233,8 +220,18 @@ pub(crate) struct ExecReader {
 impl ExecReader {
     pub(crate) async fn next(&mut self) -> Result<ExecEvent, &'static str> {
         loop {
-            if let Some(event) = map_event(self.reader.wait().await)? {
-                return Ok(event);
+            match self.reader.wait().await {
+                Some(ChannelMsg::Data { data }) => return Ok(ExecEvent::Stdout(data.to_vec())),
+                Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
+                    return Ok(ExecEvent::Stderr(data.to_vec()));
+                }
+                Some(ChannelMsg::Eof) => return Ok(ExecEvent::Eof),
+                Some(ChannelMsg::ExitStatus { exit_status }) => {
+                    return Ok(ExecEvent::Exit(exit_status));
+                }
+                Some(ChannelMsg::Close) => return Ok(ExecEvent::Closed),
+                Some(ChannelMsg::ExitSignal { .. }) | None => return Err(CONNECTION_ERROR),
+                _ => (),
             }
         }
     }
@@ -256,18 +253,6 @@ impl ExecReader {
     }
 }
 
-fn map_event(message: Option<ChannelMsg>) -> Result<Option<ExecEvent>, &'static str> {
-    Ok(Some(match message {
-        Some(ChannelMsg::Data { data }) => ExecEvent::Stdout(data.to_vec()),
-        Some(ChannelMsg::ExtendedData { data, ext: 1 }) => ExecEvent::Stderr(data.to_vec()),
-        Some(ChannelMsg::Eof) => ExecEvent::Eof,
-        Some(ChannelMsg::ExitStatus { exit_status }) => ExecEvent::Exit(exit_status),
-        Some(ChannelMsg::Close) => ExecEvent::Closed,
-        Some(ChannelMsg::ExitSignal { .. }) | None => return Err(CONNECTION_ERROR),
-        _ => return Ok(None),
-    }))
-}
-
 pub(super) struct CommandOutput {
     pub(super) stdout: Vec<u8>,
     pub(super) status: u32,
@@ -278,14 +263,14 @@ pub(super) async fn run_command(
     key: Arc<PrivateKey>,
     command: &str,
 ) -> Result<CommandOutput, &'static str> {
-    let mut exec = ExecChannel::open(endpoint, key, command).await?;
+    let (mut reader, writer) = ExecChannel::open(endpoint, key, command).await?.split();
     let result = timeout(SSH_COMMAND_TIMEOUT, async {
-        exec.channel.eof().await.map_err(|_| CONNECTION_ERROR)?;
+        writer.eof().await?;
         let mut stdout = Vec::new();
         let mut stderr_bytes = 0;
         let mut status = None;
         loop {
-            match exec.next().await? {
+            match reader.next().await? {
                 ExecEvent::Stdout(bytes) => stdout.extend_from_slice(&bytes),
                 ExecEvent::Stderr(bytes) => stderr_bytes += bytes.len(),
                 ExecEvent::Exit(code) => status = Some(code),
@@ -302,6 +287,6 @@ pub(super) async fn run_command(
         })
     })
     .await;
-    exec.close().await;
+    reader.close(&writer).await;
     result.map_err(|_| CONNECTION_ERROR)?
 }
