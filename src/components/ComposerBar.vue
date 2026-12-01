@@ -3,6 +3,7 @@
     ref="composer"
     class="composer"
     :class="{ disabled: !canDraft }"
+    :tabindex="isIosTarget ? -1 : undefined"
     @keydown.escape="dismissCommandMenu"
   >
     <div
@@ -37,7 +38,7 @@
         ref="composerField"
         v-model="draft"
         variant="unstyled"
-        rows="4"
+        :rows="isIosTarget ? 2 : 4"
         maxlength="32768"
         placeholder="Message π"
         :disabled="!canDraft"
@@ -161,6 +162,7 @@ import {
   watch,
 } from 'vue';
 
+import { topModal } from '../composables/useDisabledFocusRepair';
 import useTau from '../composables/useTau';
 import {
   appCommandDispatchKey,
@@ -176,6 +178,7 @@ import {
   projectCommands,
   slashCommandQuery,
 } from '../lib/commands';
+import isIosTarget from '../lib/native-target';
 import invokesExtensionCommand from '../lib/pi/extension-command';
 import type { ThinkingLevel } from '../lib/pi/model-scope';
 import textFieldItems from '../lib/text-menu';
@@ -273,21 +276,39 @@ const effortOptions = computed(() =>
   })),
 );
 
+let shellResize: ResizeObserver | undefined;
 onMounted(() => {
+  const shell = isIosTarget && composer.value?.closest('.app-shell');
+  if (shell) {
+    shellResize = new ResizeObserver(updateCommandMenuLayout);
+    shellResize.observe(shell);
+  }
   window.addEventListener('resize', updateCommandMenuLayout);
 });
 onBeforeUnmount(() => {
+  shellResize?.disconnect();
   window.removeEventListener('resize', updateCommandMenuLayout);
 });
 
 watch(retryPresentation, (retry, previous) => {
-  if (retry || !previous || document.activeElement !== retryIndicator.value)
-    return;
+  const origin = retryIndicator.value;
+  if (retry || !previous || document.activeElement !== origin) return;
   void nextTick(() => {
-    const sendButton = composer.value?.querySelector<HTMLButtonElement>(
+    const container = composer.value;
+    if (
+      !container?.getClientRects().length ||
+      container.closest('[inert]') ||
+      topModal() ||
+      (document.activeElement !== document.body &&
+        document.activeElement !== origin)
+    )
+      return;
+    const sendButton = container.querySelector<HTMLButtonElement>(
       '.send-button:not(:disabled)',
     );
-    (sendButton ?? composerInput.value)?.focus();
+    (sendButton ?? (isIosTarget ? container : composerInput.value))?.focus({
+      preventScroll: true,
+    });
   });
 });
 
@@ -356,7 +377,10 @@ function updateCommandMenuLayout(): void {
     textTop: anchorRect.top + (Number.parseFloat(anchorStyle.paddingTop) || 0),
     textLineHeight: Number.parseFloat(anchorStyle.lineHeight) || 0,
     topBoundary: props.headerElement()?.getBoundingClientRect().bottom ?? 0,
-    bottomBoundary: window.innerHeight,
+    bottomBoundary: isIosTarget
+      ? (container.closest('.app-shell')?.getBoundingClientRect().bottom ??
+        window.innerHeight)
+      : window.innerHeight,
   });
 
   commandMenuPlacement.value = layout.placement;
@@ -482,7 +506,7 @@ function handleEffortChange(value: string): void {
 }
 
 function focus(): void {
-  composerInput.value?.focus();
+  if (!isIosTarget) composerInput.value?.focus();
 }
 
 function closeSelectors(): void {
@@ -581,5 +605,34 @@ defineExpose({
  * box size, so both are pulled in a touch inside the send/stop button. */
 .send-button svg {
   font-size: 13px;
+}
+
+:global(:root[data-tau-ios] .app-shell .composer textarea) {
+  min-height: var(--tau-touch-target);
+  max-height: clamp(
+    var(--tau-touch-target),
+    calc(var(--tau-viewport-height) * 0.3),
+    calc(6lh + 7px)
+  );
+  padding-top: 4px;
+  overflow-y: auto;
+  font-size: 16px;
+}
+
+:global(:root[data-tau-ios] .empty-session .composer textarea) {
+  margin-top: auto;
+}
+
+:global(
+  :root[data-tau-ios]
+    .composer-toolbar
+    :is(.ui-selector-trigger, .retry-indicator, .send-button)
+) {
+  min-width: var(--tau-touch-target);
+  min-height: var(--tau-touch-target);
+}
+
+:global(:root[data-tau-ios] .composer .command-option) {
+  min-height: var(--tau-touch-target);
 }
 </style>

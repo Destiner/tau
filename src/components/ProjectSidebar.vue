@@ -2,6 +2,7 @@
   <aside
     ref="sidebar"
     class="sidebar"
+    :class="{ 'sidebar-ios': isIosTarget }"
     aria-label="Projects and Sessions"
   >
     <header
@@ -43,7 +44,10 @@
               class="project-row"
               :class="{ selected: project.path === state.activeProjectPath }"
             >
-              <UiTooltip text="Drag to Reorder">
+              <UiTooltip
+                v-if="!isIosTarget"
+                text="Drag to Reorder"
+              >
                 <span
                   class="project-drag-handle"
                   aria-hidden="true"
@@ -162,7 +166,7 @@
                       isSessionSelected(project, session) ? 'page' : undefined
                     "
                     :disabled="projectActionsDisabled"
-                    @click="() => selectSession(project, session)"
+                    @click="() => handleSelectSession(project, session)"
                   >
                     <UiStatusDot
                       :tone="sessionIndicator(project, session) || undefined"
@@ -186,7 +190,7 @@
                   </UiPreviewButton>
                 </UiTooltip>
                 <UiIconButton
-                  v-if="canArchiveSession(project, session)"
+                  v-if="!isIosTarget && canArchiveSession(project, session)"
                   class="session-archive"
                   size="md"
                   variant="reveal"
@@ -267,6 +271,7 @@
     </footer>
 
     <div
+      v-if="!isIosTarget"
       ref="resizeHandle"
       class="sidebar-resize-handle"
       :class="{
@@ -290,6 +295,7 @@
       @keydown="handleSidebarResizeKeydown"
     ></div>
     <UiTooltip
+      v-if="!isIosTarget"
       :anchor="resizeHandle"
       :text="resizeSidebarLabel"
       side="right"
@@ -347,6 +353,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:sidebar-width': [value: number];
   'update:resizing': [value: boolean];
+  'show-conversation': [];
 }>();
 
 const {
@@ -437,9 +444,15 @@ function focusedSessionId(): string | undefined {
 }
 
 function focusSelectedRow(): void {
-  const selectedRow = sidebar.value?.querySelector<HTMLButtonElement>(
-    '.session-row.selected .session-select, .project-row.selected .project-select',
-  );
+  const selectedRow =
+    (isIosTarget
+      ? sidebar.value?.querySelector<HTMLButtonElement>(
+          '.session-row.selected .session-select',
+        )
+      : undefined) ??
+    sidebar.value?.querySelector<HTMLButtonElement>(
+      '.session-row.selected .session-select, .project-row.selected .project-select',
+    );
   selectedRow?.focus({ preventScroll: true });
 }
 
@@ -556,6 +569,14 @@ function handleProjectToggle(project: ProjectSummary): void {
   toggleProject(project);
 }
 
+function handleSelectSession(
+  project: ProjectSummary,
+  session: SessionSummary,
+): void {
+  void selectSession(project, session);
+  emit('show-conversation');
+}
+
 function handleNewSession(project: ProjectSummary): void {
   const previousSessionId = state.activeSessionId;
   if (appCommandDispatch) {
@@ -563,6 +584,8 @@ function handleNewSession(project: ProjectSummary): void {
   } else {
     void newSession(project);
   }
+
+  emit('show-conversation');
 
   // Creation selects synchronously, before runtime startup. Reveal only its project.
   if (
@@ -746,21 +769,22 @@ watch(
   projectList,
   (element) => {
     projectSortable?.destroy();
-    projectSortable = element
-      ? Sortable.create(element, {
-          animation: 180,
-          handle: '.project-drag-handle',
-          draggable: '.project-group',
-          ghostClass: 'project-sortable-ghost',
-          chosenClass: 'project-sortable-chosen',
-          dragClass: 'project-sortable-drag',
-          forceFallback: true,
-          fallbackOnBody: true,
-          filter: '.project-group.removing',
-          fallbackTolerance: 3,
-          onEnd: finishProjectReordering,
-        })
-      : undefined;
+    projectSortable =
+      element && !isIosTarget
+        ? Sortable.create(element, {
+            animation: 180,
+            handle: '.project-drag-handle',
+            draggable: '.project-group',
+            ghostClass: 'project-sortable-ghost',
+            chosenClass: 'project-sortable-chosen',
+            dragClass: 'project-sortable-drag',
+            forceFallback: true,
+            fallbackOnBody: true,
+            filter: '.project-group.removing',
+            fallbackTolerance: 3,
+            onEnd: finishProjectReordering,
+          })
+        : undefined;
   },
   { flush: 'post' },
 );
@@ -1237,5 +1261,43 @@ defineExpose({
   width: 24px;
   height: 24px;
   color: var(--faint);
+}
+
+.sidebar-ios {
+  border-right: 0;
+}
+
+.sidebar-ios .project-row > .project-select,
+.sidebar-ios .session-select {
+  min-height: 44px;
+}
+
+.sidebar-ios .project-row > .project-header-action[data-size='md'] {
+  width: 44px;
+  height: 44px;
+  opacity: 0.8;
+}
+
+.sidebar-ios .project-row:hover > .project-select {
+  padding-left: 5px;
+}
+
+.sidebar-ios .session-row {
+  height: auto;
+  min-height: 44px;
+}
+
+.sidebar-ios .session-select {
+  align-items: center;
+}
+
+.sidebar-ios .project-menu-wrap :deep(.ui-icon-button) {
+  width: 44px;
+  height: 44px;
+}
+
+.sidebar-ios .session-row.archivable:hover .session-time,
+.sidebar-ios .session-row.archivable:focus-within .session-time {
+  opacity: 1;
 }
 </style>

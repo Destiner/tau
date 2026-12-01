@@ -112,7 +112,7 @@ describe('workspace persistence and saved preview', () => {
       if (kind === 'local') vi.mocked(open).mockResolvedValue('/tmp/imported');
       const tau = useTau();
 
-      let importing: Promise<void>;
+      let importing: Promise<void | boolean>;
       if (kind === 'local') {
         importing = tau.addLocalProject();
       } else {

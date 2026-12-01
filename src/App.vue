@@ -3,6 +3,7 @@
     class="app-shell"
     :class="{
       'empty-workspace': workspaceShellVisible,
+      'ios-workspace': isIosTarget,
       'resizing-sidebar': resizingSidebar,
       'window-inactive': !windowFocused,
     }"
@@ -114,10 +115,13 @@
         ref="projectSidebar"
         v-model:sidebar-width="sidebarWidth"
         v-model:resizing="resizingSidebar"
+        :inert="isIosTarget && !mobileListVisible ? true : undefined"
+        @show-conversation="showMobileConversation"
       />
 
       <main
         class="session-pane"
+        :inert="mobileListVisible ? true : undefined"
         :class="{
           'empty-session': sessionIsEmpty,
           'loading-session': sessionLoading,
@@ -132,6 +136,7 @@
           @mousedown="handleTitlebarMouseDown"
           @dblclick="handleTitlebarDoubleClick"
           @composer-focus="focusComposer"
+          @back-to-sessions="showMobileSessions"
           @palette-toggle="togglePalette"
           @new-session="handleNewSession"
         />
@@ -309,6 +314,7 @@
 
     <FeedbackDialog
       :key="activeFeedback?.id"
+      class="feedback-dialog"
       :open="feedbackDialogOpen"
       :incident="activeFeedback"
       :busy="feedbackActionBusy"
@@ -398,6 +404,7 @@ import {
 } from './lib/app-commands/binding';
 import { paletteLayerOpen } from './lib/app-commands/surface';
 import appVersion from './lib/app-version';
+import installIosViewport from './lib/ios-viewport';
 import isIosTarget from './lib/native-target';
 import { recoverReload } from './lib/pi/runtime/reload';
 import {
@@ -445,6 +452,8 @@ const loadingIndicatorVisible = ref(false);
 const preparationIndicatorVisible = ref(false);
 const sidebarWidth = ref(loadSidebarWidth());
 const resizingSidebar = ref(false);
+const mobileListRequested = ref(false);
+let cleanupIosViewport: (() => void) | undefined;
 const quitRequest = ref<QuitRequest | null>(null);
 const quitSessionCount = ref(0);
 const quitBusy = ref(false);
@@ -1503,6 +1512,9 @@ const workspaceIsEmpty = computed(
 const workspaceShellVisible = computed(
   () => state.workspace === null || workspaceIsEmpty.value,
 );
+const mobileListVisible = computed(
+  () => isIosTarget && (mobileListRequested.value || !activeController.value),
+);
 const sessionIsEmpty = computed(
   () =>
     canDraft.value &&
@@ -1581,7 +1593,8 @@ if (!isIosTarget) {
 }
 
 onMounted(() => {
-  if (!isIosTarget) update.initialize();
+  if (isIosTarget) cleanupIosViewport = installIosViewport();
+  else update.initialize();
   void initialize();
   if (!isIosTarget) {
     void watchWindowFocus();
@@ -1597,6 +1610,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   paletteLayerOpen.value = false;
+  cleanupIosViewport?.();
   if (!isIosTarget) update.dispose();
   dispose();
   clearTimeout(loadingIndicatorTimer);
@@ -1635,6 +1649,7 @@ function firstRunFocusTarget(): HTMLButtonElement | undefined {
 
 watch(workspaceIsEmpty, (empty) => {
   if (!empty) return;
+  mobileListRequested.value = false;
   void nextTick(() => {
     if (!paletteOpen.value && !navigationBlockingSurface())
       firstRunFocusTarget()?.focus();
@@ -1693,8 +1708,11 @@ watch(activeFeedback, (incident, previous) => {
         !activeExtensionDialog.value &&
         !activeFeedback.value &&
         !fullscreenViewerOpen.value
-      )
-        composerBar.value?.focus();
+      ) {
+        if (isIosTarget)
+          mobileNavigationControl()?.focus({ preventScroll: true });
+        else composerBar.value?.focus();
+      }
     });
   }
 });
@@ -1807,6 +1825,8 @@ function closeFeedback(): void {
 }
 
 function feedbackReturnFocus(): HTMLElement | undefined {
+  if (isIosTarget)
+    return otherModalFocus('feedback-dialog') ?? mobileNavigationControl();
   const previous = feedbackFocusTarget.value;
   if (previous?.isConnected) return previous;
   return (
@@ -1861,6 +1881,7 @@ function openProjectTrust(trigger: HTMLButtonElement): void {
 function projectTrustReturnFocus(): HTMLElement | undefined {
   return (
     otherModalFocus('project-trust-dialog') ??
+    (isIosTarget ? mobileNavigationControl() : undefined) ??
     [
       projectTrustOrigin(),
       composerBar.value?.input,
@@ -1893,6 +1914,7 @@ let renameOrigin: HTMLElement | undefined;
 function projectRenameReturnFocus(): HTMLElement | undefined {
   return (
     otherModalFocus('project-rename') ??
+    (isIosTarget ? mobileNavigationControl() : undefined) ??
     [
       renameOrigin,
       composerBar.value?.input,
@@ -1921,6 +1943,8 @@ const projectRemovalDescription = computed(() => {
 });
 function projectRemovalReturnFocus(): HTMLElement | undefined {
   if (quitRequest.value) return undefined;
+  if (isIosTarget)
+    return otherModalFocus('project-removal') ?? mobileNavigationControl();
   if (
     removalOrigin?.isConnected &&
     removalOrigin.matches(':not(:disabled)') &&
@@ -1936,7 +1960,41 @@ function projectRemovalReturnFocus(): HTMLElement | undefined {
   );
 }
 
+function mobileNavigationControl(): HTMLElement | undefined {
+  if (workspaceShellVisible.value) return firstRunFocusTarget();
+  return mobileListVisible.value
+    ? projectSidebar.value?.openProjectButton
+    : (sessionHeader.value?.header?.querySelector<HTMLButtonElement>(
+        '.back-to-sessions',
+      ) ?? undefined);
+}
+
+function showMobileSessions(): void {
+  if (!isIosTarget || navigationBlockingSurface() || paletteOpen.value) return;
+  composerBar.value?.closeSelectors();
+  if (document.activeElement instanceof HTMLElement)
+    document.activeElement.blur();
+  mobileListRequested.value = true;
+  void nextTick(() => {
+    if (!mobileListVisible.value || navigationBlockingSurface()) return;
+    projectSidebar.value?.focusSelectedRow();
+    if (document.activeElement === document.body)
+      mobileNavigationControl()?.focus({ preventScroll: true });
+  });
+}
+
+function showMobileConversation(): void {
+  if (!isIosTarget) return;
+  mobileListRequested.value = false;
+  void nextTick(() => {
+    if (!navigationBlockingSurface() && !paletteOpen.value)
+      mobileNavigationControl()?.focus({ preventScroll: true });
+  });
+}
+
 function remoteDialogReturnFocus(): HTMLElement | undefined {
+  if (isIosTarget)
+    return otherModalFocus('remote-dialog') ?? mobileNavigationControl();
   if (state.remoteDialogMode === 'retry' && composerBar.value?.input) {
     return composerBar.value.input;
   }
@@ -1970,11 +2028,11 @@ function updateExtensionDraft(value: string): void {
   if (activeExtensionDialog.value) activeExtensionDialog.value.draft = value;
 }
 
-function handleChooseDirectory(
+async function handleChooseDirectory(
   path: string,
   kind: 'back' | 'select' | 'forward',
-): void {
-  void chooseRemoteDirectory(path, kind);
+): Promise<void> {
+  if (await chooseRemoteDirectory(path, kind)) showMobileConversation();
 }
 
 function handleNewSession(): void {
@@ -2279,8 +2337,19 @@ function isTitlebarControl(target: EventTarget | null): boolean {
   --selected: var(--selected-inactive);
 }
 
-.app-shell.empty-workspace {
+.app-shell.empty-workspace,
+.app-shell.ios-workspace {
   grid-template-columns: minmax(0, 1fr);
+}
+
+/* Keep the scroll owners laid out, even when the other pane is on screen. */
+.ios-workspace > :is(.sidebar, .session-pane) {
+  grid-area: 1 / 1;
+}
+
+.ios-workspace > [inert] {
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .app-shell.resizing-sidebar,
@@ -2389,6 +2458,10 @@ function isTitlebarControl(target: EventTarget | null): boolean {
   grid-template-rows: auto minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
+}
+
+.ios-workspace > .session-pane {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .session-pane.has-queue:not(.empty-session, .loading-session) {

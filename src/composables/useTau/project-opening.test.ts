@@ -952,7 +952,7 @@ describe('project opening', () => {
 
       tau.openRemoteProjectDialog();
       state.remoteConnectionString = 'add@host';
-      let request: Promise<void>;
+      let request: Promise<void | boolean>;
       if (operation === 'probe') {
         request = tau.submitRemoteConnection();
       } else {

@@ -27,12 +27,23 @@ const newRemoteSession = {
   sessionFile: `${iosRemoteRoot}/session-ios-remote.jsonl`,
   sessionName: 'Remote working directory',
 };
-const firstPrompt = 'Use a tool to check the working directory';
+const firstPrompt =
+  'Use a tool to check the working directory.\nReturn the path.';
 const firstReply = `The working directory is ${iosRemoteRoot}.`;
 const mainReply = 'Main remote session history.';
 const savedReply = 'This reply was already saved on the remote host.';
 const interruptedPrompt = 'Check the remote build status';
 const interruptedReply = 'The build is still';
+const mainHistory: readonly PiMessage[] = [
+  ...Array.from({ length: 30 }, (_, index): PiMessage[] => [
+    { role: 'user', content: `Review saved remote task ${index + 1}.` },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: `Completed remote task ${index + 1}.` }],
+    },
+  ]).flat(),
+  { role: 'assistant', content: [{ type: 'text', text: mainReply }] },
+];
 const completedTurn = [
   { role: 'user', content: firstPrompt },
   { role: 'assistant', content: [{ type: 'text', text: firstReply }] },
@@ -96,9 +107,7 @@ const iosRemoteProject = definePiScenario({
   ],
   steps: [
     ...successfulBootstrapSteps('main', 'main', mainSessionState, [], {
-      messages: [
-        { role: 'assistant', content: [{ type: 'text', text: mainReply }] },
-      ],
+      messages: mainHistory,
     }),
     ...successfulBootstrapSteps('new', 'new', newRemoteSession, [], {
       pendingPrompt: true,

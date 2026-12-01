@@ -1,6 +1,7 @@
 <template>
   <UiDialog
     v-model:open="open"
+    class="remote-dialog"
     :title="
       step === 'connection'
         ? 'SSH Connection'
@@ -740,5 +741,14 @@ function scrollSelected(): void {
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:global(:root[data-tau-ios] .remote-directory-list) {
+  max-height: none;
+  overflow: visible;
+}
+
+:global(:root[data-tau-ios] .remote-directory-option) {
+  min-height: var(--tau-touch-target);
 }
 </style>

@@ -279,12 +279,12 @@ function createRemote(activateProject: (project: ProjectSummary) => void): {
   chooseRemoteDirectory: (
     path: string,
     choice: RemoteDirectoryChoice,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 } {
   async function chooseRemoteDirectory(
     path: string,
     choice: RemoteDirectoryChoice,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (
       projectActionsDisabled.value ||
       !state.remoteDialogOpen ||
@@ -292,7 +292,7 @@ function createRemote(activateProject: (project: ProjectSummary) => void): {
       state.remoteConnecting ||
       state.remoteDialogStep !== 'directory'
     ) {
-      return;
+      return false;
     }
     const ownsDialog = dialogOwner();
     const lifecycle = currentLifecycle();
@@ -313,14 +313,15 @@ function createRemote(activateProject: (project: ProjectSummary) => void): {
         if (lifecycle === currentLifecycle() && state.workspace)
           state.workspace.recentSshDestinations =
             imported.recentSshDestinations;
-        if (!ownsDialog()) return;
-        if (isCurrentNavigation(intent)) {
-          const project = mergeImportedProject(imported.project);
-          if (project) activateProject(project);
-        }
+        if (!ownsDialog()) return false;
+        const project = isCurrentNavigation(intent)
+          ? mergeImportedProject(imported.project)
+          : undefined;
+        if (project) activateProject(project);
         state.remoteConnecting = false;
         state.remoteDialogOpen = false;
         clearRemoteDirectoryBrowser();
+        return Boolean(project);
       } else {
         const currentDirectory = state.remoteWorkingDirectory;
         const listing = await invokeTraced<RemoteDirectoryListing>(
@@ -330,7 +331,7 @@ function createRemote(activateProject: (project: ProjectSummary) => void): {
             workingDirectory: path,
           },
         );
-        if (!ownsDialog()) return;
+        if (!ownsDialog()) return false;
         if (choice === 'back') state.remoteDirectoryHistory.pop();
         else state.remoteDirectoryHistory.push(currentDirectory);
         applyRemoteDirectoryListing(listing);
@@ -344,6 +345,7 @@ function createRemote(activateProject: (project: ProjectSummary) => void): {
     } finally {
       if (ownsDialog()) state.remoteConnecting = false;
     }
+    return false;
   }
   return { chooseRemoteDirectory };
 }

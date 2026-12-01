@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import {
   firstPrompt,
@@ -64,6 +64,85 @@ async function expectNoDesktopCalls(page: Page): Promise<void> {
   ]) {
     expect(await nativeCount(page, command), command).toBe(0);
   }
+}
+
+async function setVisibleViewport(
+  page: Page,
+  height: number,
+  offsetTop = 0,
+  event: 'resize' | 'scroll' = 'resize',
+): Promise<void> {
+  // Model WKWebView changing the visible area without resizing the layout viewport.
+  // This is a geometry regression, not software-keyboard emulation.
+  await page.evaluate(
+    ({ height, offsetTop, event }) => {
+      const viewport = window.visualViewport!;
+      Object.defineProperties(viewport, {
+        height: { configurable: true, value: height },
+        offsetTop: { configurable: true, value: offsetTop },
+      });
+      viewport.dispatchEvent(new Event(event));
+    },
+    { height, offsetTop, event },
+  );
+}
+
+async function expectHittable(
+  locator: Locator,
+  {
+    minHeight = 0,
+    minWidth = 0,
+  }: { minHeight?: number; minWidth?: number } = {},
+): Promise<void> {
+  await expect
+    .poll(() =>
+      locator.evaluate(
+        (element, { minHeight, minWidth }) => {
+          const viewport = window.visualViewport!;
+          const { top, bottom, left, right, width, height } =
+            element.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            left + width / 2,
+            top + height / 2,
+          );
+          return {
+            fits:
+              top >= viewport.offsetTop - 1 &&
+              bottom <= viewport.offsetTop + viewport.height + 1 &&
+              left >= viewport.offsetLeft - 1 &&
+              right <= viewport.offsetLeft + viewport.width + 1,
+            sized: height >= minHeight && width >= minWidth,
+            hittable: element.contains(hit),
+          };
+        },
+        { minHeight, minWidth },
+      ),
+    )
+    .toEqual({ fits: true, sized: true, hittable: true });
+}
+
+async function expectInactivePane(pane: Locator): Promise<void> {
+  await expect(pane).toHaveCount(1);
+  await expect(pane).toBeHidden();
+  await expect
+    .poll(() =>
+      pane.evaluate((element) => ({
+        inert: Boolean(element.closest('[inert]')),
+        focused: element.contains(document.activeElement),
+      })),
+    )
+    .toEqual({ inert: true, focused: false });
+}
+
+async function expectFollowingEnd(transcript: Locator): Promise<void> {
+  await expect
+    .poll(() =>
+      transcript.evaluate(
+        (element) =>
+          element.scrollHeight - element.clientHeight - element.scrollTop,
+      ),
+    )
+    .toBeLessThan(3);
 }
 
 test('mocked iOS IPC: loads without desktop integrations and keeps remote dialog focus', async ({
@@ -235,20 +314,47 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
     exact: true,
   });
   const sidebar = page.getByLabel('Projects and Sessions');
-  const remoteProject = sidebar.getByRole('button', {
-    name: iosRemoteProjectName,
-    exact: true,
-  });
+  const remoteProject = sidebar
+    .locator('.project-select')
+    .filter({ hasText: iosRemoteProjectName });
   const composer = page.getByRole('textbox', { name: 'Message Pi' });
   const transcript = page.getByLabel('Transcript');
   const send = page.getByRole('button', { name: 'Send Message' });
+  const back = page.getByRole('button', { name: 'Back to Sessions' });
+  const conversation = page.locator('.session-pane');
+  const main = sidebar.locator(
+    '[data-session-id="session-main"] .session-select',
+  );
+  const openProject = page.getByRole('button', {
+    name: 'Open Project',
+    exact: true,
+  });
+  const openRemote = page.getByRole('menuitem', {
+    name: 'Open Remote Project',
+  });
+  const connect = setup.getByRole('button', { name: 'Connect', exact: true });
+  const filter = picker.getByRole('textbox', {
+    name: 'Filter Remote Directories',
+  });
 
-  await page.getByRole('button', { name: 'Open Remote Project' }).tap();
+  const firstOpen = page.getByRole('button', { name: 'Open Remote Project' });
+  await expectHittable(firstOpen, { minHeight: 44 });
+  await firstOpen.tap();
   await expect(
     setup.getByRole('textbox', { name: 'Host Fingerprint' }),
   ).toHaveValue(fingerprint);
-  await setup.getByRole('button', { name: 'Connect', exact: true }).tap();
-  await expect(selectRoot).toBeVisible();
+  const connectionString = setup.getByRole('textbox', {
+    name: 'SSH Connection String',
+  });
+  await expect(connectionString).toBeFocused();
+  await setVisibleViewport(page, 510, 40);
+  await page.clock.runFor(50);
+  await expectHittable(connectionString);
+  await expectHittable(connect, { minHeight: 44 });
+  await connect.tap();
+  await expect(filter).toBeFocused();
+  await expectHittable(filter);
+  await expectHittable(selectRoot, { minHeight: 44 });
   await picker.getByRole('option', { name: 'src', exact: true }).tap();
   await expect(
     picker.getByRole('option', {
@@ -261,16 +367,106 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   expect(await nativeCount(page, 'import_remote_project')).toBe(0);
   await selectRoot.tap();
   await expect(picker).toHaveCount(0);
-  await expect(remoteProject).toBeVisible();
+  await setVisibleViewport(page, 874);
+  await page.clock.runFor(50);
   await expect(transcript).toContainText(mainReply);
+  await expectInactivePane(sidebar);
+  await expectHittable(conversation, { minWidth: 380 });
+  await expect(composer).not.toBeFocused();
+  await expectHittable(back, { minHeight: 44, minWidth: 44 });
 
-  await page.getByRole('button', { name: 'Open Project', exact: true }).tap();
-  await page.getByRole('menuitem', { name: 'Open Remote Project' }).tap();
-  await setup.getByRole('button', { name: 'Connect', exact: true }).tap();
+  const layoutHeight = await page.evaluate(() => window.innerHeight);
+  await composer.tap();
+  await expect(composer).toBeFocused();
+  await setVisibleViewport(page, 410);
+  await page.clock.runFor(100);
+  await expectHittable(composer);
+  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  await expectFollowingEnd(transcript);
+  const sendY = (await send.boundingBox())!.y;
+  await setVisibleViewport(page, 410, 64, 'scroll');
+  await page.clock.runFor(100);
+  await expect
+    .poll(async () => Math.abs((await send.boundingBox())!.y - sendY - 64))
+    .toBeLessThan(2);
+  await expectHittable(send);
+  expect(await page.evaluate(() => window.innerHeight)).toBe(layoutHeight);
+
+  await transcript.evaluate((element) => {
+    element.scrollTop = 1200;
+    element.dispatchEvent(new Event('scroll'));
+  });
+  await page.clock.runFor(350);
+  const anchor = await transcript.evaluate((element) => {
+    const top = element.getBoundingClientRect().top;
+    const row = [...element.querySelectorAll('[data-index]')].find(
+      (item) => item.getBoundingClientRect().top >= top,
+    )!;
+    return {
+      index: row.getAttribute('data-index'),
+      offset: row.getBoundingClientRect().top - top,
+    };
+  });
+  const anchoredRow = transcript.locator(`[data-index="${anchor.index}"]`);
+  const expectReaderAnchor = (): Promise<void> =>
+    expect
+      .poll(() =>
+        anchoredRow.evaluate(
+          (row, offset) =>
+            Math.abs(
+              row.getBoundingClientRect().top -
+                row.closest('.transcript')!.getBoundingClientRect().top -
+                offset,
+            ),
+          anchor.offset,
+        ),
+      )
+      .toBeLessThan(3);
+  await setVisibleViewport(page, 874);
+  await page.clock.runFor(100);
+  await expectHittable(send);
+  await expectReaderAnchor();
+
+  const mainDraft = 'Keep this draft with Main\nSecond line of the Main draft';
+  await composer.fill(mainDraft);
+  const activeWrites = await nativeCount(page, 'set_active_session');
+  await back.tap();
+  await expectInactivePane(conversation);
+  await expectHittable(sidebar, { minWidth: 380 });
+  await expect
+    .poll(() =>
+      sidebar.evaluate((element) => element.contains(document.activeElement)),
+    )
+    .toBe(true);
+  expect(await nativeCount(page, 'set_active_session')).toBe(activeWrites);
+  await expect(main).toHaveAttribute('aria-current', 'page');
+  await expectHittable(main, { minHeight: 44 });
+  const mainBox = (await main.boundingBox())!;
+  await main.tap({ position: { x: mainBox.width - 8, y: mainBox.height / 2 } });
+  await expectInactivePane(sidebar);
+  await expect(composer).toHaveValue(mainDraft);
+  await expect(composer).not.toBeFocused();
+  await page.clock.runFor(100);
+  await expectReaderAnchor();
+  expect(await nativeCount(page, 'start_pi_remote')).toBe(1);
+
+  await back.tap();
+  await openProject.tap();
+  await openRemote.tap();
+  await setup.getByRole('button', { name: 'Cancel' }).tap();
+  await expect(openProject).toBeFocused();
+  await expectInactivePane(conversation);
+  await openProject.tap();
+  await openRemote.tap();
+  await connect.tap();
   await selectRoot.tap();
   await expect(picker).toHaveCount(0);
+  await expectInactivePane(sidebar);
+  await expect(back).toBeFocused();
+  await expect(composer).not.toBeFocused();
+  await back.tap();
   await expect(remoteProject).toHaveCount(1);
-  await expect(sidebar.getByRole('button', { name: /^Main\b/ })).toHaveCount(1);
+  await expect(main).toHaveCount(1);
   await expect(sidebar.getByRole('button', { name: /^Backup\b/ })).toHaveCount(
     1,
   );
@@ -278,38 +474,80 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   expect(await nativeCount(page, 'import_remote_project')).toBe(2);
   expect(await nativeCount(page, 'start_pi_remote')).toBe(1);
 
-  await page.getByRole('button', { name: 'New Session', exact: true }).tap();
+  await expectHittable(remoteProject, { minHeight: 44 });
+  await remoteProject.tap();
+  await expect(remoteProject).toHaveAttribute('aria-expanded', 'false');
+  await expectInactivePane(conversation);
+  await remoteProject.tap();
+  await expect(remoteProject).toHaveAttribute('aria-expanded', 'true');
+  const create = sidebar.getByRole('button', {
+    name: `New Session in ${iosRemoteProjectName}`,
+  });
+  await expectHittable(create, { minHeight: 44, minWidth: 44 });
+  await create.tap();
+  await expectInactivePane(sidebar);
   await expect(
     page.getByRole('heading', { name: 'New Session' }),
   ).toBeVisible();
+  await expect(composer).not.toBeFocused();
+  await composer.tap();
+  await composer.fill('A long unsent draft\n'.repeat(32));
+  await setVisibleViewport(page, 360, 32);
+  await page.clock.runFor(100);
+  await expect(composer).toBeFocused();
+  await expectHittable(composer);
+  expect(
+    await composer.evaluate(
+      (element) => element.scrollHeight > element.clientHeight,
+    ),
+  ).toBe(true);
+  await expectHittable(send, { minHeight: 44, minWidth: 44 });
   await composer.fill(firstPrompt);
   await expect(send).toBeEnabled();
   expect(await promptCount(page)).toBe(0);
   await send.tap();
+  await setVisibleViewport(page, 874);
+  await page.clock.runFor(50);
   await waitForGate(page, 'ios-remote-tool-running');
-  await expect(transcript).toContainText(firstPrompt);
+  for (const line of firstPrompt.split('\n')) {
+    await expect(transcript).toContainText(line);
+  }
   const tool = transcript.getByRole('button', { name: /^bash\b/ });
   await expect(tool.getByText('pwd', { exact: true })).toBeVisible();
   await expect(tool.getByRole('status', { name: 'Running' })).toBeVisible();
+  await expectHittable(tool, { minHeight: 44 });
+  await tool.tap();
+  await expect(tool).toHaveAttribute('aria-expanded', 'true');
+  await back.tap();
+  await expectInactivePane(conversation);
   await releaseGate(page, 'ios-remote-tool-running');
-  await expect(transcript).toContainText(firstReply);
-  await expect(composer).toBeEnabled();
+  await page.clock.runFor(3_200);
+  await expectInactivePane(conversation);
+  expect(await promptCount(page)).toBe(1);
   const firstRow = sidebar.locator(
     `[data-session-id="${newRemoteSession.sessionId}"] .session-select`,
   );
   await expect(firstRow).toHaveAttribute('aria-current', 'page');
+  await firstRow.tap();
+  await expect(transcript).toContainText(firstReply);
+  await expect(composer).toBeEnabled();
+  await expect(composer).not.toBeFocused();
+  await expectFollowingEnd(transcript);
   await expect(
     page.getByRole('button', { name: 'Stop', exact: true }),
   ).toHaveCount(0);
-  await page.clock.runFor(3_200);
+  await back.tap();
 
   const backup = sidebar.locator(
     '[data-session-id="session-backup"] .session-select',
   );
   await backup.tap();
+  await expectInactivePane(sidebar);
   await expect(backup).toHaveAttribute('aria-current', 'page');
   await expect(transcript).toContainText(savedReply);
   await expect(transcript).not.toContainText(firstReply);
+  await expect(composer).toHaveValue('');
+  await composer.tap();
   await composer.fill(interruptedPrompt);
   await send.tap();
   await waitForGate(page, 'before-ios-remote-process-failure');
@@ -331,18 +569,23 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   await expect(transcript).toContainText(interruptedReply);
   await releaseGate(page, 'after-ios-remote-process-exit');
 
+  await back.tap();
   await firstRow.tap();
   await expect(transcript).toContainText(firstReply);
   await expect(reconnect).toHaveCount(0);
+  await expect(composer).toHaveValue('');
+  await back.tap();
   await backup.tap();
   await expect(reconnect).toBeEnabled();
   await expect(transcript).toContainText(interruptedReply);
   expect(await nativeCount(page, 'start_pi_remote')).toBe(3);
   expect(await promptCount(page)).toBe(2);
 
+  await expectHittable(reconnect, { minHeight: 44 });
   await reconnect.tap();
   await expect(reconnect).toHaveCount(0);
   await expect(composer).toHaveValue(draft);
+  await expect(composer).not.toBeFocused();
   await expect(transcript).toContainText(interruptedReply);
   await expect(transcript).toContainText(savedReply);
   expect(await nativeCount(page, 'start_pi_remote')).toBe(4);
@@ -355,11 +598,24 @@ test('mocked iOS IPC: retries the original startup without editing setup or rese
 }) => {
   await page.goto('/?test-scenario=remote-phantom-prompt-process-exit');
   const composer = page.getByRole('textbox', { name: 'Message Pi' });
+  const sidebar = page.getByLabel('Projects and Sessions');
   await expect(composer).toBeEnabled();
-  await page.getByRole('button', { name: 'New Session', exact: true }).tap();
+  await expectInactivePane(sidebar);
+  await expect(composer).not.toBeFocused();
+  await page.setViewportSize({ width: 740, height: 390 });
+  const back = page.getByRole('button', { name: 'Back to Sessions' });
+  await expectHittable(back, { minHeight: 44, minWidth: 44 });
+  await back.tap();
+  await expectInactivePane(page.locator('.session-pane'));
+  await sidebar.getByRole('button', { name: /^New Session in / }).tap();
   const draft = 'Keep this remote first prompt';
+  await expect(composer).not.toBeFocused();
+  await composer.tap();
   await composer.fill(draft);
-  await page.getByRole('button', { name: 'Send Message' }).tap();
+  const send = page.getByRole('button', { name: 'Send Message' });
+  await expectHittable(composer);
+  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  await send.tap();
   const dialog = page.getByRole('dialog');
   await waitForGate(page, 'before-remote-phantom-prompt-process-failure');
   await releaseGate(page, 'before-remote-phantom-prompt-process-failure');
@@ -386,9 +642,13 @@ test('mocked iOS IPC: retries the original startup without editing setup or rese
   expect(await nativeCount(page, 'start_pi_remote')).toBe(2);
   await releaseGate(page, 'after-remote-phantom-prompt-process-exit');
 
-  await dialog.getByRole('button', { name: 'Retry', exact: true }).tap();
+  const retry = dialog.getByRole('button', { name: 'Retry', exact: true });
+  await expectHittable(retry, { minHeight: 44 });
+  await retry.tap();
   await expect(dialog).toHaveCount(0);
+  await expect(back).toBeFocused();
   await expect(composer).toBeEnabled();
+  await expect(composer).not.toBeFocused();
   await expect(composer).toHaveValue(draft);
   await expect(
     page.getByRole('button', { name: 'Send Message' }),
