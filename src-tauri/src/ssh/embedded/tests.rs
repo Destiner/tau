@@ -52,7 +52,10 @@ pub(crate) enum Script {
     Echo,
     Runtime(RuntimeReply),
     #[cfg(unix)]
-    Directory(String),
+    Directory {
+        command: String,
+        home: Option<std::path::PathBuf>,
+    },
     #[cfg(unix)]
     Settings {
         command: String,
@@ -65,6 +68,7 @@ pub(crate) enum Script {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Seen {
     Connected,
+    AuthNone,
     AuthOffered,
     Authenticated,
     Exec,
@@ -258,6 +262,11 @@ fn send_runtime_frames(
 impl server::Handler for Handler {
     type Error = russh::Error;
 
+    async fn auth_none(&mut self, _user: &str) -> Result<server::Auth, Self::Error> {
+        self.seen.send(Seen::AuthNone).unwrap();
+        Ok(server::Auth::reject())
+    }
+
     async fn auth_publickey_offered(
         &mut self,
         _user: &str,
@@ -306,7 +315,9 @@ impl server::Handler for Handler {
             #[cfg(unix)]
             Script::Process(_) => (),
             #[cfg(unix)]
-            Script::Directory(expected)
+            Script::Directory {
+                command: expected, ..
+            }
             | Script::Settings {
                 command: expected, ..
             } => {
@@ -350,17 +361,25 @@ impl server::Handler for Handler {
                 Ok(())
             }
             #[cfg(unix)]
-            Script::Directory(_) | Script::Settings { .. } => {
+            Script::Directory { .. } | Script::Settings { .. } => {
                 let mut process = std::process::Command::new("/bin/sh");
                 process
                     .args(["-c", command])
                     .env_clear()
                     .env("PATH", "/usr/bin:/bin");
-                if let Script::Settings { agent_dir, .. } = &self.script {
-                    process
-                        .env("SHELL", "/bin/sh")
-                        .env("HOME", agent_dir)
-                        .env("PI_CODING_AGENT_DIR", agent_dir);
+                match &self.script {
+                    Script::Directory {
+                        home: Some(home), ..
+                    } => {
+                        process.env("HOME", home);
+                    }
+                    Script::Settings { agent_dir, .. } => {
+                        process
+                            .env("SHELL", "/bin/sh")
+                            .env("HOME", agent_dir)
+                            .env("PI_CODING_AGENT_DIR", agent_dir);
+                    }
+                    _ => (),
                 }
                 let output = process.output().unwrap();
                 if !output.stdout.is_empty() {

@@ -13,12 +13,15 @@ import {
   type PiState,
 } from './index';
 
+const iosRemoteHome = '/home/dev';
+const iosRemoteRoot = `${iosRemoteHome}/Project Space`;
 const iosSshSavedSetup = {
   connectionString: 'dev@build.example -p 2222',
   hostFingerprint: `SHA256:${'A'.repeat(43)}`,
-  workingDirectory: '/home/dev/Project Space',
+  workingDirectory: iosRemoteRoot,
 };
-const iosRemoteRoot = '/srv/Project Space';
+const iosSshOtherDestination = 'dev@build.example -p 2223';
+const iosSshOtherFingerprint = `SHA256:${'B'.repeat(42)}A`;
 const iosRemoteChild = `${iosRemoteRoot}/src`;
 const iosRemoteProjectName = 'Project Space';
 const newRemoteSession = {
@@ -248,8 +251,11 @@ export {
   interruptedPrompt,
   interruptedReply,
   iosRemoteChild,
+  iosRemoteHome,
   iosRemoteProjectName,
   iosRemoteRoot,
+  iosSshOtherDestination,
+  iosSshOtherFingerprint,
   iosSshSavedSetup,
   mainReply,
   newRemoteSession,

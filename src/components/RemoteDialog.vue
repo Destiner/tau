@@ -53,55 +53,36 @@
           @update:model-value="updateDestination"
         />
       </UiContextMenu>
-      <template v-if="iosSetup">
-        <label class="remote-ios-label">
-          Host Fingerprint
-          <UiInput
-            v-model="hostFingerprint"
-            class="remote-ios-input"
-            variant="mono"
-            autocomplete="off"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-            placeholder="SHA256:…"
-            :readonly="connecting"
-            :error="fieldInvalid('fingerprint')"
-            :aria-invalid="fieldInvalid('fingerprint')"
-            :aria-describedby="
-              fieldInvalid('fingerprint')
-                ? 'remote-fingerprint-help remote-connection-error'
-                : 'remote-fingerprint-help'
-            "
-          />
-        </label>
-        <p
-          id="remote-fingerprint-help"
-          class="remote-ios-help"
-        >
-          Verify the host’s Ed25519 fingerprint from a trusted source, such as
-          the server console.
+      <div
+        v-if="iosChallenge?.kind === 'trust'"
+        class="remote-ios-trust"
+        role="status"
+      >
+        <p class="remote-ios-help">
+          Compare this Ed25519 fingerprint through a trusted channel, such as
+          the server console. Connect only if it matches.
         </p>
-        <label class="remote-ios-label">
-          Remote Directory
-          <UiInput
-            v-model="requestedDirectory"
-            class="remote-ios-input"
-            variant="mono"
-            autocomplete="off"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-            placeholder="/home/user/project"
-            :readonly="connecting"
-            :error="fieldInvalid('directory')"
-            :aria-invalid="fieldInvalid('directory')"
-            :aria-describedby="
-              fieldInvalid('directory') ? 'remote-connection-error' : undefined
-            "
-          />
-        </label>
-        <div class="remote-ios-key">
+        <code class="remote-ios-fingerprint">{{
+          iosChallenge.fingerprint
+        }}</code>
+      </div>
+      <p
+        v-if="setupPending && iosSetup"
+        class="remote-ios-help"
+        role="status"
+      >
+        Loading saved SSH destination…
+      </p>
+      <p
+        v-if="connectionError"
+        id="remote-connection-error"
+        class="remote-dialog-error"
+        role="alert"
+      >
+        {{ connectionError }}
+      </p>
+      <template v-if="iosChallenge?.kind === 'auth'">
+        <div>
           <UiButton
             :label="keyPending ? 'Copying…' : 'Copy Public Key'"
             class="remote-ios-action"
@@ -109,10 +90,6 @@
             :tooltip="keyPending || connecting ? false : undefined"
             @click="copyPublicKey"
           />
-          <p class="remote-ios-help">
-            Add this device’s public key to the remote user’s
-            <code>authorized_keys</code>.
-          </p>
         </div>
         <p
           v-if="keyError"
@@ -128,29 +105,7 @@
         >
           Public key copied.
         </p>
-        <p
-          v-if="setupPending"
-          class="remote-ios-help"
-          role="status"
-        >
-          Loading saved SSH setup…
-        </p>
-        <p
-          v-if="setupError"
-          class="remote-dialog-error"
-          role="alert"
-        >
-          {{ setupError }}
-        </p>
       </template>
-      <p
-        v-if="connectionError"
-        id="remote-connection-error"
-        class="remote-dialog-error"
-        role="alert"
-      >
-        {{ connectionError }}
-      </p>
       <ul
         v-if="!isIosTarget && mode === 'add' && recentDestinations.length"
         ref="recentList"
@@ -271,22 +226,15 @@
       <UiButton
         v-if="step === 'connection'"
         ref="submitButton"
-        type="submit"
-        form="remote-connection-form"
+        :type="iosChallenge ? 'button' : 'submit'"
+        :form="iosChallenge ? undefined : 'remote-connection-form'"
         variant="primary"
-        :label="
-          mode === 'retry'
-            ? connecting
-              ? 'Connecting…'
-              : 'Retry'
-            : connecting
-              ? 'Checking…'
-              : 'Connect'
-        "
+        :label="connectionActionLabel"
         class="remote-ios-action"
         size="md"
-        :aria-disabled="connecting || undefined"
-        :tooltip="connecting ? false : undefined"
+        :aria-disabled="connectionSubmitDisabled || undefined"
+        :tooltip="connectionSubmitDisabled ? false : undefined"
+        @click="submitChallenge"
       />
     </template>
   </UiDialog>
@@ -296,7 +244,7 @@
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { computed, nextTick, ref, watch } from 'vue';
 
-import type { SshDestination } from '../composables/state';
+import type { IosSshChallenge, SshDestination } from '../composables/state';
 import { errorCopy } from '../lib/error-copy';
 import isIosTarget from '../lib/native-target';
 import { invokeTraced } from '../lib/telemetry';
@@ -320,10 +268,6 @@ const open = defineModel<boolean>('open', { default: false });
 const connectionString = defineModel<string>('connectionString', {
   default: '',
 });
-const hostFingerprint = defineModel<string>('hostFingerprint', { default: '' });
-const requestedDirectory = defineModel<string>('requestedDirectory', {
-  default: '',
-});
 const directoryFilter = defineModel<string>('directoryFilter', { default: '' });
 const selectedIndex = defineModel<number>('selectedIndex', { default: 0 });
 
@@ -332,11 +276,11 @@ const props = withDefaults(
     step: 'connection' | 'directory';
     mode: 'add' | 'retry';
     connectionError: string;
-    connectionErrorField?: '' | 'destination' | 'fingerprint' | 'directory';
+    invalidDestination?: boolean;
     connecting: boolean;
     directoryOptions: RemoteDirectoryOption[];
     setupPending?: boolean;
-    setupError?: string;
+    iosChallenge?: IosSshChallenge;
     recentDestinations?: SshDestination[];
     forgetPending?: boolean;
     forgetError?: string;
@@ -344,29 +288,40 @@ const props = withDefaults(
   }>(),
   {
     recentDestinations: () => [],
-    connectionErrorField: '',
-    setupError: '',
+    iosChallenge: undefined,
     forgetError: '',
     returnFocus: undefined,
   },
 );
 
 const emit = defineEmits<{
-  'submit-connection': [];
+  'submit-connection': [action?: IosSshChallenge['kind']];
   'choose-directory': [path: string, kind: 'back' | 'select' | 'forward'];
   'select-destination': [destination: SshDestination];
   'forget-destination': [destination: SshDestination];
 }>();
 
 const iosSetup = computed(() => isIosTarget && props.mode === 'add');
-const destinationInvalid = computed(() =>
-  isIosTarget ? fieldInvalid('destination') : Boolean(props.connectionError),
+const iosChallenge = computed(() =>
+  iosSetup.value ? props.iosChallenge : undefined,
 );
-function fieldInvalid(
-  field: 'destination' | 'fingerprint' | 'directory',
-): boolean {
-  return Boolean(props.connectionError && props.connectionErrorField === field);
-}
+const destinationInvalid = computed(() =>
+  isIosTarget
+    ? Boolean(props.invalidDestination)
+    : Boolean(props.connectionError),
+);
+const connectionSubmitDisabled = computed(
+  () =>
+    props.connecting ||
+    (props.mode === 'add' && (props.forgetPending || props.setupPending)),
+);
+const connectionActionLabel = computed(() => {
+  if (props.connecting)
+    return props.mode === 'retry' ? 'Connecting…' : 'Checking…';
+  if (props.mode === 'retry' || iosChallenge.value?.kind === 'auth')
+    return 'Retry';
+  return iosChallenge.value?.kind === 'trust' ? 'Trust and Connect' : 'Connect';
+});
 const connectionInput = ref<InstanceType<typeof UiInput>>();
 const directoryFilterInput = ref<InstanceType<typeof UiInput>>();
 const submitButton = ref<InstanceType<typeof UiButton>>();
@@ -384,13 +339,18 @@ watch(
   () => [open.value, props.mode, props.step],
   () => {
     forgetOrigin = undefined;
-    keyRevision += 1;
-    keyPending.value = false;
-    keyCopied.value = false;
-    keyError.value = '';
   },
   { flush: 'sync' },
 );
+
+function clearKeyFeedback(): void {
+  keyRevision += 1;
+  keyPending.value = false;
+  keyCopied.value = false;
+  keyError.value = '';
+}
+
+watch([open, iosChallenge], clearKeyFeedback, { flush: 'sync' });
 
 watch(
   () => [open.value, props.step, props.mode] as const,
@@ -456,7 +416,13 @@ function forgetDestination(
 }
 
 async function copyPublicKey(): Promise<void> {
-  if (keyPending.value || props.connecting) return;
+  if (
+    !open.value ||
+    iosChallenge.value?.kind !== 'auth' ||
+    keyPending.value ||
+    props.connecting
+  )
+    return;
   const revision = keyRevision;
   keyPending.value = true;
   keyCopied.value = false;
@@ -481,18 +447,26 @@ async function copyPublicKey(): Promise<void> {
 }
 
 function cancel(): void {
+  clearKeyFeedback();
   open.value = false;
 }
 
 function updateDestination(value: string): void {
-  if (isIosTarget && value.trim() !== connectionString.value.trim())
-    hostFingerprint.value = '';
+  if (value !== connectionString.value) clearKeyFeedback();
   connectionString.value = value;
 }
 
 function submitConnection(): void {
-  if (!props.connecting && !(props.mode === 'add' && props.forgetPending)) {
+  if (!connectionSubmitDisabled.value && !iosChallenge.value) {
     emit('submit-connection');
+  }
+}
+
+function submitChallenge(): void {
+  const challenge = iosChallenge.value;
+  if (challenge && !connectionSubmitDisabled.value) {
+    clearKeyFeedback();
+    emit('submit-connection', challenge.kind);
   }
 }
 
@@ -516,10 +490,7 @@ function handleConnectionKeydown(event: KeyboardEvent): void {
     !event.isComposing
   ) {
     event.preventDefault();
-    if (
-      event.target === connectionInput.value?.input ||
-      (isIosTarget && event.target instanceof HTMLInputElement)
-    ) {
+    if (event.target === connectionInput.value?.input) {
       submitConnection();
     }
   }
@@ -638,11 +609,15 @@ function scrollSelected(): void {
   line-height: var(--leading-ui);
 }
 
-.remote-ios-key {
+.remote-ios-trust {
   display: flex;
-  align-items: center;
-  margin-top: 4px;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.remote-ios-fingerprint {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .remote-ios-action[aria-disabled='true'] {

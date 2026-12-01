@@ -16,8 +16,11 @@ import {
 } from '../../tests/support/pi-scenario/catalogue';
 import {
   iosRemoteChild,
+  iosRemoteHome,
   iosRemoteProjectName,
   iosRemoteRoot,
+  iosSshOtherDestination,
+  iosSshOtherFingerprint,
   iosSshSavedSetup,
   newRemoteSession,
 } from '../../tests/support/pi-scenario/ios-remote-project';
@@ -713,15 +716,20 @@ function targetConnection(
   return connectionString;
 }
 
-function iosRemoteListing(workingDirectory: string): RemoteDirectoryListing {
+function iosRemoteListing(
+  workingDirectory: string,
+  connectionString = iosSshSavedSetup.connectionString,
+): RemoteDirectoryListing {
   return {
-    connectionString: iosSshSavedSetup.connectionString,
+    connectionString,
     host: 'build.example',
     workingDirectory,
     directories:
-      workingDirectory === iosRemoteRoot
-        ? [{ name: 'src', path: iosRemoteChild }]
-        : [],
+      workingDirectory === iosRemoteHome
+        ? [{ name: iosRemoteProjectName, path: iosRemoteRoot }]
+        : workingDirectory === iosRemoteRoot
+          ? [{ name: 'src', path: iosRemoteChild }]
+          : [],
   };
 }
 
@@ -765,6 +773,16 @@ function installPiScenarioAdapter(scenarioName: string): void {
   }
 
   const iosRemoteFlow = scenarioName === 'ios-remote-project';
+  const iosSshSetupMode = search.get('ios-ssh-setup');
+  const iosSshFailure = search.get('ios-ssh-failure');
+  const iosTrustedHosts = new Map<string, string>();
+  let iosSshSetup = iosRemoteFlow || iosSshSetupMode ? iosSshSavedSetup : null;
+  if (iosSshSetup) {
+    iosTrustedHosts.set(
+      iosSshSetup.connectionString,
+      iosSshSetup.hostFingerprint,
+    );
+  }
   const engine = new PiScenarioEngine(scenario);
   const nativeCounts = new Map<string, number>();
   const registeredSessionIds = new Set<string>();
@@ -790,6 +808,17 @@ function installPiScenarioAdapter(scenarioName: string): void {
   let ownershipRevision = 0;
   let activeOwner = '';
   let adapterFailure: Error | undefined;
+
+  function iosHostFingerprint(connectionString: string): string | undefined {
+    if (connectionString === iosSshOtherDestination)
+      return iosSshOtherFingerprint;
+    if (connectionString === iosSshSavedSetup.connectionString) {
+      return iosSshFailure === 'changed-key'
+        ? iosSshOtherFingerprint
+        : iosSshSavedSetup.hostFingerprint;
+    }
+    return undefined;
+  }
 
   function count(command: string): number {
     const next = (nativeCounts.get(command) ?? 0) + 1;
@@ -903,11 +932,28 @@ function installPiScenarioAdapter(scenarioName: string): void {
       ) {
         if (command === 'ios_ssh_setup') {
           count(command);
-          const mode = iosRemoteFlow ? 'saved' : search.get('ios-ssh-setup');
-          if (!mode) return null;
-          if (mode === 'delayed')
+          const setup = iosSshSetup;
+          if (iosSshSetupMode === 'delayed')
             await new Promise((resolve) => setTimeout(resolve, 5_000));
-          return { ...iosSshSavedSetup };
+          return structuredClone(setup);
+        }
+        if (command === 'ios_ssh_host') {
+          const connectionString = requiredString(
+            args,
+            'connectionString',
+            command,
+          );
+          if (
+            Object.keys(args).some(
+              (key) => !['connectionString', 'telemetryContext'].includes(key),
+            )
+          )
+            throw new Error(`${command} only accepts a connection string.`);
+          count(command);
+          const pin = iosTrustedHosts.get(connectionString);
+          const fingerprint = pin ?? iosHostFingerprint(connectionString);
+          if (!fingerprint) return Promise.reject('ios_ssh_destination');
+          return { fingerprint, trusted: pin !== undefined };
         }
         if (command === 'ios_ssh_public_key') {
           count(command);
@@ -923,41 +969,67 @@ function installPiScenarioAdapter(scenarioName: string): void {
           return null;
         }
         if (command === 'probe_remote_project') {
-          requireEqual(
-            requiredString(args, 'connectionString', command),
-            iosSshSavedSetup.connectionString,
-            `${command}.connectionString`,
+          const connectionString = requiredString(
+            args,
+            'connectionString',
+            command,
           );
-          requireEqual(
-            requiredString(args, 'workingDirectory', command),
-            iosSshSavedSetup.workingDirectory,
-            `${command}.workingDirectory`,
+          if (
+            Object.keys(args).some(
+              (key) =>
+                ![
+                  'connectionString',
+                  'hostFingerprint',
+                  'telemetryContext',
+                ].includes(key),
+            )
+          )
+            throw new Error(
+              `${command} only accepts a connection string and host fingerprint on iOS.`,
+            );
+          const hostFingerprint = requiredString(
+            args,
+            'hostFingerprint',
+            command,
           );
-          const attempt = count(command);
-          const expectedPin =
-            !iosRemoteFlow && attempt === 1
-              ? `SHA256:${'B'.repeat(42)}A`
-              : iosSshSavedSetup.hostFingerprint;
+          const presentedFingerprint = iosHostFingerprint(connectionString);
+          if (!presentedFingerprint)
+            throw new Error(`${command} used an unknown fixture destination.`);
           requireEqual(
-            requiredString(args, 'hostFingerprint', command),
-            expectedPin,
+            hostFingerprint,
+            iosTrustedHosts.get(connectionString) ?? presentedFingerprint,
             `${command}.hostFingerprint`,
           );
-          if (!iosRemoteFlow) {
+          const attempt = count(command);
+          if (hostFingerprint !== presentedFingerprint) {
+            return Promise.reject('ios_ssh_host_key');
+          }
+          if (iosSshFailure === 'auth' && attempt === 1) {
+            return Promise.reject('ios_ssh_auth');
+          }
+          if (iosSshFailure === 'probe') {
             if (attempt === 1) {
               await new Promise((resolve) => setTimeout(resolve, 5_000));
-              return Promise.reject('ios_ssh_host_key');
-            }
-            if (attempt === 2)
               return Promise.reject('invalid args: fixture framework detail');
-            if (attempt === 3) return Promise.reject('ios_ssh_directory_size');
+            }
+            if (attempt === 2) return Promise.reject('ios_ssh_directory_size');
           }
-          return iosRemoteListing(iosRemoteRoot);
+          iosTrustedHosts.set(connectionString, hostFingerprint);
+          iosSshSetup = {
+            connectionString,
+            hostFingerprint,
+            workingDirectory: iosRemoteHome,
+          };
+          return iosRemoteListing(iosRemoteHome, connectionString);
         }
         if (iosRemoteFlow && command === 'list_remote_directories') {
           requireIosRemoteConnection(args, command);
           const path = requiredString(args, 'workingDirectory', command);
-          if (path !== iosRemoteChild && path !== iosRemoteRoot)
+          if (
+            path !== iosRemoteHome &&
+            path !== iosRemoteChild &&
+            path !== iosRemoteRoot
+          )
             throw new Error('The iOS picker browsed an unknown directory.');
           count(command);
           return iosRemoteListing(path);

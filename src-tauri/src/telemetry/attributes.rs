@@ -157,6 +157,7 @@ pub const TAURI_INVOKE_COMMANDS: &[&str] = &[
     "archive_session",
     "register_session",
     "probe_remote_project",
+    "ios_ssh_host",
     "list_remote_directories",
     "prepare_file_preview",
     "release_file_preview",

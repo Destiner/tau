@@ -29,7 +29,7 @@ const errorCopy = {
   remoteConnection:
     'Could not connect to the remote host. Check the SSH connection and try again.',
   iosSshSetup:
-    'Could not load the saved SSH setup. Enter it again or reopen this dialog to retry.',
+    'Could not load the saved SSH destination. Enter it manually or reopen this dialog to retry.',
   iosSshKey:
     'Could not access this device’s SSH key. Unlock the device and try again.',
   iosSshCopy: 'Could not copy the public key. Try again.',

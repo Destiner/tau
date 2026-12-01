@@ -1,10 +1,12 @@
 #[cfg(target_os = "ios")]
 use super::identity;
-use super::Endpoint;
-use super::{run_command, PrivateKey};
+use super::{
+    discover_host, parse_pin, run_command, Destination, Endpoint, Fingerprint, PrivateKey,
+    HOST_KEY_ERROR,
+};
 #[cfg(target_os = "ios")]
 use crate::profile;
-use crate::ssh::remote_directory_command;
+use crate::ssh::{remote_directory_command, remote_home_directory_command};
 use crate::{
     models::RemoteDirectoryListing,
     ssh::{parse_directory_listing_with_limits, DirectoryListingError, DirectoryListingLimits},
@@ -12,7 +14,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "ios")]
 use std::path::PathBuf;
-use std::{fs::File, io::Read, path::Path, sync::Arc};
+use std::{collections::BTreeMap, fs::File, future::Future, io::Read, path::Path, sync::Arc};
 
 const DIRECTORY_ERROR: &str = "ios_ssh_directory";
 const DIRECTORY_SIZE_ERROR: &str = "ios_ssh_directory_size";
@@ -34,51 +36,117 @@ pub(crate) struct Setup {
     working_directory: String,
 }
 
-impl Setup {
-    fn validate(mut self) -> Result<(Self, Endpoint), &'static str> {
-        if self.connection_string.len() > MAX_DESTINATION_BYTES {
-            return Err("ios_ssh_destination");
-        }
-        validate_working_directory(&self.working_directory)?;
-        let endpoint = Endpoint::parse(&self.connection_string, &self.host_fingerprint)?;
-        self.connection_string = endpoint.canonical_destination();
-        if self.connection_string.len() > MAX_DESTINATION_BYTES {
-            return Err("ios_ssh_destination");
-        }
-        Ok((self, endpoint))
-    }
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSetup {
+    #[serde(flatten)]
+    latest: Setup,
+    #[serde(default)]
+    host_pins: BTreeMap<String, String>,
+}
 
-    #[cfg(target_os = "ios")]
-    pub(in crate::ssh) async fn check(
-        connection_string: String,
-        host_fingerprint: String,
-        working_directory: String,
-    ) -> Result<RemoteDirectoryListing, &'static str> {
-        let setup = Self {
-            connection_string: connection_string.trim().to_owned(),
-            host_fingerprint: host_fingerprint.trim().to_owned(),
-            working_directory,
-        };
-        let (setup, endpoint) = setup.validate()?;
-        let key = Arc::new(load_identity().await?);
-        setup.check_at(&endpoint, key, &setup_path()?).await
-    }
+#[derive(Serialize)]
+pub(crate) struct HostTrust {
+    fingerprint: String,
+    trusted: bool,
+}
 
-    async fn check_at(
-        &self,
-        endpoint: &Endpoint,
-        key: Arc<PrivateKey>,
-        path: &Path,
-    ) -> Result<RemoteDirectoryListing, &'static str> {
-        let listing = inspect_directory(endpoint, key, &self.working_directory).await?;
-        self.save(path)?;
-        Ok(listing)
+fn parse_destination(input: &str) -> Result<Destination, &'static str> {
+    let input = input.trim();
+    if input.len() > MAX_DESTINATION_BYTES {
+        return Err("ios_ssh_destination");
+    }
+    let destination = Destination::parse(input)?;
+    if destination.canonical_destination().len() > MAX_DESTINATION_BYTES {
+        return Err("ios_ssh_destination");
+    }
+    Ok(destination)
+}
+
+#[cfg(target_os = "ios")]
+pub(in crate::ssh) async fn host(connection_string: &str) -> Result<HostTrust, &'static str> {
+    host_at(&setup_path()?, connection_string).await
+}
+
+async fn host_at(path: &Path, connection_string: &str) -> Result<HostTrust, &'static str> {
+    let destination = parse_destination(connection_string)?;
+    if let Some(setup) = read_setup_at(path)? {
+        if let Some(pin) = setup.pin_for(&destination)? {
+            return Ok(HostTrust {
+                fingerprint: pin.to_string(),
+                trusted: true,
+            });
+        }
+    }
+    Ok(HostTrust {
+        fingerprint: discover_host(&destination).await?.to_string(),
+        trusted: false,
+    })
+}
+
+#[cfg(target_os = "ios")]
+pub(in crate::ssh) async fn check(
+    connection_string: &str,
+    host_fingerprint: &str,
+) -> Result<RemoteDirectoryListing, &'static str> {
+    check_at(&setup_path()?, connection_string, host_fingerprint, async {
+        Ok(Arc::new(provision_identity().await?))
+    })
+    .await
+}
+
+async fn check_at(
+    path: &Path,
+    connection_string: &str,
+    host_fingerprint: &str,
+    identity: impl Future<Output = Result<Arc<PrivateKey>, &'static str>>,
+) -> Result<RemoteDirectoryListing, &'static str> {
+    let destination = parse_destination(connection_string)?;
+    let pin = parse_pin(host_fingerprint.trim())?;
+    let host_id = destination.host_id();
+    let host_fingerprint = pin.to_string();
+
+    // Serialize check and save so competing probes cannot replace a newly trusted key.
+    static CHECK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = CHECK_LOCK.lock().await;
+    let mut host_pins = read_setup_at(path)?.map_or_else(BTreeMap::new, |setup| setup.host_pins);
+    if host_pins
+        .get(&host_id)
+        .is_some_and(|saved| *saved != host_fingerprint)
+    {
+        return Err(HOST_KEY_ERROR);
+    }
+    let endpoint = Endpoint { destination, pin };
+    let listing = inspect_directory(&endpoint, identity.await?, None).await?;
+    host_pins.insert(host_id, host_fingerprint.clone());
+    StoredSetup {
+        latest: Setup {
+            connection_string: listing.connection_string.clone(),
+            host_fingerprint,
+            working_directory: listing.working_directory.clone(),
+        },
+        host_pins,
+    }
+    .save(path)?;
+    Ok(listing)
+}
+
+impl StoredSetup {
+    fn pin_for(&self, destination: &Destination) -> Result<Option<Fingerprint>, &'static str> {
+        self.host_pins
+            .get(&destination.host_id())
+            .map(|saved| parse_pin(saved).map_err(|_| SETUP_ERROR))
+            .transpose()
     }
 
     fn save(&self, path: &Path) -> Result<(), &'static str> {
+        let bytes = serde_json::to_vec(self).map_err(|_| SETUP_ERROR)?;
+        if bytes.len() as u64 > MAX_SETUP_BYTES {
+            return Err(SETUP_ERROR);
+        }
         let directory = path.parent().ok_or(SETUP_ERROR)?;
         let mut staging = tempfile::NamedTempFile::new_in(directory).map_err(|_| SETUP_ERROR)?;
-        serde_json::to_writer(&mut staging, self).map_err(|_| SETUP_ERROR)?;
+        std::io::Write::write_all(&mut staging, &bytes).map_err(|_| SETUP_ERROR)?;
         staging.persist(path).map_err(|_| SETUP_ERROR)?;
         Ok(())
     }
@@ -113,10 +181,14 @@ fn listing(destination: &str, output: &[u8]) -> Result<RemoteDirectoryListing, &
 async fn inspect_directory(
     endpoint: &Endpoint,
     key: Arc<PrivateKey>,
-    working_directory: &str,
+    working_directory: Option<&str>,
 ) -> Result<RemoteDirectoryListing, &'static str> {
-    validate_working_directory(working_directory)?;
-    let command = remote_directory_command(Some(working_directory));
+    let command = if let Some(path) = working_directory {
+        validate_working_directory(path)?;
+        remote_directory_command(Some(path))
+    } else {
+        remote_home_directory_command()
+    };
     let output = run_command(endpoint, key, &command).await?;
     if output.status != 0 {
         return Err(DIRECTORY_ERROR);
@@ -162,7 +234,7 @@ pub(in crate::ssh) async fn list_directories(
 ) -> Result<RemoteDirectoryListing, &'static str> {
     let endpoint = resolve_endpoint(connection_string)?;
     let key = Arc::new(load_identity().await?);
-    inspect_directory(&endpoint, key, working_directory).await
+    inspect_directory(&endpoint, key, Some(working_directory)).await
 }
 
 #[cfg(target_os = "ios")]
@@ -175,7 +247,7 @@ fn setup_path() -> Result<PathBuf, &'static str> {
 
 #[cfg(target_os = "ios")]
 pub(in crate::ssh) fn read_setup() -> Result<Option<Setup>, &'static str> {
-    Ok(read_setup_at(&setup_path()?)?.map(|(setup, _)| setup))
+    Ok(read_setup_at(&setup_path()?)?.map(|setup| setup.latest))
 }
 
 #[cfg(target_os = "ios")]
@@ -184,18 +256,13 @@ pub(crate) fn resolve_endpoint(connection_string: &str) -> Result<Endpoint, &'st
 }
 
 fn resolve_endpoint_at(path: &Path, connection_string: &str) -> Result<Endpoint, &'static str> {
-    if connection_string.len() > MAX_DESTINATION_BYTES {
-        return Err("ios_ssh_destination");
-    }
-    let (setup, endpoint) = read_setup_at(path)?.ok_or(SETUP_ERROR)?;
-    let requested = Endpoint::parse(connection_string, &setup.host_fingerprint)?;
-    if requested.canonical_destination() != setup.connection_string {
-        return Err(SETUP_ERROR);
-    }
-    Ok(endpoint)
+    let destination = parse_destination(connection_string)?;
+    let setup = read_setup_at(path)?.ok_or(SETUP_ERROR)?;
+    let pin = setup.pin_for(&destination)?.ok_or(SETUP_ERROR)?;
+    Ok(Endpoint { destination, pin })
 }
 
-fn read_setup_at(path: &Path) -> Result<Option<(Setup, Endpoint)>, &'static str> {
+fn read_setup_at(path: &Path) -> Result<Option<StoredSetup>, &'static str> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -208,8 +275,22 @@ fn read_setup_at(path: &Path) -> Result<Option<(Setup, Endpoint)>, &'static str>
     if bytes.len() as u64 > MAX_SETUP_BYTES {
         return Err(SETUP_ERROR);
     }
-    let setup: Setup = serde_json::from_slice(&bytes).map_err(|_| SETUP_ERROR)?;
-    setup.validate().map(Some).map_err(|_| SETUP_ERROR)
+    let mut setup: StoredSetup = serde_json::from_slice(&bytes).map_err(|_| SETUP_ERROR)?;
+    let destination =
+        parse_destination(&setup.latest.connection_string).map_err(|_| SETUP_ERROR)?;
+    validate_working_directory(&setup.latest.working_directory).map_err(|_| SETUP_ERROR)?;
+    parse_pin(&setup.latest.host_fingerprint).map_err(|_| SETUP_ERROR)?;
+    setup.latest.connection_string = destination.canonical_destination();
+
+    // A legacy file has only the latest connection and its pin.
+    let saved = setup
+        .host_pins
+        .entry(destination.host_id())
+        .or_insert_with(|| setup.latest.host_fingerprint.clone());
+    if *saved != setup.latest.host_fingerprint {
+        return Err(SETUP_ERROR);
+    }
+    Ok(Some(setup))
 }
 
 #[cfg(target_os = "ios")]
@@ -220,10 +301,16 @@ pub(crate) async fn load_identity() -> Result<PrivateKey, &'static str> {
 }
 
 #[cfg(target_os = "ios")]
-pub(in crate::ssh) async fn public_key() -> Result<String, &'static str> {
+async fn provision_identity() -> Result<PrivateKey, &'static str> {
     tauri::async_runtime::spawn_blocking(identity::provision_identity)
         .await
-        .map_err(|_| IDENTITY_ERROR)??
+        .map_err(|_| IDENTITY_ERROR)?
+}
+
+#[cfg(target_os = "ios")]
+pub(in crate::ssh) async fn public_key() -> Result<String, &'static str> {
+    provision_identity()
+        .await?
         .public_key()
         .to_openssh()
         .map_err(|_| IDENTITY_ERROR)
@@ -242,8 +329,12 @@ mod tests {
         }
     }
 
+    fn save_legacy(path: &Path, setup: &Setup) {
+        std::fs::write(path, serde_json::to_vec(setup).unwrap()).unwrap();
+    }
+
     #[test]
-    fn saves_only_the_parsed_endpoint() {
+    fn reads_legacy_setup_and_canonicalizes_the_latest_connection() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ios-ssh.json");
         for (input, canonical) in [
@@ -255,42 +346,35 @@ mod tests {
             ),
         ] {
             let legacy = setup(input);
-            std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            save_legacy(&path, &legacy);
+            let stored = read_setup_at(&path).unwrap().unwrap();
+            assert_eq!(stored.latest.connection_string, canonical);
+            assert_eq!(stored.latest.host_fingerprint, legacy.host_fingerprint);
+            assert_eq!(stored.latest.working_directory, legacy.working_directory);
+            assert_eq!(stored.host_pins.len(), 1);
             assert_eq!(
-                read_setup_at(&path).unwrap().unwrap().0.connection_string,
-                canonical
+                stored.host_pins.values().next(),
+                Some(&legacy.host_fingerprint)
             );
-
-            let (setup, _) = legacy.validate().unwrap();
-            setup.save(&path).unwrap();
-            let stored: Setup = serde_json::from_reader(File::open(&path).unwrap()).unwrap();
-            assert_eq!(stored.connection_string, canonical);
-            let (restored, _) = read_setup_at(&path).unwrap().unwrap();
-            assert_eq!(restored.connection_string, canonical);
-            assert_eq!(restored.host_fingerprint, setup.host_fingerprint);
-            assert_eq!(restored.working_directory, setup.working_directory);
         }
     }
 
     #[test]
-    fn resolves_only_the_saved_user_host_and_effective_port() {
+    fn resolves_only_saved_hosts_and_effective_ports() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ios-ssh.json");
         assert_eq!(
             resolve_endpoint_at(&path, "dev@vm").err(),
             Some(SETUP_ERROR)
         );
-        setup("ssh -p22 'dev@vm'")
-            .validate()
-            .unwrap()
-            .0
-            .save(&path)
-            .unwrap();
+        save_legacy(&path, &setup("ssh -p22 'dev@VM'"));
         for input in ["dev@vm", "ssh dev@vm -p 22", "ssh -p0022 dev@vm"] {
             let endpoint = resolve_endpoint_at(&path, input).unwrap();
             assert_eq!(endpoint.canonical_destination(), "dev@vm");
         }
-        for input in ["other@vm", "dev@other", "dev@vm -p 2222"] {
+        let endpoint = resolve_endpoint_at(&path, "other@vm").unwrap();
+        assert_eq!(endpoint.canonical_destination(), "other@vm");
+        for input in ["dev@other", "dev@vm -p 2222"] {
             assert_eq!(resolve_endpoint_at(&path, input).err(), Some(SETUP_ERROR));
         }
         for input in ["vm", "ssh -J jump dev@vm", "dev@vm uptime"] {
@@ -300,21 +384,9 @@ mod tests {
             );
         }
 
-        setup("dev@other -p 2222")
-            .validate()
-            .unwrap()
-            .0
-            .save(&path)
-            .unwrap();
-        for input in ["dev@vm", "dev@other", "dev@other -p 22"] {
-            assert_eq!(resolve_endpoint_at(&path, input).err(), Some(SETUP_ERROR));
-        }
-        assert_eq!(
-            resolve_endpoint_at(&path, "ssh -p02222 dev@other")
-                .unwrap()
-                .canonical_destination(),
-            "dev@other -p 2222"
-        );
+        save_legacy(&path, &setup("dev@2001:DB8::1 -p 2222"));
+        assert!(resolve_endpoint_at(&path, "ssh -p02222 dev@2001:0db8::1").is_ok());
+        assert!(resolve_endpoint_at(&path, "dev@2001:db8::1").is_err());
         std::fs::write(&path, "{}").unwrap();
         assert_eq!(
             resolve_endpoint_at(&path, "dev@other -p 2222").err(),
@@ -337,70 +409,118 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test]
-    async fn setup_saves_only_successful_checks_and_allows_quoted_directory_reads() {
-        use super::super::tests::{Fixture, Script, Seen, EXEC_EVENTS, USER};
+    async fn discovers_unknown_hosts_without_auth_or_saving_trust() {
+        use super::super::tests::{Fixture, Script, Seen, USER};
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ios-ssh.json");
-        setup("dev@previous").save(&path).unwrap();
+        let mut peer = Fixture::start(Script::Command).await;
+        let host = host_at(&path, &peer.destination(USER)).await.unwrap();
+        assert_eq!(host.fingerprint, peer.pin);
+        assert!(!host.trusted);
+        assert_eq!(peer.ended().await, [Seen::Connected]);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn uses_legacy_pin_offline_and_refuses_a_changed_key_before_auth() {
+        use super::super::tests::{Fixture, Script, Seen, USER};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ios-ssh.json");
+        let mut peer = Fixture::start(Script::Command).await;
+        let destination = peer.destination(USER);
+        let legacy = setup(&destination);
+        save_legacy(&path, &legacy);
         let previous = std::fs::read(&path).unwrap();
-        let project = dir.path().join("project 'with spaces' $(not-a-command)");
-        std::fs::create_dir_all(project.join("child")).unwrap();
-        let project = project.to_str().unwrap();
-        let command = remote_directory_command(Some(project));
-        let mut peer = Fixture::start(Script::Directory(command)).await;
-        let mut proposed = setup(&peer.destination(USER));
-        proposed.working_directory = project.into();
-        let (mut proposed, wrong_pin) = proposed.validate().unwrap();
+
+        let host = host_at(&path, &peer.destination("another-user"))
+            .await
+            .unwrap();
+        assert!(host.trusted);
+        assert_eq!(host.fingerprint, legacy.host_fingerprint);
         assert_eq!(
-            proposed
-                .check_at(&wrong_pin, peer.key.clone(), &path)
-                .await
-                .err(),
-            Some("ios_ssh_host_key")
+            check_at(&path, &destination, &peer.pin, async {
+                panic!("must not provision")
+            })
+            .await
+            .err(),
+            Some(HOST_KEY_ERROR)
+        );
+        assert_eq!(
+            check_at(&path, &destination, &host.fingerprint, async {
+                Ok(peer.key.clone())
+            })
+            .await
+            .err(),
+            Some(HOST_KEY_ERROR)
         );
         assert_eq!(peer.ended().await, [Seen::Connected]);
         assert_eq!(std::fs::read(&path).unwrap(), previous);
+    }
 
-        proposed.host_fingerprint.clone_from(&peer.pin);
-        let (proposed, endpoint) = proposed.validate().unwrap();
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probes_remote_home_and_retains_pins_when_switching_ports() {
+        use super::super::tests::{Fixture, Script, EXEC_EVENTS, USER};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ios-ssh.json");
+        let project = dir.path().join("home 'with spaces' $(not-a-command)");
+        std::fs::create_dir_all(project.join("child")).unwrap();
+        let script = Script::Directory {
+            command: remote_home_directory_command(),
+            home: Some(project.clone()),
+        };
+        let mut legacy_peer = Fixture::start(script.clone()).await;
+        let legacy_destination = legacy_peer.destination(USER);
+        let mut legacy = setup(&legacy_destination);
+        legacy.host_fingerprint.clone_from(&legacy_peer.pin);
+        save_legacy(&path, &legacy);
+        let previous = std::fs::read(&path).unwrap();
+        let mut peer = Fixture::start(script).await;
+        let destination = peer.destination(USER);
+
         for index in 0..LISTING_LIMITS.entries {
-            std::fs::create_dir(Path::new(project).join(index.to_string())).unwrap();
+            std::fs::create_dir(project.join(index.to_string())).unwrap();
         }
         assert_eq!(
-            proposed
-                .check_at(&endpoint, peer.key.clone(), &path)
-                .await
-                .err(),
+            check_at(&path, &destination, &peer.pin, async {
+                Ok(peer.key.clone())
+            })
+            .await
+            .err(),
             Some(DIRECTORY_SIZE_ERROR)
         );
         assert_eq!(peer.ended().await, EXEC_EVENTS);
         assert_eq!(std::fs::read(&path).unwrap(), previous);
-        std::fs::remove_dir(Path::new(project).join("0")).unwrap();
+        std::fs::remove_dir(project.join("0")).unwrap();
 
-        let listing = proposed
-            .check_at(&endpoint, peer.key.clone(), &path)
-            .await
-            .unwrap();
+        let listing = check_at(&path, &destination, &peer.pin, async {
+            Ok(peer.key.clone())
+        })
+        .await
+        .unwrap();
         assert_eq!(peer.ended().await, EXEC_EVENTS);
         assert_eq!(
             listing.working_directory,
-            Path::new(project).canonicalize().unwrap().to_str().unwrap()
+            project.canonicalize().unwrap().to_str().unwrap()
         );
         assert_eq!(listing.directories.last().unwrap().name, "child");
-        let endpoint = resolve_endpoint_at(&path, &peer.destination(USER)).unwrap();
-        assert_eq!(endpoint.canonical_destination(), listing.connection_string);
-        assert_eq!(
-            resolve_endpoint_at(&path, "dev@previous").err(),
-            Some(SETUP_ERROR)
-        );
-        let subsequent = inspect_directory(&endpoint, peer.key.clone(), project)
+        let stored = read_setup_at(&path).unwrap().unwrap();
+        assert_eq!(stored.latest.connection_string, listing.connection_string);
+        assert_eq!(stored.latest.working_directory, listing.working_directory);
+        assert_eq!(stored.host_pins.len(), 2);
+
+        let prior = host_at(&path, &legacy_destination).await.unwrap();
+        assert!(prior.trusted);
+        assert_eq!(prior.fingerprint, legacy_peer.pin);
+        let prior_endpoint = resolve_endpoint_at(&path, &legacy_destination).unwrap();
+        inspect_directory(&prior_endpoint, legacy_peer.key.clone(), None)
             .await
             .unwrap();
-        assert_eq!(subsequent.working_directory, listing.working_directory);
-        assert_eq!(peer.ended().await, EXEC_EVENTS);
+        assert_eq!(legacy_peer.ended().await, EXEC_EVENTS);
     }
 
     #[cfg(unix)]
@@ -411,10 +531,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let missing = root.path().join("Missing directory");
         let path = missing.to_str().unwrap();
-        let mut peer =
-            Fixture::start(Script::Directory(remote_directory_command(Some(path)))).await;
+        let mut peer = Fixture::start(Script::Directory {
+            command: remote_directory_command(Some(path)),
+            home: None,
+        })
+        .await;
         assert_eq!(
-            inspect_directory(&peer.endpoint(), peer.key.clone(), path)
+            inspect_directory(&peer.endpoint(), peer.key.clone(), Some(path))
                 .await
                 .err(),
             Some(DIRECTORY_ERROR)
@@ -444,7 +567,7 @@ mod tests {
         let destination = peer.destination(USER);
         let mut setup = setup(&destination);
         setup.host_fingerprint.clone_from(&peer.pin);
-        setup.save(&path).unwrap();
+        save_legacy(&path, &setup);
         let endpoint = resolve_endpoint_at(&path, &destination).unwrap();
         let stdout = read_stdout(&endpoint, peer.key.clone(), &command)
             .await

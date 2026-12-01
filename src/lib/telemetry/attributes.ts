@@ -103,6 +103,7 @@ const TAURI_INVOKE_COMMANDS = [
   'unarchive_session',
   'register_session',
   'probe_remote_project',
+  'ios_ssh_host',
   'ios_ssh_public_key',
   'ios_ssh_setup',
   'list_remote_directories',

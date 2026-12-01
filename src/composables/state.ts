@@ -384,6 +384,7 @@ interface RemoteRetry {
 
 type RemoteDialogMode = 'add' | 'retry';
 type RemoteDialogStep = 'connection' | 'directory';
+type IosSshChallenge = { kind: 'trust' | 'auth'; fingerprint: string };
 type RemoteDirectoryChoice = 'back' | 'select' | 'forward';
 
 const state = reactive({
@@ -402,13 +403,10 @@ const state = reactive({
   remoteDialogMode: 'add' as RemoteDialogMode,
   remoteDialogStep: 'connection' as RemoteDialogStep,
   remoteConnectionString: '',
-  remoteHostFingerprint: '',
-  remoteRequestedDirectory: '',
+  remoteIosChallenge: undefined as IosSshChallenge | undefined,
   remoteSetupPending: false,
-  remoteSetupError: '',
   remoteConnectionError: '',
-  remoteConnectionErrorField: '' as
-    '' | 'destination' | 'fingerprint' | 'directory',
+  remoteDestinationInvalid: false,
   remoteConnecting: false,
   remoteForgetPending: false,
   remoteForgetError: '',
@@ -1761,6 +1759,7 @@ export type {
   SessionController,
   ControllerLifecyclePatch,
   RemoteRetry,
+  IosSshChallenge,
   RemoteDialogMode,
   RemoteDialogStep,
   RemoteDirectoryChoice,

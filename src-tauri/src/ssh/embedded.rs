@@ -13,7 +13,11 @@ use russh::{
     },
     Channel, ChannelMsg, Disconnect, Names, Preferred,
 };
-use std::{net::Shutdown, sync::Arc, time::Duration};
+use std::{
+    net::{Ipv6Addr, Shutdown},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{net::TcpStream, time::timeout};
 
 const CONNECTION_ERROR: &str = "ios_ssh_connection";
@@ -24,26 +28,45 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
 const WRITE_CHUNK_BYTES: usize = 128 * 1024;
 
 pub(crate) struct Endpoint {
-    host: String,
-    user: String,
-    port: u16,
+    destination: Destination,
     pin: Fingerprint,
 }
 
-impl Endpoint {
-    pub(crate) fn parse(destination: &str, fingerprint: &str) -> Result<Self, &'static str> {
-        let destination = reusable_destination(destination).ok_or("ios_ssh_destination")?;
-        let user = destination.user.ok_or("ios_ssh_destination")?;
-        let pin: Fingerprint = fingerprint.parse().map_err(|_| "ios_ssh_fingerprint")?;
-        if pin.algorithm() != HashAlg::Sha256 || pin.to_string() != fingerprint {
-            return Err("ios_ssh_fingerprint");
-        }
+pub(super) struct Destination {
+    host: String,
+    user: String,
+    port: u16,
+}
+
+fn parse_pin(fingerprint: &str) -> Result<Fingerprint, &'static str> {
+    let pin: Fingerprint = fingerprint.parse().map_err(|_| "ios_ssh_fingerprint")?;
+    if pin.algorithm() != HashAlg::Sha256 || pin.to_string() != fingerprint {
+        return Err("ios_ssh_fingerprint");
+    }
+    Ok(pin)
+}
+
+impl Destination {
+    fn parse(input: &str) -> Result<Self, &'static str> {
+        let destination = reusable_destination(input).ok_or("ios_ssh_destination")?;
         Ok(Self {
             host: destination.host,
-            user,
+            user: destination.user.ok_or("ios_ssh_destination")?,
             port: destination.port.unwrap_or(22),
-            pin,
         })
+    }
+
+    fn host_id(&self) -> String {
+        let (host, scope) = self.host.split_once('%').unwrap_or((&self.host, ""));
+        if let Ok(ip) = host.parse::<Ipv6Addr>() {
+            if scope.is_empty() {
+                format!("[{ip}]:{}", self.port)
+            } else {
+                format!("[{ip}%{scope}]:{}", self.port)
+            }
+        } else {
+            format!("{}:{}", host.to_ascii_lowercase(), self.port)
+        }
     }
 
     fn canonical_destination(&self) -> String {
@@ -53,6 +76,56 @@ impl Endpoint {
             format!("{}@{} -p {}", self.user, self.host, self.port)
         }
     }
+}
+
+impl Endpoint {
+    #[cfg(test)]
+    pub(crate) fn parse(destination: &str, fingerprint: &str) -> Result<Self, &'static str> {
+        Ok(Self {
+            destination: Destination::parse(destination)?,
+            pin: parse_pin(fingerprint)?,
+        })
+    }
+
+    fn canonical_destination(&self) -> String {
+        self.destination.canonical_destination()
+    }
+}
+
+fn ed25519_fingerprint(key: &PublicKeyOrCertificate) -> Option<Fingerprint> {
+    match key {
+        PublicKeyOrCertificate::PublicKey { key, .. } if key.algorithm() == Algorithm::Ed25519 => {
+            Some(key.fingerprint(HashAlg::Sha256))
+        }
+        _ => None,
+    }
+}
+
+struct DiscoverHost(Option<tokio::sync::oneshot::Sender<Fingerprint>>);
+
+impl client::Handler for DiscoverHost {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        Ok(match (self.0.take(), ed25519_fingerprint(key)) {
+            (Some(sender), Some(fingerprint)) => sender.send(fingerprint).is_ok(),
+            _ => false,
+        })
+    }
+}
+
+async fn discover_host(destination: &Destination) -> Result<Fingerprint, &'static str> {
+    timeout(SSH_COMMAND_TIMEOUT, async {
+        let (sender, mut fingerprint) = tokio::sync::oneshot::channel();
+        // Keep the session only long enough to finish key exchange; never request auth.
+        let (_session, _socket) = connect(destination, DiscoverHost(Some(sender))).await?;
+        fingerprint.try_recv().map_err(|_| HOST_KEY_ERROR)
+    })
+    .await
+    .map_err(|_| CONNECTION_ERROR)?
 }
 
 struct VerifyHost {
@@ -67,8 +140,7 @@ impl client::Handler for VerifyHost {
         &mut self,
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(matches!(key, PublicKeyOrCertificate::PublicKey { key, .. }
-            if key.algorithm() == Algorithm::Ed25519 && key.fingerprint(HashAlg::Sha256) == self.pin))
+        Ok(ed25519_fingerprint(key) == Some(self.pin))
     }
 
     async fn kex_done(
@@ -95,6 +167,41 @@ impl Drop for SocketGuard {
     }
 }
 
+async fn connect<H: client::Handler<Error = russh::Error> + Send + 'static>(
+    destination: &Destination,
+    handler: H,
+) -> Result<(client::Handle<H>, SocketGuard), &'static str> {
+    let stream = TcpStream::connect((destination.host.as_str(), destination.port))
+        .await
+        .and_then(TcpStream::into_std)
+        .map_err(|_| CONNECTION_ERROR)?;
+    let socket = SocketGuard(stream.try_clone().map_err(|_| CONNECTION_ERROR)?);
+    let stream = TcpStream::from_std(stream).map_err(|_| CONNECTION_ERROR)?;
+    let config = client::Config {
+        preferred: Preferred {
+            key: [Algorithm::Ed25519].as_slice().into(),
+            host_key_certificates: Default::default(),
+            ..Preferred::default()
+        },
+        channel_buffer_size: 8,
+        window_size: 256 * 1024,
+        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_max: 3,
+        ..client::Config::default()
+    };
+    let session = client::connect_stream(Arc::new(config), stream, handler)
+        .await
+        .map_err(|error| match error {
+            russh::Error::UnknownKey => HOST_KEY_ERROR,
+            russh::Error::NoCommonAlgo {
+                kind: russh::AlgorithmKind::Key,
+                ..
+            } => HOST_KEY_ERROR,
+            _ => CONNECTION_ERROR,
+        })?;
+    Ok((session, socket))
+}
+
 pub(crate) struct ExecChannel {
     channel: Channel<client::Msg>,
     session: client::Handle<VerifyHost>,
@@ -116,43 +223,19 @@ impl ExecChannel {
         command: &str,
     ) -> Result<Self, &'static str> {
         timeout(SSH_COMMAND_TIMEOUT, async {
-            let stream = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
-                .await
-                .and_then(TcpStream::into_std)
-                .map_err(|_| CONNECTION_ERROR)?;
-            let socket = SocketGuard(stream.try_clone().map_err(|_| CONNECTION_ERROR)?);
-            let stream = TcpStream::from_std(stream).map_err(|_| CONNECTION_ERROR)?;
-            let config = client::Config {
-                preferred: Preferred {
-                    key: [Algorithm::Ed25519].as_slice().into(),
-                    host_key_certificates: Default::default(),
-                    ..Preferred::default()
-                },
-                channel_buffer_size: 8,
-                window_size: 256 * 1024,
-                keepalive_interval: Some(Duration::from_secs(15)),
-                keepalive_max: 3,
-                ..client::Config::default()
-            };
-            let mut session = client::connect_stream(
-                Arc::new(config),
-                stream,
+            let (mut session, socket) = connect(
+                &endpoint.destination,
                 VerifyHost {
                     pin: endpoint.pin,
                     initial_kex_done: false,
                 },
             )
-            .await
-            .map_err(|error| match error {
-                russh::Error::UnknownKey => HOST_KEY_ERROR,
-                russh::Error::NoCommonAlgo {
-                    kind: russh::AlgorithmKind::Key,
-                    ..
-                } => HOST_KEY_ERROR,
-                _ => CONNECTION_ERROR,
-            })?;
+            .await?;
             let result = session
-                .authenticate_publickey(&endpoint.user, PrivateKeyWithHashAlg::new(key, None))
+                .authenticate_publickey(
+                    &endpoint.destination.user,
+                    PrivateKeyWithHashAlg::new(key, None),
+                )
                 .await
                 .map_err(|_| CONNECTION_ERROR)?;
             if !result.success() {

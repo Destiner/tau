@@ -59,18 +59,19 @@ Use a VM reachable from the phone. Know the explicit SSH user, host and port (if
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
    ```
 
-   Keep the `SHA256:` fingerprint for the phone. Do not use `ssh-keyscan` as trust evidence. A different destination, port, or deliberate host-key rotation requires independent verification; Tau must not learn or replace the pin from the network. Only the bare Ed25519 host key is supported, not a host certificate.
+   Keep the `SHA256:` fingerprint for comparison. Do not use `ssh-keyscan` as trust evidence. Only the bare Ed25519 host key is supported, not a host certificate.
 
-2. From a login shell as the intended remote user, `cd` into the repository, run `pwd -P` to obtain the absolute path, and run `pi --version`. Pi must be on that user’s login-shell `PATH`. As that user, confirm Pi can complete a test request using an authenticated model.
-3. In **Open Remote Project → SSH Connection**, use **Copy Public Key**. On the VM as that user, prepare the authorized-keys file:
+2. From a login shell as the intended remote user, `cd` into the repository, run `pwd -P` to note the expected path, and run `pi --version`. Pi must be on that user’s login-shell `PATH`. As that user, confirm Pi can complete a test request using an authenticated model.
+3. On the phone, open **Open Remote Project**, enter the **SSH Connection String**, and tap **Connect**. Use `user@host` or `ssh -p 2222 user@host` for a nondefault port. Executable paths, advanced desktop SSH options, appended commands and invalid ports are not supported. For an unknown host, compare the displayed Ed25519 fingerprint with the one from the VM console. Tap **Trust and Connect** only if they match. A known host skips the confirmation and is checked against its saved key.
+4. If authentication fails, tap **Copy Public Key**. On the VM as the intended user, prepare the authorized-keys file:
 
    ```sh
    umask 077; mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys
    ```
 
-   Append the copied public line on its own line, preserving existing keys. The phone generates an Ed25519 identity; its private key stays on the device in an app-scoped, nonsynchronizing `WhenUnlockedThisDeviceOnly` Keychain item. This is protection at rest, not Secure Enclave signing. An inaccessible or corrupt identity must not be silently replaced.
+   Append the copied public line on its own line, preserving existing keys, then tap **Retry** on the phone. Tau generates an Ed25519 identity; its private key stays on the device in an app-scoped, nonsynchronizing `WhenUnlockedThisDeviceOnly` Keychain item. This is protection at rest, not Secure Enclave signing. Tau does not silently replace an inaccessible or corrupt identity.
 
-For the destination field, use `user@host` or `ssh -p 2222 user@host` for a nondefault port. Executable paths, advanced desktop SSH options, appended commands and invalid ports are not supported. Tau saves one nonsecret setup, and only after a successful check.
+5. After a successful connection, the directory picker opens at the remote user’s home. Browse to the repository and select it. Tau remembers the last successfully checked destination and the verified key for each trusted host and port.
 
 ## Physical iPhone and VM owner check
 
@@ -78,9 +79,10 @@ After the offline launch check, reconnect the phone to the network that reaches 
 
 ### 1. Verify host trust and save a completed turn
 
-1. In **Open Remote Project**, enter the provisioned destination, verified fingerprint, and directory. Tap **Connect** and confirm the directory is listed. Cancel before importing.
-2. Reopen the dialog and change the first character after `SHA256:` to a different letter. Tap **Connect** with the same destination. Expect a host-verification failure and no listing. Force-quit Tau, reopen it from the Home Screen, and confirm the dialog still prefills the verified fingerprint. Connect with that fingerprint.
-3. Select the repository and choose **New Session**. Send “Use a tool to run `pwd`, then tell me the directory.” Confirm visible tool activity, the expected directory, a completed assistant reply, and one saved session row.
+1. For a fresh install, follow the provisioning steps through **Trust and Connect**, **Copy Public Key**, and **Retry**. Confirm that the picker opens at the remote home directory. Cancel before importing.
+2. Force-quit Tau and reopen it from the Home Screen. **Open Remote Project** should prefill the last destination. Tap **Connect** and confirm the picker opens without another trust prompt.
+3. On a disposable VM only, test a changed Ed25519 host key at the same address and port. Expect **Connect** to stop with a host verification error: no directory listing, no key copy, and no option to trust the replacement. Restore the original key before continuing. If a key unexpectedly changes, verify the cause through a trusted channel; Tau does not offer an in-app override.
+4. Select the repository and choose **New Session**. Send “Use a tool to run `pwd`, then tell me the directory.” Confirm visible tool activity, the expected directory, a completed assistant reply, and one saved session row.
 
 ### 2. Cold reopen and continue the same session
 
@@ -110,7 +112,7 @@ Chromium exercises iOS UI and reconnect behavior with mocked native IPC, not a c
 
 ## Native transport handoff and boundaries
 
-The directory check does not launch Pi. It rejects listings over 512 entries or 512 KiB of expanded path text. Later browsing, imports, settings reads and session starts must match the one saved setup’s user, host and effective port. Checking a different destination does not retarget previously imported projects; check their original destination again before using them.
+The initial fingerprint check for an unknown host does not authenticate. The directory check verifies the host key again, authenticates, and lists the remote home without launching Pi. It rejects listings over 512 entries or 512 KiB of expanded path text. Later browsing, imports, settings reads and session starts use the key saved for that host and effective port. Checking a different destination does not retarget previously imported projects.
 
 Each session owns a dedicated, non-PTY connection. Pi’s stdout carries JSONL RPC; stderr is drained separately. Quiet sessions have no one-shot read deadline. EOF without an exit status is treated as a disconnect. Stopping confirms only local transport teardown, not that remote descendants exited. There is no background execution or automatic replay.
 

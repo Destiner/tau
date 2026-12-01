@@ -332,12 +332,24 @@ pub async fn probe_remote_project(
     telemetry_context: Option<TraceContext>,
     connection_string: String,
     host_fingerprint: String,
-    working_directory: String,
 ) -> Result<RemoteDirectoryListing, &'static str> {
     let _span = telemetry_context
         .as_ref()
         .and_then(|context| telemetry.start_command_span(context, "probe_remote_project"));
-    embedded::setup::Setup::check(connection_string, host_fingerprint, working_directory).await
+    embedded::setup::check(&connection_string, &host_fingerprint).await
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn ios_ssh_host(
+    telemetry: State<'_, Telemetry>,
+    telemetry_context: Option<TraceContext>,
+    connection_string: String,
+) -> Result<embedded::setup::HostTrust, &'static str> {
+    let _span = telemetry_context
+        .as_ref()
+        .and_then(|context| telemetry.start_command_span(context, "ios_ssh_host"));
+    embedded::setup::host(&connection_string).await
 }
 
 #[cfg(target_os = "ios")]
@@ -504,12 +516,23 @@ fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>
 }
 
 fn remote_directory_command(working_directory: Option<&str>) -> String {
+    directory_command(working_directory, false)
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn remote_home_directory_command() -> String {
+    directory_command(None, true)
+}
+
+fn directory_command(working_directory: Option<&str>, start_in_home: bool) -> String {
     let inspect = r#"printf '\nTAU_REMOTE_DIRECTORY\000%s\000%s\000' "$(hostname)" "$(pwd -P)" && find -L . ! -name . -prune -type d -print0 && printf 'TAU_REMOTE_END_DIRECTORY\000'"#;
-    let (script, argument) = working_directory.map_or((inspect.to_string(), None), |path| {
-        (format!("cd \"$1\" && {inspect}"), Some(path))
-    });
+    let script = match working_directory {
+        Some(_) => format!("cd \"$1\" && {inspect}"),
+        None if start_in_home => format!("cd \"${{HOME:?}}\" && {inspect}"),
+        None => inspect.to_string(),
+    };
     let mut command = format!("exec /bin/sh -c {} tau", shell_words::quote(&script));
-    if let Some(path) = argument {
+    if let Some(path) = working_directory {
         command.push(' ');
         command.push_str(&shell_words::quote(path));
     }

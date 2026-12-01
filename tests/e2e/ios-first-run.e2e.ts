@@ -7,8 +7,11 @@ import {
   interruptedPrompt,
   interruptedReply,
   iosRemoteChild,
+  iosRemoteHome,
   iosRemoteProjectName,
   iosRemoteRoot,
+  iosSshOtherDestination,
+  iosSshOtherFingerprint,
   iosSshSavedSetup,
   mainReply,
   newRemoteSession,
@@ -25,12 +28,8 @@ test.skip(
   'Requires the iOS frontend target',
 );
 
-const {
-  connectionString: destination,
-  hostFingerprint: fingerprint,
-  workingDirectory: directory,
-} = iosSshSavedSetup;
-const wrongFingerprint = `SHA256:${'B'.repeat(42)}A`;
+const { connectionString: destination, hostFingerprint: fingerprint } =
+  iosSshSavedSetup;
 
 function nativeCount(page: Page, command: string): Promise<number> {
   return page.evaluate(
@@ -169,78 +168,48 @@ test('mocked iOS IPC: loads without desktop integrations and keeps remote dialog
 
   const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
   const input = dialog.getByRole('textbox', { name: 'SSH Connection String' });
-  const pin = dialog.getByRole('textbox', { name: 'Host Fingerprint' });
-  const path = dialog.getByRole('textbox', { name: 'Remote Directory' });
   const connect = dialog.getByRole('button', { name: 'Connect', exact: true });
   const alert = dialog.getByRole('alert');
   // Exercise the first tap before another control changes focus or hover state.
   await remote.tap();
   await expect(input).toBeFocused();
-  await dialog.getByRole('button', { name: 'Copy Public Key' }).tap();
-  await expect(dialog.getByRole('status')).toHaveText('Public key copied.');
+  await expect(input).toHaveValue('');
+  await expect(dialog.getByRole('textbox')).toHaveCount(1);
+  await expect(
+    dialog.getByRole('button', { name: 'Copy Public Key' }),
+  ).toHaveCount(0);
+  await expect(
+    dialog.getByRole('button', { name: 'Trust and Connect' }),
+  ).toHaveCount(0);
 
   await connect.tap();
   await expect(alert).toHaveText('Enter an SSH connection string.');
+  expect(await nativeCount(page, 'ios_ssh_host')).toBe(0);
+  await input.fill('build.example');
+  await connect.tap();
+  await expect(alert).toContainText('user@host');
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(0);
+
   await input.fill(destination);
-  await pin.fill('not a fingerprint');
-  await connect.tap();
-  await expect(alert).toHaveText(
-    'Enter the host’s Ed25519 SHA256 fingerprint.',
-  );
-  await pin.fill(wrongFingerprint);
-  await path.fill('relative/path');
-  await connect.tap();
-  await expect(alert).toHaveText('Enter an absolute remote directory path.');
-  expect(
-    await page.evaluate(() =>
-      window.__TAU_PI_SCENARIO__?.nativeInvocationCount('probe_remote_project'),
-    ),
-  ).toBe(0);
-
-  await path.fill(directory);
-  await connect.tap();
-  const checking = dialog.getByRole('button', { name: 'Checking…' });
-  await expect(checking).toBeDisabled();
-  await expect(input).not.toBeEditable();
-  await expect(pin).not.toBeEditable();
-  await expect(path).not.toBeEditable();
-  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
-  await dialog.locator('form').dispatchEvent('submit');
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeVisible();
-  expect(
-    await page.evaluate(() =>
-      window.__TAU_PI_SCENARIO__?.nativeInvocationCount('probe_remote_project'),
-    ),
-  ).toBe(1);
-  await page.clock.fastForward(5_000);
-  await expect(alert).toHaveText(/The host key could not be verified/);
-  await expect(input).toHaveValue(destination);
-  await expect(pin).toHaveValue(wrongFingerprint);
-  await expect(path).toHaveValue(directory);
-
-  await pin.fill(fingerprint);
-  await path.press('Enter');
-  await expect(alert).toHaveText(
-    'Could not connect to the remote host. Check the SSH connection and try again.',
-  );
-  await connect.tap();
-  await expect(alert).toHaveText(
-    'This remote directory listing is too large. Enter a narrower directory path and try again.',
-  );
-  await expect(path).toHaveValue(directory);
-  await connect.tap();
+  await input.press('Enter');
+  await expect(dialog.getByText(fingerprint, { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('textbox')).toHaveCount(1);
+  await expect(
+    dialog.getByRole('button', { name: 'Copy Public Key' }),
+  ).toHaveCount(0);
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(0);
+  await dialog.getByRole('button', { name: 'Trust and Connect' }).tap();
   const result = page.getByRole('dialog', {
     name: 'Choose Remote Working Directory',
   });
   await expect(
     result.getByRole('option', {
-      name: `Select ${iosRemoteRoot}`,
+      name: `Select ${iosRemoteHome}`,
       exact: true,
     }),
   ).toBeVisible();
   await expect(
-    result.getByRole('option', { name: 'src', exact: true }),
+    result.getByRole('option', { name: iosRemoteProjectName, exact: true }),
   ).toBeVisible();
   await expect(
     result.getByRole('textbox', { name: 'Filter Remote Directories' }),
@@ -251,8 +220,7 @@ test('mocked iOS IPC: loads without desktop integrations and keeps remote dialog
 
   await remote.tap();
   await expect(input).toHaveValue(destination);
-  await expect(pin).toHaveValue(fingerprint);
-  await expect(path).toHaveValue(directory);
+  await expect(dialog.getByText(fingerprint, { exact: true })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Cancel' }).tap();
   await expect(remote).toBeFocused();
 
@@ -289,9 +257,9 @@ test('mocked iOS IPC: loads without desktop integrations and keeps remote dialog
     claim_pi_frontend: 1,
     load_workspace: 1,
     ios_ssh_setup: 1,
-    ios_ssh_public_key: 1,
-    'plugin:clipboard-manager|write_text': 1,
-    probe_remote_project: 4,
+    ios_ssh_host: 2,
+    ios_ssh_public_key: 0,
+    probe_remote_project: 1,
     list_remote_directories: 0,
     import_remote_project: 0,
     start_pi_remote: 0,
@@ -344,12 +312,10 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   const firstOpen = page.getByRole('button', { name: 'Open Remote Project' });
   await expectHittable(firstOpen, { minHeight: 44 });
   await firstOpen.tap();
-  await expect(
-    setup.getByRole('textbox', { name: 'Host Fingerprint' }),
-  ).toHaveValue(fingerprint);
   const connectionString = setup.getByRole('textbox', {
     name: 'SSH Connection String',
   });
+  await expect(connectionString).toHaveValue(destination);
   await expect(connectionString).toBeFocused();
   await setVisibleViewport(page, 510, 40);
   await page.clock.runFor(50);
@@ -358,6 +324,12 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   await connect.tap();
   await expect(filter).toBeFocused();
   await expectHittable(filter);
+  const browseProject = picker.getByRole('option', {
+    name: iosRemoteProjectName,
+    exact: true,
+  });
+  await expectHittable(browseProject, { minHeight: 44 });
+  await browseProject.tap();
   await expectHittable(selectRoot, { minHeight: 44 });
   await picker.getByRole('option', { name: 'src', exact: true }).tap();
   await expect(
@@ -463,6 +435,7 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   await openProject.tap();
   await openRemote.tap();
   await connect.tap();
+  await browseProject.tap();
   await selectRoot.tap();
   await expect(picker).toHaveCount(0);
   await expectInactivePane(sidebar);
@@ -474,7 +447,7 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   await expect(sidebar.getByRole('button', { name: /^Backup\b/ })).toHaveCount(
     1,
   );
-  expect(await nativeCount(page, 'list_remote_directories')).toBe(2);
+  expect(await nativeCount(page, 'list_remote_directories')).toBe(4);
   expect(await nativeCount(page, 'import_remote_project')).toBe(2);
   expect(await nativeCount(page, 'start_pi_remote')).toBe(1);
 
@@ -764,37 +737,145 @@ test('mocked iOS IPC: retries the original startup without editing setup or rese
   ).toBeEnabled();
   expect(await nativeCount(page, 'start_pi_remote')).toBe(3);
   expect(await nativeCount(page, 'ios_ssh_setup')).toBe(0);
+  expect(await nativeCount(page, 'ios_ssh_host')).toBe(0);
   expect(await nativeCount(page, 'probe_remote_project')).toBe(0);
   expect(await nativeCount(page, 'import_remote_project')).toBe(0);
   expect(await promptCount(page)).toBe(0);
   await expectNoDesktopCalls(page);
 });
 
-test('prefills the saved SSH setup in a fresh dialog', async ({ page }) => {
-  await page.goto('/?test-scenario=empty-workspace&ios-ssh-setup=saved');
-  const open = page.getByRole('button', { name: 'Open Remote Project' });
-  await open.tap();
-  const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
-  await expect(
-    dialog.getByRole('textbox', { name: 'SSH Connection String' }),
-  ).toHaveValue(destination);
-  await expect(
-    dialog.getByRole('textbox', { name: 'Host Fingerprint' }),
-  ).toHaveValue(fingerprint);
-  await expect(
-    dialog.getByRole('textbox', { name: 'Remote Directory' }),
-  ).toHaveValue(directory);
-
-  await dialog
-    .getByRole('textbox', { name: 'SSH Connection String' })
-    .fill('dev@build.example -p 2223');
-  await expect(
-    dialog.getByRole('textbox', { name: 'Host Fingerprint' }),
-  ).toHaveValue('');
-  await dialog.getByRole('button', { name: 'Connect', exact: true }).tap();
-  await expect(dialog.getByRole('alert')).toHaveText(
-    'Enter the host’s Ed25519 SHA256 fingerprint.',
+test('opens the remote home directly for a saved host and sanitizes probe failures', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto(
+    '/?test-scenario=empty-workspace&ios-ssh-setup=saved&ios-ssh-failure=probe',
   );
+  await page.getByRole('button', { name: 'Open Remote Project' }).tap();
+  const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
+  const input = dialog.getByRole('textbox', { name: 'SSH Connection String' });
+  const connect = dialog.getByRole('button', { name: 'Connect', exact: true });
+  const alert = dialog.getByRole('alert');
+  await expect(input).toHaveValue(destination);
+  await expect(dialog.getByRole('textbox')).toHaveCount(1);
+  await connect.tap();
+  await expect.poll(() => nativeCount(page, 'probe_remote_project')).toBe(1);
+  await expect(
+    dialog.getByRole('button', { name: 'Checking…' }),
+  ).toBeDisabled();
+  await expect(input).not.toBeEditable();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  await dialog.locator('form').dispatchEvent('submit');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  expect(await nativeCount(page, 'ios_ssh_host')).toBe(1);
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(1);
+  await page.clock.fastForward(5_000);
+  await expect(alert).toHaveText(
+    'Could not connect to the remote host. Check the SSH connection and try again.',
+  );
+  await connect.tap();
+  await expect(alert).toContainText(/directory listing.*too large/i);
+  await expect(input).toHaveValue(destination);
+  await connect.tap();
+  const picker = page.getByRole('dialog', {
+    name: 'Choose Remote Working Directory',
+  });
+  await expect(
+    picker.getByRole('option', {
+      name: `Select ${iosRemoteHome}`,
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(3);
+  expect(await nativeCount(page, 'ios_ssh_public_key')).toBe(0);
+});
+
+test('offers key copy only after authentication fails and retries the same destination', async ({
+  page,
+}) => {
+  await page.goto('/?test-scenario=empty-workspace&ios-ssh-failure=auth');
+  await page.getByRole('button', { name: 'Open Remote Project' }).tap();
+  const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
+  const input = dialog.getByRole('textbox', { name: 'SSH Connection String' });
+  const copy = dialog.getByRole('button', { name: 'Copy Public Key' });
+  const retry = dialog.getByRole('button', { name: 'Retry', exact: true });
+  await input.fill(destination);
+  await dialog.getByRole('button', { name: 'Connect', exact: true }).tap();
+  await dialog.getByRole('button', { name: 'Trust and Connect' }).tap();
+  await expect(dialog.getByRole('alert')).toContainText('authorized_keys');
+  await expect(
+    dialog.getByRole('button', { name: /^(Trust and )?Connect$/ }),
+  ).toHaveCount(0);
+  await expect(input).toHaveValue(destination);
+  await copy.tap();
+  await expect(dialog.getByRole('status')).toHaveText('Public key copied.');
+  expect(await nativeCount(page, 'ios_ssh_public_key')).toBe(1);
+  expect(await nativeCount(page, 'plugin:clipboard-manager|write_text')).toBe(
+    1,
+  );
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(1);
+  await retry.tap();
+  await expect(
+    page.getByRole('dialog', { name: 'Choose Remote Working Directory' }),
+  ).toBeVisible();
+  expect(await nativeCount(page, 'ios_ssh_host')).toBe(1);
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(2);
+});
+
+test('blocks a changed key without offering to re-trust it', async ({
+  page,
+}) => {
+  await page.goto(
+    '/?test-scenario=empty-workspace&ios-ssh-setup=saved&ios-ssh-failure=changed-key',
+  );
+  await page.getByRole('button', { name: 'Open Remote Project' }).tap();
+  const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
+  const input = dialog.getByRole('textbox', { name: 'SSH Connection String' });
+  await expect(input).toHaveValue(destination);
+  await dialog.getByRole('button', { name: 'Connect', exact: true }).tap();
+  await expect(dialog.getByRole('alert')).toContainText(/host key/i);
+  await expect(
+    dialog.getByRole('button', {
+      name: /Trust and Connect|Copy Public Key|Retry/,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole('dialog', { name: 'Choose Remote Working Directory' }),
+  ).toHaveCount(0);
+  expect(await nativeCount(page, 'ios_ssh_host')).toBe(1);
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(1);
+  expect(await nativeCount(page, 'list_remote_directories')).toBe(0);
+});
+
+test('invalidates an unconfirmed fingerprint when the SSH port is edited', async ({
+  page,
+}) => {
+  await page.goto('/?test-scenario=empty-workspace');
+  await page.getByRole('button', { name: 'Open Remote Project' }).tap();
+  const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
+  const input = dialog.getByRole('textbox', { name: 'SSH Connection String' });
+  const connect = dialog.getByRole('button', { name: 'Connect', exact: true });
+  const trust = dialog.getByRole('button', { name: 'Trust and Connect' });
+  await input.fill(destination);
+  await connect.tap();
+  await expect(dialog.getByText(fingerprint, { exact: true })).toBeVisible();
+  await expect(trust).toBeVisible();
+
+  await input.fill(iosSshOtherDestination);
+  await expect(dialog.getByText(fingerprint, { exact: true })).toHaveCount(0);
+  await expect(trust).toHaveCount(0);
+  await connect.tap();
+  await expect(
+    dialog.getByText(iosSshOtherFingerprint, { exact: true }),
+  ).toBeVisible();
+  expect(await nativeCount(page, 'ios_ssh_host')).toBe(2);
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(0);
+  await trust.tap();
+  await expect(
+    page.getByRole('dialog', { name: 'Choose Remote Working Directory' }),
+  ).toBeVisible();
+  expect(await nativeCount(page, 'probe_remote_project')).toBe(1);
 });
 
 test('a late saved setup does not overwrite edits', async ({ page }) => {
@@ -803,15 +884,13 @@ test('a late saved setup does not overwrite edits', async ({ page }) => {
   await page.getByRole('button', { name: 'Open Remote Project' }).tap();
   const dialog = page.getByRole('dialog', { name: 'SSH Connection' });
   await expect(dialog.getByRole('status')).toHaveText(
-    'Loading saved SSH setup…',
+    'Loading saved SSH destination…',
   );
   const input = dialog.getByRole('textbox', { name: 'SSH Connection String' });
   await input.fill('me@somewhere.example');
   await page.clock.fastForward(5_000);
   await expect(dialog.getByRole('status')).toHaveCount(0);
   await expect(input).toHaveValue('me@somewhere.example');
-  await expect(
-    dialog.getByRole('textbox', { name: 'Host Fingerprint' }),
-  ).toHaveValue('');
+  await expect(dialog.getByRole('textbox')).toHaveCount(1);
   await expect(input).toBeFocused();
 });
