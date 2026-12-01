@@ -954,8 +954,15 @@ register(
       ? 'Show Active Sessions'
       : 'Show Archived Sessions',
   'Mod+Shift+H',
-  safe,
-  () => projectSidebar.value?.toggleArchivedView(),
+  (ctx) => safe(ctx) && (!isIosTarget || Boolean(projectSidebar.value)),
+  async () => {
+    if (isIosTarget && !(await revealMobileSessions())) return;
+    projectSidebar.value?.toggleArchivedView();
+    if (isIosTarget) {
+      await nextTick();
+      await focusVisibleSidebar();
+    }
+  },
 );
 register(
   'project.expand',
@@ -1042,12 +1049,16 @@ register(
   (ctx) => safe(ctx) && Boolean(composerBar.value),
   () => composerBar.value?.focus(),
 );
-register('focus.sidebar', 'Focus Sidebar', undefined, safe, () => {
-  if (!projectSidebar.value) return;
-  projectSidebar.value.focusSelectedRow();
-  if (document.activeElement === document.body)
-    projectSidebar.value.openProjectButton?.focus({ preventScroll: true });
-});
+register(
+  'focus.sidebar',
+  'Focus Sidebar',
+  undefined,
+  (ctx) => safe(ctx) && (!isIosTarget || Boolean(projectSidebar.value)),
+  async () => {
+    if (isIosTarget && !(await revealMobileSessions())) return;
+    await focusVisibleSidebar();
+  },
+);
 register(
   'transcript.find',
   'Find in Transcript',
@@ -1099,7 +1110,7 @@ register(
 register(
   'composer.send',
   () => (streaming.value ? 'Queue Steering Message' : 'Send Message'),
-  'Enter',
+  isIosTarget ? undefined : 'Enter',
   (ctx) =>
     currentSession(ctx) &&
     (streaming.value
@@ -1401,7 +1412,8 @@ async function selectPaletteRow(id: string): Promise<void> {
         'focus.composer',
         'focus.sidebar',
         'focus.transcript',
-      ].includes(id)
+      ].includes(id) &&
+      !(isIosTarget && id === 'sidebar.toggleArchived')
     ) {
       if (['session.new', 'session.next', 'session.previous'].includes(id))
         focusAfterPaletteNavigation();
@@ -1969,18 +1981,40 @@ function mobileNavigationControl(): HTMLElement | undefined {
       ) ?? undefined);
 }
 
-function showMobileSessions(): void {
-  if (!isIosTarget || navigationBlockingSurface() || paletteOpen.value) return;
-  composerBar.value?.closeSelectors();
-  if (document.activeElement instanceof HTMLElement)
-    document.activeElement.blur();
+async function revealMobileSessions(): Promise<boolean> {
+  if (!isIosTarget || navigationBlockingSurface() || paletteOpen.value)
+    return false;
+  if (!mobileListVisible.value) {
+    composerBar.value?.closeSelectors();
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur();
+  }
   mobileListRequested.value = true;
-  void nextTick(() => {
-    if (!mobileListVisible.value || navigationBlockingSurface()) return;
-    projectSidebar.value?.focusSelectedRow();
-    if (document.activeElement === document.body)
-      mobileNavigationControl()?.focus({ preventScroll: true });
-  });
+  await nextTick();
+  return (
+    mobileListVisible.value &&
+    !navigationBlockingSurface() &&
+    !paletteOpen.value
+  );
+}
+
+async function focusVisibleSidebar(): Promise<void> {
+  const sidebar = projectSidebar.value;
+  if (
+    !sidebar ||
+    (isIosTarget &&
+      (!mobileListVisible.value ||
+        navigationBlockingSurface() ||
+        paletteOpen.value))
+  )
+    return;
+  await sidebar.focusSelectedRow();
+  if (document.activeElement === document.body)
+    sidebar.openProjectButton?.focus({ preventScroll: true });
+}
+
+async function showMobileSessions(): Promise<void> {
+  if (await revealMobileSessions()) await focusVisibleSidebar();
 }
 
 function showMobileConversation(): void {

@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 
+import { archivedReply } from '../support/pi-scenario/archived-sessions-review';
 import {
   firstPrompt,
   firstReply,
@@ -325,6 +326,9 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   const main = sidebar.locator(
     '[data-session-id="session-main"] .session-select',
   );
+  const backup = sidebar.locator(
+    '[data-session-id="session-backup"] .session-select',
+  );
   const openProject = page.getByRole('button', {
     name: 'Open Project',
     exact: true,
@@ -486,9 +490,18 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   await expectHittable(create, { minHeight: 44, minWidth: 44 });
   await create.tap();
   await expectInactivePane(sidebar);
-  await expect(
-    page.getByRole('heading', { name: 'New Session' }),
-  ).toBeVisible();
+  const newSessionHeading = page.getByRole('heading', { name: 'New Session' });
+  await expect(newSessionHeading).toBeVisible();
+
+  await back.tap();
+  await expectInactivePane(conversation);
+  const newRow = sidebar.locator('.session-row.selected .session-select');
+  await expect(newRow).toBeFocused();
+  await expect(page.locator('.session-tooltip:visible')).toHaveCount(0);
+  await expect(backup.getByText('Backup', { exact: true })).toBeVisible();
+  await expectHittable(backup, { minHeight: 44 });
+  await newRow.tap();
+  await expect(newSessionHeading).toBeVisible();
   await expect(composer).not.toBeFocused();
   await composer.tap();
   await composer.fill('A long unsent draft\n'.repeat(32));
@@ -502,9 +515,14 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
     ),
   ).toBe(true);
   await expectHittable(send, { minHeight: 44, minWidth: 44 });
-  await composer.fill(firstPrompt);
+  const [firstLine, secondLine] = firstPrompt.split('\n') as [string, string];
+  await composer.fill(firstLine);
   await expect(send).toBeEnabled();
+  await composer.press('Enter');
+  await expect(composer).toHaveValue(`${firstLine}\n`);
   expect(await promptCount(page)).toBe(0);
+  await page.keyboard.insertText(secondLine);
+  await expect(composer).toHaveValue(firstPrompt);
   await send.tap();
   await setVisibleViewport(page, 874);
   await page.clock.runFor(50);
@@ -538,9 +556,6 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   ).toHaveCount(0);
   await back.tap();
 
-  const backup = sidebar.locator(
-    '[data-session-id="session-backup"] .session-select',
-  );
   await backup.tap();
   await expectInactivePane(sidebar);
   await expect(backup).toHaveAttribute('aria-current', 'page');
@@ -589,7 +604,79 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   await expect(transcript).toContainText(interruptedReply);
   await expect(transcript).toContainText(savedReply);
   expect(await nativeCount(page, 'start_pi_remote')).toBe(4);
+
+  await composer.fill('/relo');
+  const commands = page.getByRole('listbox', { name: 'Commands' });
+  await expect(
+    commands.getByRole('option', { name: /^\/reload\b/ }),
+  ).toBeVisible();
+  await composer.press('Enter');
+  await expect(composer).toHaveValue('/relo\n');
+  await expect(commands).toHaveCount(0);
   expect(await promptCount(page)).toBe(2);
+  await expectNoDesktopCalls(page);
+});
+
+test('mocked iOS IPC: sidebar commands reveal their pane and archived rows open without restoring', async ({
+  page,
+}) => {
+  await page.goto('/?test-scenario=archived-sessions-review');
+  const conversation = page.locator('.session-pane');
+  const sidebar = page.getByLabel('Projects and Sessions');
+  const main = sidebar.getByRole('button', { name: /^Main\b/ });
+  const archive = sidebar.locator('.archived-list');
+  const showArchive = sidebar.getByRole('button', {
+    name: 'Show Archived Sessions',
+  });
+  const openArchived = archive.getByRole('button', {
+    name: 'Open Older archived work',
+  });
+  const palette = page.getByRole('dialog', { name: 'Command Palette' });
+  const composer = page.getByRole('textbox', { name: 'Message Pi' });
+
+  async function chooseSidebarCommand(name: string): Promise<void> {
+    await expectInactivePane(sidebar);
+    await conversation
+      .getByRole('button', { name: 'Open Command Palette' })
+      .tap();
+    await palette.getByRole('combobox').fill(name);
+    await palette.getByRole('option').filter({ hasText: name }).tap();
+    await expectInactivePane(conversation);
+  }
+
+  async function scrollToOlderWork(): Promise<void> {
+    await expect(archive).toBeVisible();
+    await archive.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await openArchived.scrollIntoViewIfNeeded();
+  }
+
+  await expect(composer).toBeEnabled();
+  await chooseSidebarCommand('Focus Sidebar');
+  await expect(main).toBeFocused();
+  await main.tap();
+
+  await chooseSidebarCommand('Show Archived Sessions');
+  await expect(
+    sidebar.getByRole('button', { name: 'Show Sessions' }),
+  ).toBeFocused();
+  await scrollToOlderWork();
+  await openArchived.tap();
+  await expectInactivePane(sidebar);
+  await expect(page.getByLabel('Transcript')).toContainText(archivedReply);
+  expect(await nativeCount(page, 'unarchive_session')).toBe(0);
+
+  await chooseSidebarCommand('Show Active Sessions');
+  await expect(main).toBeVisible();
+  await expect(archive).toHaveCount(0);
+  await showArchive.tap();
+  await scrollToOlderWork();
+  await archive
+    .getByRole('button', { name: 'Unarchive Older archived work' })
+    .tap();
+  await expect(openArchived).toHaveCount(0);
+  await expectInactivePane(conversation);
   await expectNoDesktopCalls(page);
 });
 

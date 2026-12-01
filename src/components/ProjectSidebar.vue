@@ -18,7 +18,10 @@
       @pointerenter="holdSessionOrder"
       @pointerleave="releaseSessionOrder"
     >
-      <ArchivedSessionsList :now="relativeTimeNow" />
+      <ArchivedSessionsList
+        :now="relativeTimeNow"
+        @show-conversation="showConversation"
+      />
     </div>
     <UiContextMenu
       v-else
@@ -135,6 +138,7 @@
               >
                 <UiTooltip
                   :text="session.title"
+                  :disabled="restoringRowFocus"
                   content-class="session-tooltip"
                   side="bottom"
                   align="start"
@@ -250,6 +254,7 @@
           :disabled="projectActionsDisabled || projectMenuOpen"
         />
         <UiIconButton
+          ref="archiveToggleButton"
           size="lg"
           :class="{ active: showingArchived }"
           :label="showingArchived ? 'Show Sessions' : 'Show Archived Sessions'"
@@ -307,7 +312,7 @@
 <script setup lang="ts">
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import Sortable, { type SortableEvent } from 'sortablejs';
-import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import type { ProjectSummary, SessionSummary } from '../composables/state';
 import { tooltipTitleMarkdown } from '../composables/state';
@@ -389,6 +394,8 @@ const projectList = ref<HTMLElement>();
 const sidebar = ref<HTMLElement>();
 const openProjectLabel = 'Open Project';
 const openProjectButton = ref<InstanceType<typeof UiIconButton>>();
+const archiveToggleButton = ref<InstanceType<typeof UiIconButton>>();
+const restoringRowFocus = ref(false);
 const projectMenuOpen = ref(false);
 const updateStatus = ref<InstanceType<typeof UpdateStatus>>();
 const issueReporter = ref<InstanceType<typeof IssueReportPopover>>();
@@ -443,7 +450,7 @@ function focusedSessionId(): string | undefined {
     ?.dataset.sessionId;
 }
 
-function focusSelectedRow(): void {
+async function focusSelectedRow(): Promise<void> {
   const selectedRow =
     (isIosTarget
       ? sidebar.value?.querySelector<HTMLButtonElement>(
@@ -453,7 +460,20 @@ function focusSelectedRow(): void {
     sidebar.value?.querySelector<HTMLButtonElement>(
       '.session-row.selected .session-select, .project-row.selected .project-select',
     );
-  selectedRow?.focus({ preventScroll: true });
+  if (!isIosTarget) {
+    selectedRow?.focus({ preventScroll: true });
+    return;
+  }
+
+  if (showingArchived.value) {
+    archiveToggleButton.value?.button?.focus({ preventScroll: true });
+  } else if (selectedRow) {
+    // Returning to the list should restore focus, not open a row preview.
+    restoringRowFocus.value = true;
+    await nextTick();
+    selectedRow.focus({ preventScroll: true });
+    restoringRowFocus.value = false;
+  }
 }
 
 function moveProject(path: string, direction: 'up' | 'down'): void {
@@ -569,12 +589,16 @@ function handleProjectToggle(project: ProjectSummary): void {
   toggleProject(project);
 }
 
+function showConversation(): void {
+  emit('show-conversation');
+}
+
 function handleSelectSession(
   project: ProjectSummary,
   session: SessionSummary,
 ): void {
   void selectSession(project, session);
-  emit('show-conversation');
+  showConversation();
 }
 
 function handleNewSession(project: ProjectSummary): void {
@@ -585,7 +609,7 @@ function handleNewSession(project: ProjectSummary): void {
     void newSession(project);
   }
 
-  emit('show-conversation');
+  showConversation();
 
   // Creation selects synchronously, before runtime startup. Reveal only its project.
   if (

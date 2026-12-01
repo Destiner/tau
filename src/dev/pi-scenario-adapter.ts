@@ -456,7 +456,7 @@ const REQUIRED_NATIVE_COUNTS = {
   },
   'archived-sessions-review': {
     load_workspace: 1,
-    read_model_scope: 2,
+    [isIosTarget ? 'read_remote_model_scope' : 'read_model_scope']: 2,
     register_session: 2,
     set_active_session: 3,
     unarchive_session: 1,
@@ -634,6 +634,11 @@ function scenarioWorkspace(scenarioName: string): WorkspaceSnapshot {
   }
   if (scenarioName === 'archived-sessions-review') {
     const project = workspace.projects[0];
+    if (isIosTarget && project) {
+      project.connectionString = REMOTE_CONNECTION;
+      project.workingDirectory = REMOTE_WORKING_DIRECTORY;
+      workspace.piPath = null;
+    }
 
     for (let index = 0; index < 60; index++) {
       project?.sessions.push({
@@ -859,6 +864,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
           (scenarioName === 'remote-phantom-prompt-process-exit' ||
             scenarioName === 'remote-saved-session-process-exit' ||
             scenarioName === 'project-opening' ||
+            (isIosTarget && scenarioName === 'archived-sessions-review') ||
             iosRemoteFlow))
       ) {
         count(command);

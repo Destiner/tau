@@ -136,6 +136,7 @@ import UiTooltip from './ui/UiTooltip.vue';
 import type { ActionTooltip } from './ui/action-tooltip';
 
 const props = defineProps<{ now: number }>();
+const emit = defineEmits<{ 'show-conversation': [] }>();
 
 const {
   archivedSessionEntries,
@@ -249,7 +250,9 @@ function unarchive(entry: ArchivedSessionEntry): void {
 /** Opening browses the transcript; only sending restores the session. */
 function open(entry: ArchivedSessionEntry): void {
   const project = archivedProject(entry);
-  if (project) void selectSession(project, entry.session);
+  if (!project) return;
+  void selectSession(project, entry.session);
+  emit('show-conversation');
 }
 </script>
 
