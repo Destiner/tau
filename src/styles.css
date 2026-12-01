@@ -125,6 +125,49 @@ body,
   overflow: hidden;
 }
 
+/* Shared by the app shell and surfaces portalled outside it. */
+:root[data-tau-ios] {
+  --tau-touch-target: 44px;
+  --tau-viewport-height: 100vh;
+  --tau-viewport-top: 0px;
+}
+
+@supports (height: 100dvh) {
+  :root[data-tau-ios] {
+    --tau-viewport-height: 100dvh;
+  }
+}
+
+:root[data-tau-ios] .app-shell {
+  position: fixed;
+  top: var(--tau-viewport-top);
+  left: 0;
+  height: var(--tau-viewport-height);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+:root[data-tau-ios] .app-shell .first-run {
+  grid-template-rows: var(--tau-touch-target) minmax(0, 1fr);
+}
+
+:root[data-tau-ios] .app-shell .first-run-titlebar .ui-icon-button,
+:root[data-tau-ios]
+  .app-shell
+  :is(.first-run-actions, .composer-area)
+  .ui-button {
+  min-width: var(--tau-touch-target);
+  min-height: var(--tau-touch-target);
+}
+
+:root[data-tau-ios] :is(button, [role='option'], [role='menuitem']) {
+  touch-action: manipulation;
+}
+
+:root[data-tau-ios] .ui-tooltip {
+  pointer-events: none;
+}
+
 /*
  * A desktop app is not a page. The arrow is the cursor everywhere, including
  * over controls, and nothing is selectable until it is content worth copying.

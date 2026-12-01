@@ -4,6 +4,7 @@ import { definePiScenario, type PiScenarioStep } from './index';
 
 const runtime = 'main';
 const archivedRuntime = 'archived';
+const archivedReply = 'This reply was saved in the archive.';
 
 const archivedSessionState = {
   sessionId: 'session-archived',
@@ -39,10 +40,22 @@ const archivedSessionsReview = definePiScenario({
       model: { provider: 'fixture', id: 'alpha', name: 'Alpha' },
       thinkingLevel: 'high',
     }),
-    ...successfulBootstrapSteps(archivedRuntime, 'archived-bootstrap', {
-      ...archivedSessionState,
-    }),
+    ...successfulBootstrapSteps(
+      archivedRuntime,
+      'archived-bootstrap',
+      archivedSessionState,
+      [],
+      {
+        messages: [
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: archivedReply }],
+          },
+        ],
+      },
+    ),
   ] satisfies readonly PiScenarioStep[],
 });
 
+export { archivedReply };
 export default archivedSessionsReview;

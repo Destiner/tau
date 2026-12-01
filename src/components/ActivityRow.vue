@@ -260,6 +260,20 @@ const expandable = computed(() => {
   display: block;
 }
 
+:global(:root[data-tau-ios] .activity-header:enabled) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-height: var(--tau-touch-target);
+}
+
+:global(:root[data-tau-ios] .activity-header:enabled .activity-end) {
+  position: static;
+  transform: none;
+}
+
+:global(:root[data-tau-ios] .activity-disclosure) {
+  display: block;
+}
+
 .activity-details {
   display: flex;
   flex-direction: column;

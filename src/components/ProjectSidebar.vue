@@ -2,6 +2,7 @@
   <aside
     ref="sidebar"
     class="sidebar"
+    :class="{ 'sidebar-ios': isIosTarget }"
     aria-label="Projects and Sessions"
   >
     <header
@@ -17,7 +18,10 @@
       @pointerenter="holdSessionOrder"
       @pointerleave="releaseSessionOrder"
     >
-      <ArchivedSessionsList :now="relativeTimeNow" />
+      <ArchivedSessionsList
+        :now="relativeTimeNow"
+        @show-conversation="showConversation"
+      />
     </div>
     <UiContextMenu
       v-else
@@ -43,7 +47,10 @@
               class="project-row"
               :class="{ selected: project.path === state.activeProjectPath }"
             >
-              <UiTooltip text="Drag to Reorder">
+              <UiTooltip
+                v-if="!isIosTarget"
+                text="Drag to Reorder"
+              >
                 <span
                   class="project-drag-handle"
                   aria-hidden="true"
@@ -126,11 +133,11 @@
                 :data-session-id="session.id"
                 :class="{
                   selected: isSessionSelected(project, session),
-                  archivable: canArchiveSession(project, session),
                 }"
               >
                 <UiTooltip
                   :text="session.title"
+                  :disabled="restoringRowFocus"
                   content-class="session-tooltip"
                   side="bottom"
                   align="start"
@@ -162,7 +169,7 @@
                       isSessionSelected(project, session) ? 'page' : undefined
                     "
                     :disabled="projectActionsDisabled"
-                    @click="() => selectSession(project, session)"
+                    @click="() => handleSelectSession(project, session)"
                   >
                     <UiStatusDot
                       :tone="sessionIndicator(project, session) || undefined"
@@ -186,7 +193,7 @@
                   </UiPreviewButton>
                 </UiTooltip>
                 <UiIconButton
-                  v-if="canArchiveSession(project, session)"
+                  v-if="!isIosTarget && canArchiveSession(project, session)"
                   class="session-archive"
                   size="md"
                   variant="reveal"
@@ -246,6 +253,7 @@
           :disabled="projectActionsDisabled || projectMenuOpen"
         />
         <UiIconButton
+          ref="archiveToggleButton"
           size="lg"
           :class="{ active: showingArchived }"
           :label="showingArchived ? 'Show Sessions' : 'Show Archived Sessions'"
@@ -267,6 +275,7 @@
     </footer>
 
     <div
+      v-if="!isIosTarget"
       ref="resizeHandle"
       class="sidebar-resize-handle"
       :class="{
@@ -290,6 +299,7 @@
       @keydown="handleSidebarResizeKeydown"
     ></div>
     <UiTooltip
+      v-if="!isIosTarget"
       :anchor="resizeHandle"
       :text="resizeSidebarLabel"
       side="right"
@@ -301,7 +311,7 @@
 <script setup lang="ts">
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import Sortable, { type SortableEvent } from 'sortablejs';
-import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import type { ProjectSummary, SessionSummary } from '../composables/state';
 import { tooltipTitleMarkdown } from '../composables/state';
@@ -347,6 +357,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:sidebar-width': [value: number];
   'update:resizing': [value: boolean];
+  'show-conversation': [];
 }>();
 
 const {
@@ -382,6 +393,8 @@ const projectList = ref<HTMLElement>();
 const sidebar = ref<HTMLElement>();
 const openProjectLabel = 'Open Project';
 const openProjectButton = ref<InstanceType<typeof UiIconButton>>();
+const archiveToggleButton = ref<InstanceType<typeof UiIconButton>>();
+const restoringRowFocus = ref(false);
 const projectMenuOpen = ref(false);
 const updateStatus = ref<InstanceType<typeof UpdateStatus>>();
 const issueReporter = ref<InstanceType<typeof IssueReportPopover>>();
@@ -436,11 +449,25 @@ function focusedSessionId(): string | undefined {
     ?.dataset.sessionId;
 }
 
-function focusSelectedRow(): void {
-  const selectedRow = sidebar.value?.querySelector<HTMLButtonElement>(
-    '.session-row.selected .session-select, .project-row.selected .project-select',
-  );
-  selectedRow?.focus({ preventScroll: true });
+async function focusSelectedRow(): Promise<void> {
+  if (isIosTarget && showingArchived.value) {
+    archiveToggleButton.value?.button?.focus({ preventScroll: true });
+    return;
+  }
+  const session = '.session-row.selected .session-select';
+  const project = '.project-row.selected .project-select';
+  const selectedRow =
+    (isIosTarget ? sidebar.value?.querySelector(session) : null) ??
+    sidebar.value?.querySelector(`${session}, ${project}`);
+  if (!(selectedRow instanceof HTMLElement)) return;
+
+  if (isIosTarget) {
+    // Returning to the list should restore focus, not open a row preview.
+    restoringRowFocus.value = true;
+    await nextTick();
+  }
+  selectedRow.focus({ preventScroll: true });
+  restoringRowFocus.value = false;
 }
 
 function moveProject(path: string, direction: 'up' | 'down'): void {
@@ -556,6 +583,18 @@ function handleProjectToggle(project: ProjectSummary): void {
   toggleProject(project);
 }
 
+function showConversation(): void {
+  emit('show-conversation');
+}
+
+function handleSelectSession(
+  project: ProjectSummary,
+  session: SessionSummary,
+): void {
+  void selectSession(project, session);
+  showConversation();
+}
+
 function handleNewSession(project: ProjectSummary): void {
   const previousSessionId = state.activeSessionId;
   if (appCommandDispatch) {
@@ -563,6 +602,8 @@ function handleNewSession(project: ProjectSummary): void {
   } else {
     void newSession(project);
   }
+
+  showConversation();
 
   // Creation selects synchronously, before runtime startup. Reveal only its project.
   if (
@@ -746,21 +787,22 @@ watch(
   projectList,
   (element) => {
     projectSortable?.destroy();
-    projectSortable = element
-      ? Sortable.create(element, {
-          animation: 180,
-          handle: '.project-drag-handle',
-          draggable: '.project-group',
-          ghostClass: 'project-sortable-ghost',
-          chosenClass: 'project-sortable-chosen',
-          dragClass: 'project-sortable-drag',
-          forceFallback: true,
-          fallbackOnBody: true,
-          filter: '.project-group.removing',
-          fallbackTolerance: 3,
-          onEnd: finishProjectReordering,
-        })
-      : undefined;
+    projectSortable =
+      element && !isIosTarget
+        ? Sortable.create(element, {
+            animation: 180,
+            handle: '.project-drag-handle',
+            draggable: '.project-group',
+            ghostClass: 'project-sortable-ghost',
+            chosenClass: 'project-sortable-chosen',
+            dragClass: 'project-sortable-drag',
+            forceFallback: true,
+            fallbackOnBody: true,
+            filter: '.project-group.removing',
+            fallbackTolerance: 3,
+            onEnd: finishProjectReordering,
+          })
+        : undefined;
   },
   { flush: 'post' },
 );
@@ -1102,9 +1144,9 @@ defineExpose({
   color: var(--text);
 }
 
-.project-row:hover > .project-select,
 .project-sortable-chosen > .project-row .project-select,
-.project-sortable-drag > .project-row .project-select {
+.project-sortable-drag > .project-row .project-select,
+.project-row:has(> .project-drag-handle):hover > .project-select {
   padding-left: 27px;
 }
 
@@ -1181,8 +1223,7 @@ defineExpose({
   opacity: 0.65;
 }
 
-.session-row.archivable:hover .session-time,
-.session-row.archivable:focus-within .session-time {
+.session-row:has(> .session-archive):is(:hover, :focus-within) .session-time {
   opacity: 0;
 }
 
@@ -1237,5 +1278,31 @@ defineExpose({
   width: 24px;
   height: 24px;
   color: var(--faint);
+}
+
+.sidebar-ios {
+  border-right: 0;
+}
+
+.sidebar-ios :is(.project-select, .session-select, .session-row) {
+  min-height: var(--tau-touch-target);
+}
+
+.sidebar-ios .project-row > .project-header-action[data-size='md'],
+.sidebar-ios .project-menu-wrap :deep(.ui-icon-button) {
+  width: var(--tau-touch-target);
+  height: var(--tau-touch-target);
+}
+
+.sidebar-ios .project-row > .project-header-action[data-size='md'] {
+  opacity: 0.8;
+}
+
+.sidebar-ios .session-row {
+  height: auto;
+}
+
+.sidebar-ios .session-select {
+  align-items: center;
 }
 </style>

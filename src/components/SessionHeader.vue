@@ -2,7 +2,23 @@
   <header
     ref="header"
     class="session-header"
+    :class="{ 'session-header-ios': isIosTarget }"
   >
+    <UiButton
+      v-if="isIosTarget"
+      class="back-to-sessions"
+      variant="ghost"
+      size="md"
+      label="Sessions"
+      aria-label="Back to Sessions"
+      :tooltip="false"
+      @click="handleBackToSessions"
+    >
+      <UiIcon
+        class="back-chevron"
+        name="chevron-right"
+      />
+    </UiButton>
     <div class="session-heading">
       <UiIconButton
         v-if="projectTrustShield"
@@ -103,6 +119,7 @@
 import { nextTick, ref, watch } from 'vue';
 
 import useTau from '../composables/useTau';
+import isIosTarget from '../lib/native-target';
 
 import UiButton from './ui/UiButton.vue';
 import UiIcon from './ui/UiIcon.vue';
@@ -119,6 +136,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
+  'back-to-sessions': [];
   'composer-focus': [];
   'palette-toggle': [];
   'new-session': [];
@@ -153,6 +171,10 @@ watch(canRenameSession, (renamable) => {
 function openProjectTrust(event: MouseEvent): void {
   if (event.currentTarget instanceof HTMLButtonElement)
     emit('project-trust', event.currentTarget);
+}
+
+function handleBackToSessions(): void {
+  emit('back-to-sessions');
 }
 
 function handleNewSession(): void {
@@ -292,5 +314,41 @@ button.session-name {
 button.session-name:hover,
 button.session-name:focus-visible {
   background: var(--hover);
+}
+
+.session-header-ios {
+  height: 48px;
+  min-height: 48px;
+  padding: 0 4px;
+  gap: 0;
+}
+
+.session-header-ios .back-to-sessions {
+  flex: none;
+  min-height: var(--tau-touch-target);
+  padding-inline: 4px 8px;
+  gap: 4px;
+}
+
+.session-header-ios .session-header-action,
+.session-header-ios .project-trust-shield[data-size='sm'] {
+  width: var(--tau-touch-target);
+  height: var(--tau-touch-target);
+}
+
+.back-chevron {
+  transform: rotate(180deg);
+}
+
+.session-header-ios .session-heading {
+  margin-left: 0;
+}
+
+.session-header-ios .session-name {
+  min-height: var(--tau-touch-target);
+}
+
+.session-header-ios .session-name-input {
+  font-size: 16px;
 }
 </style>

@@ -450,4 +450,17 @@ function handleSearchKeydown(event: KeyboardEvent): void {
   font-weight: 400;
   text-align: center;
 }
+
+:global(:root[data-tau-ios] .ui-select-list) {
+  max-height: min(
+    320px,
+    var(--tau-viewport-height),
+    var(--reka-popper-available-height, 100%)
+  );
+}
+
+:global(:root[data-tau-ios] .ui-select-search input) {
+  min-height: var(--tau-touch-target);
+  font-size: 16px;
+}
 </style>

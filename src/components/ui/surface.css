@@ -84,6 +84,48 @@
   padding: 0 var(--modal-gutter) var(--modal-gutter);
 }
 
+:root[data-tau-ios] .ui-modal-overlay {
+  top: var(--tau-viewport-top);
+  bottom: auto;
+  height: var(--tau-viewport-height);
+}
+
+:root[data-tau-ios] .ui-modal {
+  --modal-safe-top: max(12px, env(safe-area-inset-top));
+  --modal-safe-bottom: max(12px, env(safe-area-inset-bottom));
+
+  inset-inline: max(12px, env(safe-area-inset-left))
+    max(12px, env(safe-area-inset-right));
+  top: calc(var(--tau-viewport-top) + var(--modal-safe-top));
+  width: auto;
+  max-width: var(--modal-width);
+  max-height: calc(
+    var(--tau-viewport-height) - var(--modal-safe-top) -
+      var(--modal-safe-bottom)
+  );
+  margin-inline: auto;
+  transform: none;
+}
+
+/* Use one scroll container above the persistent footer. */
+:root[data-tau-ios] .ui-dialog-scroll {
+  overscroll-behavior: contain;
+}
+
+:root[data-tau-ios] .ui-dialog-scroll .ui-dialog-body {
+  flex: none;
+  overflow: visible;
+}
+
+:root[data-tau-ios] .ui-modal :is(.ui-button, .ui-icon-button, .ui-input) {
+  min-width: var(--tau-touch-target);
+  min-height: var(--tau-touch-target);
+}
+
+:root[data-tau-ios] .ui-modal :is(input, textarea) {
+  font-size: 16px;
+}
+
 /* ── Menu ───────────────────────────────────────────────────────────────── */
 
 .ui-menu {
@@ -106,6 +148,10 @@
   color: var(--text);
   font-size: var(--text-sm);
   text-align: left;
+}
+
+:root[data-tau-ios] .ui-menu-item {
+  min-height: var(--tau-touch-target);
 }
 
 /*
