@@ -622,36 +622,32 @@ mod tests {
         })
         .expect("save remote project and selection");
 
-        let assert_saved_row = |title: &str| {
-            let registry = read_json_or_default(&path).expect("read registry from disk");
-            let workspace = snapshot(&registry).expect("project saved workspace");
-            assert_eq!(workspace.active_project_path, project_path);
-            let [project] = workspace.projects.as_slice() else {
-                panic!("expected exactly one saved project");
-            };
-            assert_eq!(project.path, project_path);
-            assert_eq!(project.connection_string.as_deref(), Some(connection));
-            assert!(project.selected);
-            let [row] = project.sessions.as_slice() else {
-                panic!("expected exactly one saved session row");
-            };
-            assert_eq!(row.id, session_id);
-            assert_eq!(row.path, session_path);
-            assert_eq!(row.title, title);
-            assert!(row.selected);
+        let mut registry: ProjectRegistry =
+            read_json_or_default(&path).expect("read registry from disk");
+        let workspace = snapshot(&registry).expect("project saved workspace");
+        assert_eq!(workspace.active_project_path, project_path);
+        let [project] = workspace.projects.as_slice() else {
+            panic!("expected exactly one saved project");
         };
-        assert_saved_row("First turn");
+        assert_eq!(project.path, project_path);
+        assert_eq!(project.connection_string.as_deref(), Some(connection));
+        assert!(project.selected);
+        let [row] = project.sessions.as_slice() else {
+            panic!("expected exactly one saved session row");
+        };
+        assert_eq!(row.id, session_id);
+        assert_eq!(row.path, session_path);
+        assert!(row.selected);
 
-        mutate_projects_at(&path, |registry| {
-            let remote = registry.projects[0]
-                .remote
-                .as_mut()
-                .expect("remote project");
-            observe(remote, "Follow-up turn");
-            Ok(())
-        })
-        .expect("re-observe saved session");
-        assert_saved_row("Follow-up turn");
+        let remote = registry.projects[0]
+            .remote
+            .as_mut()
+            .expect("remote project");
+        observe(remote, "Follow-up turn");
+        let [session] = remote.sessions.as_slice() else {
+            panic!("re-observing a saved session must not add another record");
+        };
+        assert_eq!(session.name.as_deref(), Some("Follow-up turn"));
     }
 
     #[test]

@@ -22,10 +22,10 @@ The tracked project is `src-tauri/gen/apple/tau.xcodeproj`, scheme `tau_iOS`. Yo
    bun tauri ios run --release --open --config '{"identifier":"com.example.yourname.tau"}'
    ```
 
-   Use an unused personal reverse-DNS identifier for a fresh workspace; there is no need to delete your existing Tau install. Keep the same identifier, signing team, and installed app for the relaunch checks below so you stay in the same app container. The iOS-only override keeps Xcode and Tauri on the same bundle ID and does not change the desktop identity. If Xcode does not open the project, open `src-tauri/gen/apple/tau.xcodeproj` while the launcher is running. The launcher builds `dist/` and supplies build options to Xcode; it does not serve the frontend.
+   Use an unused personal reverse-DNS identifier to test a fresh workspace without deleting an existing install. Keep the identifier, signing team, and installed app for the relaunch checks. If Xcode does not open the tracked project, open it manually while the launcher is running. The launcher bundles `dist/`; it does not serve the frontend or change Tau’s desktop identity.
 
 3. Select target **tau_iOS → Signing & Capabilities**, enable **Automatically manage signing**, and pick your **Personal Team** (or another team you own). Select **tau_iOS** and the connected iPhone as the run destination; check **Edit Scheme → Run → Build Configuration → release**. Choose **Product → Run**. If iOS asks you to trust your developer identity, follow its prompt under **Settings → General → VPN & Device Management** and open Tau again. Personal Team provisioning expires periodically; repeat the signed Run to refresh it.
-4. Stop Xcode’s Run and the terminal launcher. Disconnect the phone, take it offline, force-quit Tau from the app switcher, and launch it from the Home Screen. Expect the empty workspace with **Open Remote Project**, not a dev-server error. The **SSH Connection** dialog should open offline; cancel it and restore the phone’s network route to the VM before connecting. An unsigned archive or simulator launch does not count as this check.
+4. Stop Xcode’s Run and the terminal launcher. Disconnect the phone, take it offline, force-quit Tau from the app switcher, and launch it from the Home Screen. Expect the empty workspace with **Open Remote Project**, not a dev-server error. The **SSH Connection** dialog should open offline; cancel it. An unsigned archive or simulator launch does not count as this check.
 
 ## Build without signing credentials
 
@@ -74,12 +74,13 @@ For the destination field, use `user@host` or `ssh -p 2222 user@host` for a nond
 
 ## Physical iPhone and VM owner check
 
-Use the signed Release build launched from the Home Screen with Xcode Run and the terminal launcher stopped. The phone connects directly to the VM; the Mac is not an intermediary.
+After the offline launch check, reconnect the phone to the network that reaches the VM. Leave Xcode Run and the launcher stopped.
 
 ### 1. Verify host trust and save a completed turn
 
-- In **Open Remote Project**, enter the provisioned destination, verified fingerprint, and directory, then tap **Connect**. Confirm it lists the directory. Cancel before importing, reopen the dialog, and change the first character after `SHA256:` to a different letter for the same destination. This keeps the format valid while changing the pin. Expect a host-verification failure and no listing. Force-quit Tau, reopen it from the Home Screen, and check that the dialog prefills the verified fingerprint, not the rejected one. Connect using the independently verified fingerprint.
-- Select the repository and choose **New Session**, not an existing conversation. Send “Use a tool to run `pwd`, then tell me the directory.” Verify visible tool activity, the expected directory, a completed assistant reply, and one saved session row. A partial reply, command such as `/usage`, or unsent draft does not establish persistence.
+1. In **Open Remote Project**, enter the provisioned destination, verified fingerprint, and directory. Tap **Connect** and confirm the directory is listed. Cancel before importing.
+2. Reopen the dialog and change the first character after `SHA256:` to a different letter. Tap **Connect** with the same destination. Expect a host-verification failure and no listing. Force-quit Tau, reopen it from the Home Screen, and confirm the dialog still prefills the verified fingerprint. Connect with that fingerprint.
+3. Select the repository and choose **New Session**. Send “Use a tool to run `pwd`, then tell me the directory.” Confirm visible tool activity, the expected directory, a completed assistant reply, and one saved session row.
 
 ### 2. Cold reopen and continue the same session
 
@@ -97,7 +98,7 @@ Record the build, iOS and Pi versions, and pass/fail for each check. Leave out m
 
 ## Automated evidence and its limits
 
-Use the bundled Release path for install and offline checks, not a development server or browser fixtures. Run `bun run build` before the native tests:
+Run `bun run build` before the native tests:
 
 ```sh
 TAURI_ENV_PLATFORM=ios bun run test:e2e tests/e2e/ios-first-run.e2e.ts
