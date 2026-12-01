@@ -150,7 +150,7 @@
   text-align: left;
 }
 
-:root[data-tau-ios] .ui-menu-item {
+:root[data-tau-ios] .ui-menu-item:where(:not(.ui-select-option)) {
   min-height: var(--tau-touch-target);
 }
 

@@ -460,7 +460,6 @@ function handleSearchKeydown(event: KeyboardEvent): void {
 }
 
 :global(:root[data-tau-ios] .ui-select-search input) {
-  min-height: var(--tau-touch-target);
   font-size: 16px;
 }
 </style>

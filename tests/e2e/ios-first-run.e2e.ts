@@ -351,13 +351,32 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   await expect(composer).not.toBeFocused();
   await expectHittable(back, { minHeight: 44, minWidth: 44 });
 
+  const model = page.getByRole('combobox', { name: 'Model', exact: true });
+  const effort = page.getByRole('combobox', { name: 'Thinking Effort' });
+  await expect(send).toHaveCSS('height', '22px');
+  await expect(send).toHaveCSS('width', '22px');
+  await expect(model).toHaveCSS('height', '22px');
+  await model.tap();
+  const search = page.getByRole('searchbox', { name: 'Search Models' });
+  await expect(search).toHaveCSS('height', '28px');
+  const modelRow = page
+    .getByRole('listbox', { name: 'Models' })
+    .getByRole('option')
+    .first();
+  await expectHittable(modelRow);
+  expect((await modelRow.boundingBox())!.height).toBeLessThan(44);
+  await search.press('Escape');
+  await effort.tap();
+  await expect(page.getByRole('option').first()).toHaveCSS('height', '24px');
+  await page.keyboard.press('Escape');
+
   const layoutHeight = await page.evaluate(() => window.innerHeight);
   await composer.tap();
   await expect(composer).toBeFocused();
   await setVisibleViewport(page, 410);
   await page.clock.runFor(100);
   await expectHittable(composer);
-  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  await expectHittable(send);
   await expectFollowingEnd(transcript);
   const sendY = (await send.boundingBox())!.y;
   await setVisibleViewport(page, 410, 64, 'scroll');
@@ -487,7 +506,7 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
       (element) => element.scrollHeight > element.clientHeight,
     ),
   ).toBe(true);
-  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  await expectHittable(send);
   const [firstLine, secondLine] = firstPrompt.split('\n') as [string, string];
   await composer.fill(firstLine);
   await expect(send).toBeEnabled();
@@ -685,7 +704,7 @@ test('mocked iOS IPC: retries the original startup without editing setup or rese
   await composer.fill(longDraft);
   await setVisibleViewport(page, 120);
   await expectHittable(composer, { minHeight: 44 });
-  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  await expectHittable(send);
   expect(
     await composer.evaluate(
       (element) => element.scrollHeight > element.clientHeight,
@@ -693,10 +712,10 @@ test('mocked iOS IPC: retries the original startup without editing setup or rese
   ).toBe(true);
   await setVisibleViewport(page, 390);
   await expect(composer).toHaveValue(longDraft);
-  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  await expectHittable(send);
   await composer.fill(draft);
   await setVisibleViewport(page, 120);
-  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  await expectHittable(send);
   await send.tap();
   await setVisibleViewport(page, 390);
   const dialog = page.getByRole('dialog');
