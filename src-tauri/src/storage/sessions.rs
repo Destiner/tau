@@ -572,15 +572,88 @@ pub(super) fn set_active_session_inner(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        projects::reorder_project_records,
+        projects::{reorder_project_records, snapshot},
         registry::{
             adoption_is_current, archive_revision, default_session_dir, local_registry_path,
-            mark_archive_intent, read_json_or_default, write_json_atomic,
+            mark_archive_intent, mutate_projects_at, read_json_or_default, write_json_atomic,
         },
     };
     use super::*;
     use crate::models::ProjectRecord;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn saved_remote_session_projects_one_selected_row_after_registry_reload() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        let path = root.path().join("projects.json");
+        let connection = "ssh dev@vm.example";
+        let project_path = r#"ssh:["ssh dev@vm.example","/repo"]"#;
+        let session_id = "saved-session";
+        let session_path = "/home/dev/.pi/agent/sessions/--repo--/saved-session.jsonl";
+        let observe = |remote: &mut RemoteProjectRecord, name: &str| {
+            upsert_remote_session(
+                remote,
+                session_id.into(),
+                session_path.into(),
+                name.into(),
+                None,
+                false,
+            );
+        };
+
+        mutate_projects_at(&path, |registry| {
+            let mut remote = RemoteProjectRecord {
+                connection_string: connection.into(),
+                working_directory: "/repo".into(),
+                host: "vm.example".into(),
+                active_session_id: String::new(),
+                sessions: Vec::new(),
+            };
+            observe(&mut remote, "First turn");
+            select_remote_session(&mut remote, session_id)?;
+            registry.projects.push(ProjectRecord {
+                path: project_path.into(),
+                name: None,
+                collapsed: false,
+                remote: Some(remote),
+            });
+            registry.active_project_path = project_path.into();
+            Ok(())
+        })
+        .expect("save remote project and selection");
+
+        let assert_saved_row = |title: &str| {
+            let registry = read_json_or_default(&path).expect("read registry from disk");
+            let workspace = snapshot(&registry).expect("project saved workspace");
+            assert_eq!(workspace.active_project_path, project_path);
+            let [project] = workspace.projects.as_slice() else {
+                panic!("expected exactly one saved project");
+            };
+            assert_eq!(project.path, project_path);
+            assert_eq!(project.connection_string.as_deref(), Some(connection));
+            assert!(project.selected);
+            let [row] = project.sessions.as_slice() else {
+                panic!("expected exactly one saved session row");
+            };
+            assert_eq!(row.id, session_id);
+            assert_eq!(row.path, session_path);
+            assert_eq!(row.title, title);
+            assert!(row.selected);
+        };
+        assert_saved_row("First turn");
+
+        mutate_projects_at(&path, |registry| {
+            let remote = registry.projects[0]
+                .remote
+                .as_mut()
+                .expect("remote project");
+            observe(remote, "Follow-up turn");
+            Ok(())
+        })
+        .expect("re-observe saved session");
+        assert_saved_row("Follow-up turn");
+    }
+
     #[test]
     fn external_registered_transcript_is_discovered_after_reload() {
         let root = tempfile::tempdir().expect("temporary directory");
