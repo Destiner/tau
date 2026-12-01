@@ -133,7 +133,6 @@
                 :data-session-id="session.id"
                 :class="{
                   selected: isSessionSelected(project, session),
-                  archivable: canArchiveSession(project, session),
                 }"
               >
                 <UiTooltip
@@ -451,29 +450,24 @@ function focusedSessionId(): string | undefined {
 }
 
 async function focusSelectedRow(): Promise<void> {
-  const selectedRow =
-    (isIosTarget
-      ? sidebar.value?.querySelector<HTMLButtonElement>(
-          '.session-row.selected .session-select',
-        )
-      : undefined) ??
-    sidebar.value?.querySelector<HTMLButtonElement>(
-      '.session-row.selected .session-select, .project-row.selected .project-select',
-    );
-  if (!isIosTarget) {
-    selectedRow?.focus({ preventScroll: true });
+  if (isIosTarget && showingArchived.value) {
+    archiveToggleButton.value?.button?.focus({ preventScroll: true });
     return;
   }
+  const session = '.session-row.selected .session-select';
+  const project = '.project-row.selected .project-select';
+  const selectedRow =
+    (isIosTarget ? sidebar.value?.querySelector(session) : null) ??
+    sidebar.value?.querySelector(`${session}, ${project}`);
+  if (!(selectedRow instanceof HTMLElement)) return;
 
-  if (showingArchived.value) {
-    archiveToggleButton.value?.button?.focus({ preventScroll: true });
-  } else if (selectedRow) {
+  if (isIosTarget) {
     // Returning to the list should restore focus, not open a row preview.
     restoringRowFocus.value = true;
     await nextTick();
-    selectedRow.focus({ preventScroll: true });
-    restoringRowFocus.value = false;
   }
+  selectedRow.focus({ preventScroll: true });
+  restoringRowFocus.value = false;
 }
 
 function moveProject(path: string, direction: 'up' | 'down'): void {
@@ -1150,9 +1144,9 @@ defineExpose({
   color: var(--text);
 }
 
-.project-row:hover > .project-select,
 .project-sortable-chosen > .project-row .project-select,
-.project-sortable-drag > .project-row .project-select {
+.project-sortable-drag > .project-row .project-select,
+.project-row:has(> .project-drag-handle):hover > .project-select {
   padding-left: 27px;
 }
 
@@ -1229,8 +1223,7 @@ defineExpose({
   opacity: 0.65;
 }
 
-.session-row.archivable:hover .session-time,
-.session-row.archivable:focus-within .session-time {
+.session-row:has(> .session-archive):is(:hover, :focus-within) .session-time {
   opacity: 0;
 }
 
@@ -1291,37 +1284,25 @@ defineExpose({
   border-right: 0;
 }
 
-.sidebar-ios .project-row > .project-select,
-.sidebar-ios .session-select {
-  min-height: 44px;
+.sidebar-ios :is(.project-select, .session-select, .session-row) {
+  min-height: var(--tau-touch-target);
+}
+
+.sidebar-ios .project-row > .project-header-action[data-size='md'],
+.sidebar-ios .project-menu-wrap :deep(.ui-icon-button) {
+  width: var(--tau-touch-target);
+  height: var(--tau-touch-target);
 }
 
 .sidebar-ios .project-row > .project-header-action[data-size='md'] {
-  width: 44px;
-  height: 44px;
   opacity: 0.8;
-}
-
-.sidebar-ios .project-row:hover > .project-select {
-  padding-left: 5px;
 }
 
 .sidebar-ios .session-row {
   height: auto;
-  min-height: 44px;
 }
 
 .sidebar-ios .session-select {
   align-items: center;
-}
-
-.sidebar-ios .project-menu-wrap :deep(.ui-icon-button) {
-  width: 44px;
-  height: 44px;
-}
-
-.sidebar-ios .session-row.archivable:hover .session-time,
-.sidebar-ios .session-row.archivable:focus-within .session-time {
-  opacity: 1;
 }
 </style>

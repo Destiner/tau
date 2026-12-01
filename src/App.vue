@@ -136,7 +136,7 @@
           @mousedown="handleTitlebarMouseDown"
           @dblclick="handleTitlebarDoubleClick"
           @composer-focus="focusComposer"
-          @back-to-sessions="showMobileSessions"
+          @back-to-sessions="focusSidebar"
           @palette-toggle="togglePalette"
           @new-session="handleNewSession"
         />
@@ -955,14 +955,7 @@ register(
       : 'Show Archived Sessions',
   'Mod+Shift+H',
   (ctx) => safe(ctx) && (!isIosTarget || Boolean(projectSidebar.value)),
-  async () => {
-    if (isIosTarget && !(await revealMobileSessions())) return;
-    projectSidebar.value?.toggleArchivedView();
-    if (isIosTarget) {
-      await nextTick();
-      await focusVisibleSidebar();
-    }
-  },
+  () => focusSidebar('toggle-archive'),
 );
 register(
   'project.expand',
@@ -1054,10 +1047,7 @@ register(
   'Focus Sidebar',
   undefined,
   (ctx) => safe(ctx) && (!isIosTarget || Boolean(projectSidebar.value)),
-  async () => {
-    if (isIosTarget && !(await revealMobileSessions())) return;
-    await focusVisibleSidebar();
-  },
+  () => focusSidebar(),
 );
 register(
   'transcript.find',
@@ -1981,47 +1971,41 @@ function mobileNavigationControl(): HTMLElement | undefined {
       ) ?? undefined);
 }
 
-async function revealMobileSessions(): Promise<boolean> {
-  if (!isIosTarget || navigationBlockingSurface() || paletteOpen.value)
-    return false;
-  if (!mobileListVisible.value) {
-    composerBar.value?.closeSelectors();
-    if (document.activeElement instanceof HTMLElement)
-      document.activeElement.blur();
+function mobileNavigationBlocked(): boolean {
+  return navigationBlockingSurface() || paletteOpen.value;
+}
+
+async function focusSidebar(action?: 'toggle-archive'): Promise<void> {
+  if (isIosTarget) {
+    if (mobileNavigationBlocked()) return;
+    if (!mobileListVisible.value) {
+      composerBar.value?.closeSelectors();
+      if (document.activeElement instanceof HTMLElement)
+        document.activeElement.blur();
+    }
+    mobileListRequested.value = true;
+    await nextTick();
+    if (!mobileListVisible.value || mobileNavigationBlocked()) return;
   }
-  mobileListRequested.value = true;
-  await nextTick();
-  return (
-    mobileListVisible.value &&
-    !navigationBlockingSurface() &&
-    !paletteOpen.value
-  );
-}
 
-async function focusVisibleSidebar(): Promise<void> {
+  if (action === 'toggle-archive') {
+    projectSidebar.value?.toggleArchivedView();
+    if (!isIosTarget) return;
+    await nextTick();
+    if (!mobileListVisible.value || mobileNavigationBlocked()) return;
+  }
+
   const sidebar = projectSidebar.value;
-  if (
-    !sidebar ||
-    (isIosTarget &&
-      (!mobileListVisible.value ||
-        navigationBlockingSurface() ||
-        paletteOpen.value))
-  )
-    return;
-  await sidebar.focusSelectedRow();
+  await sidebar?.focusSelectedRow();
   if (document.activeElement === document.body)
-    sidebar.openProjectButton?.focus({ preventScroll: true });
-}
-
-async function showMobileSessions(): Promise<void> {
-  if (await revealMobileSessions()) await focusVisibleSidebar();
+    sidebar?.openProjectButton?.focus({ preventScroll: true });
 }
 
 function showMobileConversation(): void {
   if (!isIosTarget) return;
   mobileListRequested.value = false;
   void nextTick(() => {
-    if (!navigationBlockingSurface() && !paletteOpen.value)
+    if (!mobileNavigationBlocked())
       mobileNavigationControl()?.focus({ preventScroll: true });
   });
 }

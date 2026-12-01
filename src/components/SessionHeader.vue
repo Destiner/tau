@@ -325,15 +325,15 @@ button.session-name:focus-visible {
 
 .session-header-ios .back-to-sessions {
   flex: none;
-  min-height: 44px;
+  min-height: var(--tau-touch-target);
   padding-inline: 4px 8px;
   gap: 4px;
 }
 
 .session-header-ios .session-header-action,
 .session-header-ios .project-trust-shield[data-size='sm'] {
-  width: 44px;
-  height: 44px;
+  width: var(--tau-touch-target);
+  height: var(--tau-touch-target);
 }
 
 .back-chevron {
@@ -345,7 +345,7 @@ button.session-name:focus-visible {
 }
 
 .session-header-ios .session-name {
-  min-height: 44px;
+  min-height: var(--tau-touch-target);
 }
 
 .session-header-ios .session-name-input {

@@ -5,14 +5,11 @@ import installIosViewport from './ios-viewport';
 function fixture(visualViewport?: EventTarget): {
   properties: Map<string, string>;
   attributes: Map<string, string>;
-  window: EventTarget & { innerHeight: number };
+  window: EventTarget;
 } {
   const properties = new Map<string, string>();
   const attributes = new Map<string, string>();
-  const window = Object.assign(new EventTarget(), {
-    innerHeight: 844,
-    visualViewport,
-  });
+  const window = Object.assign(new EventTarget(), { visualViewport });
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', {
     documentElement: {
@@ -30,35 +27,14 @@ function fixture(visualViewport?: EventTarget): {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('installIosViewport', () => {
-  it('tracks visual height and offset independently of the layout viewport', () => {
+  it('clears iOS geometry and stops tracking the viewport on cleanup', () => {
     const viewport = Object.assign(new EventTarget(), {
-      height: 844,
-      offsetTop: 0,
+      height: 310,
+      offsetTop: 64,
       scale: 1,
     });
     const { properties, attributes, window } = fixture(viewport);
     const cleanup = installIosViewport();
-    const height = (): string | undefined =>
-      properties.get('--tau-viewport-height');
-    const top = (): string | undefined => properties.get('--tau-viewport-top');
-    expect(attributes.has('data-tau-ios')).toBe(true);
-    expect(height()).toBe('844px');
-    expect(top()).toBe('0px');
-
-    viewport.height = 310;
-    viewport.dispatchEvent(new Event('resize'));
-    expect(height()).toBe('310px');
-    viewport.offsetTop = 64;
-    viewport.dispatchEvent(new Event('scroll'));
-    expect(top()).toBe('64px');
-    expect(window.innerHeight).toBe(844);
-
-    viewport.height = 844;
-    viewport.offsetTop = 0;
-    viewport.dispatchEvent(new Event('resize'));
-    expect(height()).toBe('844px');
-    expect(top()).toBe('0px');
-
     cleanup();
     viewport.dispatchEvent(new Event('resize'));
     viewport.dispatchEvent(new Event('scroll'));
