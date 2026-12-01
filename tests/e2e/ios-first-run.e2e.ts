@@ -506,7 +506,8 @@ test('mocked iOS IPC: browses and opens one remote project, sends a tool turn, a
   const tool = transcript.getByRole('button', { name: /^bash\b/ });
   await expect(tool.getByText('pwd', { exact: true })).toBeVisible();
   await expect(tool.getByRole('status', { name: 'Running' })).toBeVisible();
-  await expectHittable(tool, { minHeight: 44 });
+  await expectHittable(tool);
+  expect((await tool.boundingBox())!.height).toBeLessThan(44);
   await tool.tap();
   await expect(tool).toHaveAttribute('aria-expanded', 'true');
   await back.tap();

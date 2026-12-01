@@ -262,7 +262,6 @@ const expandable = computed(() => {
 
 :global(:root[data-tau-ios] .activity-header:enabled) {
   grid-template-columns: auto minmax(0, 1fr) auto;
-  min-height: var(--tau-touch-target);
 }
 
 :global(:root[data-tau-ios] .activity-header:enabled .activity-end) {
