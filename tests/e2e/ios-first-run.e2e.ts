@@ -662,7 +662,16 @@ test('mocked iOS IPC: sidebar commands reveal their pane and archived rows open 
     sidebar.getByRole('button', { name: 'Show Sessions' }),
   ).toBeFocused();
   await scrollToOlderWork();
-  await openArchived.tap();
+  const unarchive = archive.getByRole('button', {
+    name: 'Unarchive Older archived work',
+  });
+  await expect(unarchive).toHaveCSS('opacity', '1');
+  await expectHittable(unarchive, { minHeight: 44, minWidth: 44 });
+  await expectHittable(openArchived, { minHeight: 44 });
+  const openBounds = (await openArchived.boundingBox())!;
+  await openArchived.tap({
+    position: { x: openBounds.width - 2, y: openBounds.height / 2 },
+  });
   await expectInactivePane(sidebar);
   await expect(page.getByLabel('Transcript')).toContainText(archivedReply);
   expect(await nativeCount(page, 'unarchive_session')).toBe(0);
@@ -672,10 +681,9 @@ test('mocked iOS IPC: sidebar commands reveal their pane and archived rows open 
   await expect(archive).toHaveCount(0);
   await showArchive.tap();
   await scrollToOlderWork();
-  await archive
-    .getByRole('button', { name: 'Unarchive Older archived work' })
-    .tap();
+  await unarchive.tap();
   await expect(openArchived).toHaveCount(0);
+  expect(await nativeCount(page, 'unarchive_session')).toBe(1);
   await expectInactivePane(conversation);
   await expectNoDesktopCalls(page);
 });
@@ -698,11 +706,25 @@ test('mocked iOS IPC: retries the original startup without editing setup or rese
   const draft = 'Keep this remote first prompt';
   await expect(composer).not.toBeFocused();
   await composer.tap();
-  await composer.fill(draft);
   const send = page.getByRole('button', { name: 'Send Message' });
-  await expectHittable(composer);
+  const longDraft = 'A long unsent draft\n'.repeat(32);
+  await composer.fill(longDraft);
+  await setVisibleViewport(page, 120);
+  await expectHittable(composer, { minHeight: 44 });
+  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  expect(
+    await composer.evaluate(
+      (element) => element.scrollHeight > element.clientHeight,
+    ),
+  ).toBe(true);
+  await setVisibleViewport(page, 390);
+  await expect(composer).toHaveValue(longDraft);
+  await expectHittable(send, { minHeight: 44, minWidth: 44 });
+  await composer.fill(draft);
+  await setVisibleViewport(page, 120);
   await expectHittable(send, { minHeight: 44, minWidth: 44 });
   await send.tap();
+  await setVisibleViewport(page, 390);
   const dialog = page.getByRole('dialog');
   await waitForGate(page, 'before-remote-phantom-prompt-process-failure');
   await releaseGate(page, 'before-remote-phantom-prompt-process-failure');

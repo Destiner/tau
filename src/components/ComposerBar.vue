@@ -635,4 +635,26 @@ defineExpose({
 :global(:root[data-tau-ios] .composer .command-option) {
   min-height: var(--tau-touch-target);
 }
+
+/* When the header and two touch rows won't fit, put the toolbar beside the draft. */
+@container ios-workspace (height < 150px) {
+  :global(:root[data-tau-ios] .app-shell .composer) {
+    display: grid;
+    grid-template-columns: minmax(var(--tau-touch-target), 1fr) minmax(
+        0,
+        max-content
+      );
+    align-content: end;
+    align-items: end;
+    column-gap: 4px;
+  }
+
+  .setup-failure {
+    grid-column: 1 / -1;
+  }
+
+  .composer-toolbar {
+    min-width: 0;
+  }
+}
 </style>

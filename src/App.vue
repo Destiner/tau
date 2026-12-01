@@ -2376,6 +2376,10 @@ function isTitlebarControl(target: EventTarget | null): boolean {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.app-shell.ios-workspace {
+  container: ios-workspace / size;
+}
+
 /* Keep the scroll owners laid out, even when the other pane is on screen. */
 .ios-workspace > :is(.sidebar, .session-pane) {
   grid-area: 1 / 1;
@@ -2541,5 +2545,11 @@ function isTitlebarControl(target: EventTarget | null): boolean {
   flex: 1;
   max-height: none;
   padding-top: 16px;
+}
+
+@container ios-workspace (height < 150px) {
+  .composer-area {
+    padding-block: 2px;
+  }
 }
 </style>

@@ -2,6 +2,7 @@
   <div
     ref="scrollElement"
     class="archived-list"
+    :class="{ 'archived-list-ios': isIosTarget }"
     @scroll="scheduleAppend"
   >
     <template
@@ -79,7 +80,7 @@
           <UiIconButton
             class="unarchive"
             size="md"
-            variant="reveal"
+            :variant="isIosTarget ? 'fill' : 'reveal'"
             :label="`Unarchive ${entry.session.title}`"
             :tooltip="unarchiveTooltip(entry)"
             :disabled="projectActionsDisabled"
@@ -126,6 +127,7 @@ import {
   type ArchivedGroup,
 } from '../lib/archived-groups';
 import archivedWindow from '../lib/archived-window';
+import isIosTarget from '../lib/native-target';
 
 import MarkdownText from './ui/MarkdownText.vue';
 import UiButton from './ui/UiButton.vue';
@@ -351,14 +353,26 @@ function open(entry: ArchivedSessionEntry): void {
   transform: translateY(-50%);
 }
 
-.row:hover :deep(.unarchive),
-.row:focus-within :deep(.unarchive) {
+.row:hover :deep(.unarchive:where([data-reveal])),
+.row:focus-within :deep(.unarchive:where([data-reveal])) {
   opacity: 0.65;
 }
 
-.row:hover .time,
-.row:focus-within .time {
+.archived-list:not(.archived-list-ios) .row:hover .time,
+.archived-list:not(.archived-list-ios) .row:focus-within .time {
   opacity: 0;
+}
+
+.archived-list-ios .copy {
+  min-height: var(--tau-touch-target);
+}
+
+.archived-list-ios .unarchive {
+  position: static;
+  align-self: center;
+  min-width: var(--tau-touch-target);
+  min-height: var(--tau-touch-target);
+  transform: none;
 }
 
 .empty {
