@@ -1,22 +1,28 @@
 use crate::models::{RemoteDirectoryEntry, RemoteDirectoryListing, SshDestination};
 use crate::telemetry::{trace_context::TraceContext, Telemetry};
+#[cfg(any(not(target_os = "ios"), test))]
+use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
     env,
     ffi::OsStr,
-    io::Read,
     net::Ipv6Addr,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::Command,
+    time::Duration,
+};
+#[cfg(not(target_os = "ios"))]
+use std::{
+    process::{Output, Stdio},
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tauri::State;
 
 #[cfg(any(target_os = "ios", test))]
-mod embedded;
+pub(crate) mod embedded;
 
 const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const SSH_OUTPUT_LIMIT_BYTES: usize = 8 * 1024 * 1024;
@@ -47,6 +53,7 @@ const REMOTE_SHELL_LAUNCHER: &str = r#"case "${SHELL##*/}" in csh|tcsh) command=
 pub struct SshConnection {
     executable: PathBuf,
     arguments: Vec<String>,
+    #[cfg(not(target_os = "ios"))]
     connection_string: String,
 }
 
@@ -90,6 +97,7 @@ impl SshConnection {
         Ok(Self {
             executable,
             arguments,
+            #[cfg(not(target_os = "ios"))]
             connection_string: connection_string.to_string(),
         })
     }
@@ -180,7 +188,8 @@ impl SshConnection {
     }
 }
 
-pub(crate) fn require_ssh() -> Result<(), String> {
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn require_openssh() -> Result<(), String> {
     check_ssh_support(crate::host_process::SUPPORTED)
 }
 
@@ -365,13 +374,23 @@ pub async fn list_remote_directories(
     let _span = telemetry_context
         .as_ref()
         .and_then(|context| telemetry.start_command_span(context, "list_remote_directories"));
-    tauri::async_runtime::spawn_blocking(move || {
-        inspect_remote_directory(&connection_string, Some(&working_directory))
-    })
-    .await
-    .map_err(|error| format!("Could not read the remote directory: {error}"))?
+    #[cfg(target_os = "ios")]
+    {
+        embedded::setup::list_directories(&connection_string, &working_directory)
+            .await
+            .map_err(str::to_owned)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            inspect_remote_directory(&connection_string, Some(&working_directory))
+        })
+        .await
+        .map_err(|error| format!("Could not read the remote directory: {error}"))?
+    }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn inspect_remote_directory(
     connection_string: &str,
     working_directory: Option<&str>,
@@ -382,10 +401,12 @@ fn inspect_remote_directory(
     parse_directory_listing(&connection.connection_string, &output.stdout)
 }
 
+#[cfg(not(target_os = "ios"))]
 pub fn run_remote_command(connection_string: &str, remote_command: &str) -> Result<Output, String> {
     run_ssh_command(&SshConnection::parse(connection_string)?, remote_command)
 }
 
+#[cfg(not(target_os = "ios"))]
 fn run_ssh_command(connection: &SshConnection, remote_command: &str) -> Result<Output, String> {
     let mut command = connection.command(remote_command);
     command
@@ -449,6 +470,7 @@ fn run_ssh_command(connection: &SshConnection, remote_command: &str) -> Result<O
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn receive_ssh_output(
     receiver: &mpsc::Receiver<std::io::Result<(Vec<u8>, bool)>>,
     deadline: Instant,
@@ -465,6 +487,7 @@ fn receive_ssh_output(
         .map_err(|error| format!("Could not read the SSH response: {error}"))
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let mut output = Vec::new();
     let mut overflow = false;
@@ -505,6 +528,7 @@ enum DirectoryListingError {
     TooLarge,
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 fn parse_directory_listing(
     connection_string: &str,
     output: &[u8],
@@ -637,6 +661,7 @@ pub(crate) fn remote_posix_login_command(script: &str, args: &[&str]) -> String 
     remote_login_shell_command(&format!("exec /bin/sh -c {}", shell_words::quote(&decoder)))
 }
 
+#[cfg(not(target_os = "ios"))]
 fn single_line(value: &str) -> String {
     value
         .replace(['\r', '\n', '\t'], " ")

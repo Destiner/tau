@@ -1,8 +1,9 @@
-use super::process::PI_WRITE_TIMEOUT;
 use super::process::{
-    send_pi_line, spawn_child, stop_all_processes, stop_process, stop_processes, wait_for_child,
-    PiProcess,
+    queue_pi_line, spawn_child, stop_all_processes, stop_process, stop_processes, wait_for_child,
+    PiProcess, RuntimeHandle,
 };
+#[cfg(any(not(target_os = "ios"), test))]
+use super::process::{wait_for_pi_write, PI_WRITE_TIMEOUT};
 use super::transport::{
     emit_pi_event, io_error_kind_category, line_drop_reason, pi_exit_message, spawn_stderr_reader,
     PiEvent, StderrTail, MAX_RPC_LINE_BYTES, STDERR_TAIL_LINES,
@@ -31,6 +32,8 @@ impl PiState {
             .lock()
             .map(|mut manager| {
                 manager.ownership = PiOwnership::ShuttingDown;
+                #[cfg(any(target_os = "ios", test))]
+                manager.opening.clear();
                 manager
                     .processes
                     .drain()
@@ -54,6 +57,8 @@ pub(super) struct PiManager {
     pub(super) ownership: PiOwnership,
     pub(super) generation: u64,
     pub(super) processes: HashMap<String, PiProcess>,
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) opening: HashMap<String, super::embedded::PendingOpen>,
 }
 
 #[derive(Default)]
@@ -231,7 +236,7 @@ pub(super) fn spawn_command<R: Runtime>(
         PiProcess {
             owner_id,
             generation,
-            child: Arc::clone(&child),
+            handle: RuntimeHandle::Child(Arc::clone(&child)),
             writer,
             usable: Arc::new(AtomicBool::new(true)),
             trust,
@@ -279,6 +284,8 @@ pub(super) fn stop_runtime_process(
     manager: &mut PiManager,
     runtime_id: &str,
 ) -> Result<(), String> {
+    #[cfg(any(target_os = "ios", test))]
+    manager.opening.remove(runtime_id);
     let Some(process) = manager.processes.remove(runtime_id) else {
         return Ok(());
     };
@@ -292,6 +299,8 @@ pub(super) fn stop_runtime_process(
 pub(super) fn stop_stale_processes(
     manager: &mut PiManager,
 ) -> Result<Vec<StoppedRuntime>, (String, Vec<StoppedRuntime>)> {
+    #[cfg(any(target_os = "ios", test))]
+    manager.opening.clear();
     let runtimes = manager
         .processes
         .iter()
@@ -426,59 +435,96 @@ pub(super) fn spawn_stdout_reader<R: Runtime>(
         drop(stderr_reader);
         let code = status.as_ref().and_then(|status| status.code());
         let succeeded = status.as_ref().is_some_and(|status| status.success());
-        let should_emit = manager.lock().is_ok_and(|mut current| {
-            if current
-                .processes
-                .get(&runtime_id)
-                .is_some_and(|process| process.generation == generation)
-            {
-                current.processes.remove(&runtime_id);
-                true
-            } else {
-                false
-            }
-        });
-        if !should_emit {
-            return;
-        }
         let stderr = stderr_tail
             .lock()
             .map(|tail| tail.iter().cloned().collect::<Vec<_>>().join("\n"))
             .unwrap_or_default();
         let message = (!succeeded).then(|| pi_exit_message(code, &stderr));
-        let exit_attributes: Vec<(&'static str, TelemetryValue)> = code
-            .map(|code| vec![("tau.process.exit_code", TelemetryValue::I64(code as i64))])
-            .unwrap_or_default();
-        let telemetry = app.state::<Telemetry>();
-        telemetry.record_process_lifecycle(
-            "pi.process.exited",
-            &runtime_id,
-            Some(generation),
-            None,
-            &exit_attributes,
-        );
-        telemetry.record_pi_process_exit(false);
-        telemetry.force_flush_logs();
-        emit_pi_event(
+        finish_runtime(
             &app,
-            PiEvent {
-                runtime_id: &runtime_id,
-                generation,
-                kind: "exited",
-                line: None,
-                message: message.as_deref(),
-                code,
-            },
+            &manager,
+            &runtime_id,
+            generation,
+            code,
+            message.as_deref(),
         );
     });
 }
 
+pub(super) fn finish_runtime<R: Runtime>(
+    app: &AppHandle<R>,
+    manager: &Mutex<PiManager>,
+    runtime_id: &str,
+    generation: u64,
+    code: Option<i32>,
+    message: Option<&str>,
+) {
+    {
+        let Ok(mut current) = manager.lock() else {
+            return;
+        };
+        if !current
+            .processes
+            .get(runtime_id)
+            .is_some_and(|process| process.generation == generation)
+        {
+            return;
+        }
+        if let Some(process) = current.processes.remove(runtime_id) {
+            process.close_stdin();
+            #[cfg(any(target_os = "ios", test))]
+            if let RuntimeHandle::Embedded(handle) = &process.handle {
+                if handle.stopping.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+            }
+        }
+        emit_pi_event(
+            app,
+            PiEvent {
+                runtime_id,
+                generation,
+                kind: "exited",
+                line: None,
+                message,
+                code,
+            },
+        );
+    }
+    let exit_attributes: Vec<(&'static str, TelemetryValue)> = code
+        .map(|code| vec![("tau.process.exit_code", TelemetryValue::I64(code as i64))])
+        .unwrap_or_default();
+    let telemetry = app.state::<Telemetry>();
+    telemetry.record_process_lifecycle(
+        "pi.process.exited",
+        runtime_id,
+        Some(generation),
+        None,
+        &exit_attributes,
+    );
+    telemetry.record_pi_process_exit(false);
+    telemetry.force_flush_logs();
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
 pub(super) fn send_pi_to_state(
     state: &PiState,
     owner_id: &str,
     runtime_id: String,
     request: Value,
 ) -> Result<(), String> {
+    let (process, acknowledgement) = queue_pi_request(state, owner_id, &runtime_id, request)?;
+    wait_for_pi_write(&process, acknowledgement, PI_WRITE_TIMEOUT)
+}
+
+type Acknowledgement = std::sync::mpsc::Receiver<std::io::Result<()>>;
+
+pub(super) fn queue_pi_request(
+    state: &PiState,
+    owner_id: &str,
+    runtime_id: &str,
+    request: Value,
+) -> Result<(PiProcess, Acknowledgement), String> {
     let mut line = serde_json::to_vec(&request)
         .map_err(|error| format!("Could not encode the Pi request: {error}"))?;
     if line.len() > MAX_RPC_LINE_BYTES {
@@ -494,11 +540,12 @@ pub(super) fn send_pi_to_state(
         manager.require_owner(owner_id)?;
         manager
             .processes
-            .get(&runtime_id)
+            .get(runtime_id)
             .filter(|process| process.owner_id == owner_id)
             .cloned()
             .ok_or_else(|| "The selected Pi runtime is not running.".to_string())?
     };
     // A blocked write must not prevent shutdown from closing this runtime.
-    send_pi_line(&process, line, PI_WRITE_TIMEOUT)
+    let acknowledgement = queue_pi_line(&process, line)?;
+    Ok((process, acknowledgement))
 }

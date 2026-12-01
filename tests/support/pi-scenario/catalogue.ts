@@ -9,6 +9,7 @@ import {
   mainSessionState,
   successfulBootstrapSteps,
 } from './fixtures';
+import iosRemoteProject from './ios-remote-project';
 import paletteSettingsScenarios from './palette-settings';
 import phantomCommandOnly from './phantom-command-only';
 import phantomCommandRegistration from './phantom-command-registration';
@@ -221,6 +222,7 @@ const scenarios = [
   ...reloadScenarios,
   ...initialSettingsFailureScenarios,
   ...paletteSettingsScenarios,
+  iosRemoteProject,
   commandListScrolling,
   crossProjectSidebarMetadataActions,
   delayedSuccessorVerification,

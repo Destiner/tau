@@ -5,7 +5,7 @@
  * `@playwright/test` directly, so this check applies uniformly rather than
  * being repeated (and inevitably forgotten) per test file.
  */
-import { test as base, expect } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 
 import formatScenarioMismatch from './scenario-mismatch';
 
@@ -22,14 +22,19 @@ function isKnownBenignBrowserNotification(error: Error): boolean {
   return !error.stack && /^ResizeObserver loop /.test(error.message);
 }
 
+async function pauseClock(page: Page): Promise<void> {
+  const time = new Date('2026-01-02T12:00:00Z');
+  // Freeze the date before pausing so it can't pass the target between calls.
+  await page.clock.setFixedTime(time);
+  await page.clock.pauseAt(time);
+  // Let manual timer advances move the date again, without resuming the clock.
+  await page.clock.setSystemTime(time);
+}
+
 const test = base.extend<{ pausedClock: boolean }>({
   pausedClock: [false, { option: true }],
   page: async ({ page, pausedClock }, use) => {
-    if (pausedClock) {
-      const time = new Date('2026-01-02T12:00:00Z');
-      await page.clock.install({ time });
-      await page.clock.pauseAt(time);
-    }
+    if (pausedClock) await pauseClock(page);
     const pageErrors: Error[] = [];
     const consoleErrors: string[] = [];
 
@@ -66,4 +71,4 @@ const test = base.extend<{ pausedClock: boolean }>({
   },
 });
 
-export { expect, test };
+export { expect, pauseClock, test };

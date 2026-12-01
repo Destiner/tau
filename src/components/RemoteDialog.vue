@@ -4,9 +4,7 @@
     :title="
       step === 'connection'
         ? 'SSH Connection'
-        : isIosTarget
-          ? 'Remote Working Directory'
-          : 'Choose Remote Working Directory'
+        : 'Choose Remote Working Directory'
     "
     width="md"
     :busy="connecting"
@@ -20,12 +18,13 @@
       @submit.prevent="submitConnection"
     >
       <label
-        v-if="isIosTarget"
+        v-if="iosSetup"
         for="remote-connection-destination"
         class="remote-ios-label"
         >SSH Connection String</label
       >
       <UiContextMenu
+        v-if="!isIosTarget || iosSetup"
         :items="() => textFieldItems(() => connectionInput?.input)"
       >
         <UiInput
@@ -53,7 +52,7 @@
           @update:model-value="updateDestination"
         />
       </UiContextMenu>
-      <template v-if="isIosTarget">
+      <template v-if="iosSetup">
         <label class="remote-ios-label">
           Host Fingerprint
           <UiInput
@@ -197,31 +196,6 @@
     </form>
 
     <div
-      v-else-if="isIosTarget"
-      class="remote-ios-result"
-    >
-      <p class="remote-ios-path">{{ workingDirectory }}</p>
-      <ul
-        v-if="directories.length"
-        class="remote-ios-directories"
-        aria-label="Remote subdirectories"
-        role="list"
-      >
-        <li
-          v-for="directory in directories"
-          :key="directory.path"
-        >
-          {{ directory.name }}
-        </li>
-      </ul>
-      <p
-        v-else
-        class="remote-ios-help"
-      >
-        No subdirectories.
-      </p>
-    </div>
-    <div
       v-else
       class="remote-directory-dialog"
       @keydown="handleDirectorySurfaceKeydown"
@@ -233,6 +207,7 @@
           ref="directoryFilterInput"
           v-model="directoryFilter"
           class="remote-directory-filter"
+          :class="{ 'remote-ios-input': isIosTarget }"
           variant="mono"
           :error="Boolean(connectionError)"
           type="text"
@@ -287,18 +262,26 @@
       #footer
     >
       <UiButton
-        ref="dismissButton"
-        :label="step === 'connection' ? 'Cancel' : 'Close'"
+        label="Cancel"
         size="md"
         :disabled="connecting"
         @click="cancel"
       />
       <UiButton
         v-if="step === 'connection'"
+        ref="submitButton"
         type="submit"
         form="remote-connection-form"
         variant="primary"
-        :label="connecting ? 'Checking…' : 'Connect'"
+        :label="
+          mode === 'retry'
+            ? connecting
+              ? 'Connecting…'
+              : 'Retry'
+            : connecting
+              ? 'Checking…'
+              : 'Connect'
+        "
         class="remote-ios-action"
         size="md"
         :aria-disabled="connecting || undefined"
@@ -312,10 +295,7 @@
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { computed, nextTick, ref, watch } from 'vue';
 
-import type {
-  RemoteDirectoryListing,
-  SshDestination,
-} from '../composables/state';
+import type { SshDestination } from '../composables/state';
 import { errorCopy } from '../lib/error-copy';
 import isIosTarget from '../lib/native-target';
 import { invokeTraced } from '../lib/telemetry';
@@ -354,8 +334,6 @@ const props = withDefaults(
     connectionErrorField?: '' | 'destination' | 'fingerprint' | 'directory';
     connecting: boolean;
     directoryOptions: RemoteDirectoryOption[];
-    workingDirectory?: string;
-    directories?: RemoteDirectoryListing['directories'];
     setupPending?: boolean;
     setupError?: string;
     recentDestinations?: SshDestination[];
@@ -366,8 +344,6 @@ const props = withDefaults(
   {
     recentDestinations: () => [],
     connectionErrorField: '',
-    workingDirectory: '',
-    directories: () => [],
     setupError: '',
     forgetError: '',
     returnFocus: undefined,
@@ -381,6 +357,7 @@ const emit = defineEmits<{
   'forget-destination': [destination: SshDestination];
 }>();
 
+const iosSetup = computed(() => isIosTarget && props.mode === 'add');
 const destinationInvalid = computed(() =>
   isIosTarget ? fieldInvalid('destination') : Boolean(props.connectionError),
 );
@@ -391,7 +368,7 @@ function fieldInvalid(
 }
 const connectionInput = ref<InstanceType<typeof UiInput>>();
 const directoryFilterInput = ref<InstanceType<typeof UiInput>>();
-const dismissButton = ref<InstanceType<typeof UiButton>>();
+const submitButton = ref<InstanceType<typeof UiButton>>();
 const keyPending = ref(false);
 const keyCopied = ref(false);
 const keyError = ref('');
@@ -415,13 +392,14 @@ watch(
 );
 
 watch(
-  () => [open.value, props.step] as const,
-  ([isOpen, step]) => {
+  () => [open.value, props.step, props.mode] as const,
+  ([isOpen, step, mode]) => {
     if (!isOpen) return;
     void nextTick(() => {
-      if (step === 'connection') connectionInput.value?.input?.focus();
-      else if (isIosTarget) dismissButton.value?.button?.focus();
-      else directoryFilterInput.value?.input?.focus();
+      if (step === 'directory') directoryFilterInput.value?.input?.focus();
+      else if (isIosTarget && mode === 'retry')
+        submitButton.value?.button?.focus();
+      else connectionInput.value?.input?.focus();
     });
   },
 );
@@ -669,21 +647,6 @@ function scrollSelected(): void {
 .remote-ios-action[aria-disabled='true'] {
   opacity: 0.5;
   pointer-events: none;
-}
-
-.remote-ios-path,
-.remote-ios-directories {
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: var(--text-sm);
-  user-select: text;
-}
-
-.remote-ios-directories {
-  padding: 4px 0 0;
-  color: var(--muted);
-  list-style: none;
 }
 
 .remote-directory-dialog {

@@ -17,7 +17,12 @@ const STDERR_LINE_CHARS: usize = 2048;
 const PI_WRITER_QUEUE_CAPACITY: usize = 32;
 
 pub(super) type StderrTail = Arc<Mutex<VecDeque<String>>>;
-pub(super) type PiWriter = Arc<Mutex<Option<mpsc::SyncSender<PiWriteRequest>>>>;
+pub(super) type PiWriter = Arc<Mutex<Option<tokio::sync::mpsc::Sender<PiWriteRequest>>>>;
+
+pub(super) fn writer_queue() -> (PiWriter, tokio::sync::mpsc::Receiver<PiWriteRequest>) {
+    let (sender, receiver) = tokio::sync::mpsc::channel(PI_WRITER_QUEUE_CAPACITY);
+    (Arc::new(Mutex::new(Some(sender))), receiver)
+}
 pub(super) struct PiWriteRequest {
     pub(super) line: Vec<u8>,
     pub(super) result: mpsc::SyncSender<std::io::Result<()>>,
@@ -83,11 +88,11 @@ pub(super) fn line_drop_reason(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 pub(super) fn spawn_stdin_writer(mut stdin: ChildStdin) -> Result<PiWriter, String> {
-    let (sender, receiver) = mpsc::sync_channel::<PiWriteRequest>(PI_WRITER_QUEUE_CAPACITY);
+    let (writer, mut receiver) = writer_queue();
     thread::Builder::new()
         .name("tau-pi-stdin".into())
         .spawn(move || {
-            while let Ok(request) = receiver.recv() {
+            while let Some(request) = receiver.blocking_recv() {
                 let result = stdin.write_all(&request.line).and_then(|_| stdin.flush());
                 let failed = result.is_err();
                 let _ = request.result.send(result);
@@ -99,7 +104,7 @@ pub(super) fn spawn_stdin_writer(mut stdin: ChildStdin) -> Result<PiWriter, Stri
         .map_err(|_| {
             "Tau could not start the Pi input stream. Reopen the session and try again.".to_string()
         })?;
-    Ok(Arc::new(Mutex::new(Some(sender))))
+    Ok(writer)
 }
 pub(super) fn spawn_stderr_reader<R: Runtime>(
     app: AppHandle<R>,

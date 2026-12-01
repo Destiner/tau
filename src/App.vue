@@ -330,8 +330,6 @@
       :connection-error-field="state.remoteConnectionErrorField"
       :connecting="state.remoteConnecting"
       :directory-options="remoteDirectoryOptions"
-      :working-directory="state.remoteWorkingDirectory"
-      :directories="state.remoteDirectories"
       :setup-pending="state.remoteSetupPending"
       :setup-error="state.remoteSetupError"
       :recent-destinations="state.workspace?.recentSshDestinations"
@@ -1530,7 +1528,7 @@ const showWorkingIndicator = computed(() => {
   return messages.value[messages.value.length - 1]?.kind !== 'assistant';
 });
 const remoteDirectoryOptions = computed(() => {
-  if (isIosTarget || !state.remoteWorkingDirectory) return [];
+  if (!state.remoteWorkingDirectory) return [];
   const options = [] as Array<{
     name: string;
     path: string;

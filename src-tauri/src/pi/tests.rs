@@ -182,7 +182,7 @@ fn eof_process(generation: u64) -> PiProcess {
 
 fn assert_clean_exit(process: &PiProcess) {
     assert!(process
-        .child
+        .child()
         .lock()
         .expect("child lock")
         .try_wait()
@@ -207,7 +207,7 @@ fn scripted_process(script: &str, generation: u64) -> PiProcess {
     PiProcess {
         owner_id: "owner-a".into(),
         generation,
-        child: Arc::new(Mutex::new(child)),
+        handle: RuntimeHandle::Child(Arc::new(Mutex::new(child))),
         writer: spawn_stdin_writer(stdin).expect("stdin writer"),
         usable: Arc::new(AtomicBool::new(true)),
         trust: None,

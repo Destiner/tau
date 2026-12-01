@@ -62,10 +62,6 @@ const iosSshErrors = new Map<string, string>([
     'The host rejected this device’s key. Add the public key to the remote user’s authorized_keys and try again.',
   ],
   ['ios_ssh_connection', errorCopy.remoteConnection],
-  [
-    'ios_ssh_pi',
-    'Pi did not respond. Check that Pi runs in the remote user’s login shell and try again.',
-  ],
 ]);
 
 let dialogRevision = 0;
@@ -217,7 +213,7 @@ async function submitRemoteConnection(): Promise<void> {
     return;
   }
   if (state.remoteDialogMode === 'retry') {
-    if (!isIosTarget) await retryRemoteConnection();
+    await retryRemoteConnection();
     return;
   }
   if (state.remoteForgetPending) return;
@@ -257,12 +253,7 @@ async function submitRemoteConnection(): Promise<void> {
       args,
     );
     if (!ownsDialog()) return;
-    if (isIosTarget) {
-      state.remoteWorkingDirectory = listing.workingDirectory;
-      state.remoteDirectories = listing.directories;
-    } else {
-      applyRemoteDirectoryListing(listing, true);
-    }
+    applyRemoteDirectoryListing(listing, true);
     state.remoteDialogStep = 'directory';
   } catch (error) {
     if (ownsDialog()) {
@@ -295,7 +286,6 @@ function createRemote(activateProject: (project: ProjectSummary) => void): {
     choice: RemoteDirectoryChoice,
   ): Promise<void> {
     if (
-      isIosTarget ||
       projectActionsDisabled.value ||
       !state.remoteDialogOpen ||
       state.remoteDialogMode !== 'add' ||
@@ -370,6 +360,7 @@ async function retryRemoteConnection(): Promise<void> {
     return;
   }
 
+  const ownsDialog = dialogOwner();
   state.remoteConnecting = true;
   state.remoteConnectionError = '';
   try {
@@ -380,8 +371,10 @@ async function retryRemoteConnection(): Promise<void> {
       retry.preserveMessages,
     );
   } catch {
-    state.remoteConnecting = false;
-    state.remoteConnectionError = errorCopy.remoteConnection;
+    if (ownsDialog() && state.remoteRetry === retry) {
+      state.remoteConnecting = false;
+      state.remoteConnectionError = errorCopy.remoteConnection;
+    }
   }
 }
 

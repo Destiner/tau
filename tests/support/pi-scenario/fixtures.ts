@@ -1,4 +1,4 @@
-import type { PiScenarioStep, PiState } from './index';
+import type { PiMessage, PiScenarioStep, PiState } from './index';
 
 const fixtureProjectPath = '/fixture/tau-project';
 const fixtureModels = [
@@ -33,7 +33,26 @@ function successfulBootstrapSteps(
     description?: string;
     source?: string;
   }[] = [],
+  {
+    messages = [],
+    pendingPrompt = false,
+  }: {
+    messages?: readonly PiMessage[];
+    pendingPrompt?: boolean;
+  } = {},
 ): readonly PiScenarioStep[] {
+  const readMessages = {
+    kind: 'request',
+    runtime,
+    capture: `${capturePrefix}-messages`,
+    match: { type: 'get_messages' },
+  } as const;
+  const readEfforts = {
+    kind: 'request',
+    runtime,
+    capture: `${capturePrefix}-efforts`,
+    match: { type: 'get_available_thinking_levels' },
+  } as const;
   return [
     { kind: 'runtime-event', runtime, event: 'started' },
     {
@@ -72,18 +91,9 @@ function successfulBootstrapSteps(
       command: 'get_state',
       data: { ...state, isStreaming: false },
     },
-    {
-      kind: 'request',
-      runtime,
-      capture: `${capturePrefix}-messages`,
-      match: { type: 'get_messages' },
-    },
-    {
-      kind: 'request',
-      runtime,
-      capture: `${capturePrefix}-efforts`,
-      match: { type: 'get_available_thinking_levels' },
-    },
+    ...(pendingPrompt
+      ? [readEfforts, readMessages]
+      : [readMessages, readEfforts]),
     {
       kind: 'response',
       request: `${capturePrefix}-efforts`,
@@ -94,7 +104,7 @@ function successfulBootstrapSteps(
       kind: 'response',
       request: `${capturePrefix}-messages`,
       command: 'get_messages',
-      data: { messages: [] },
+      data: { messages },
     },
   ];
 }

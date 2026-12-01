@@ -59,6 +59,11 @@ fn load_or_create(
 
 #[cfg(target_os = "ios")]
 pub(super) fn load_identity() -> Result<PrivateKey, &'static str> {
+    keychain::Keychain.read()?.ok_or(IDENTITY_ERROR)
+}
+
+#[cfg(target_os = "ios")]
+pub(super) fn provision_identity() -> Result<PrivateKey, &'static str> {
     use std::sync::Mutex;
 
     static LOCK: Mutex<()> = Mutex::new(());

@@ -1,10 +1,8 @@
 mod identity;
-#[cfg(any(test, feature = "ios-ssh-smoke"))]
-mod proof;
 #[cfg(any(target_os = "ios", test))]
-pub(super) mod setup;
+pub(crate) mod setup;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use super::{reusable_destination, SSH_COMMAND_TIMEOUT, SSH_OUTPUT_LIMIT_BYTES};
 use russh::{
@@ -23,10 +21,9 @@ const HOST_KEY_ERROR: &str = "ios_ssh_host_key";
 const AUTH_ERROR: &str = "ios_ssh_auth";
 const EXEC_ERROR: &str = "ios_ssh_exec";
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
-#[cfg(any(test, feature = "ios-ssh-smoke"))]
-const MAX_WRITE_BYTES: usize = 128 * 1024;
+const WRITE_CHUNK_BYTES: usize = 128 * 1024;
 
-pub(super) struct Endpoint {
+pub(crate) struct Endpoint {
     host: String,
     user: String,
     port: u16,
@@ -34,7 +31,7 @@ pub(super) struct Endpoint {
 }
 
 impl Endpoint {
-    pub(super) fn parse(destination: &str, fingerprint: &str) -> Result<Self, &'static str> {
+    pub(crate) fn parse(destination: &str, fingerprint: &str) -> Result<Self, &'static str> {
         let destination = reusable_destination(destination).ok_or("ios_ssh_destination")?;
         let user = destination.user.ok_or("ios_ssh_destination")?;
         let pin: Fingerprint = fingerprint.parse().map_err(|_| "ios_ssh_fingerprint")?;
@@ -98,13 +95,13 @@ impl Drop for SocketGuard {
     }
 }
 
-pub(super) struct ExecChannel {
+pub(crate) struct ExecChannel {
     channel: Channel<client::Msg>,
     session: client::Handle<VerifyHost>,
     _socket: SocketGuard,
 }
 
-pub(super) enum ExecEvent {
+pub(crate) enum ExecEvent {
     Stdout(Vec<u8>),
     Stderr(Vec<u8>),
     Eof,
@@ -113,7 +110,7 @@ pub(super) enum ExecEvent {
 }
 
 impl ExecChannel {
-    pub(super) async fn open(
+    pub(crate) async fn open(
         endpoint: &Endpoint,
         key: Arc<PrivateKey>,
         command: &str,
@@ -133,6 +130,8 @@ impl ExecChannel {
                 },
                 channel_buffer_size: 8,
                 window_size: 256 * 1024,
+                keepalive_interval: Some(Duration::from_secs(15)),
+                keepalive_max: 3,
                 ..client::Config::default()
             };
             let mut session = client::connect_stream(
@@ -181,20 +180,47 @@ impl ExecChannel {
         .map_err(|_| CONNECTION_ERROR)?
     }
 
-    #[cfg(any(test, feature = "ios-ssh-smoke"))]
-    pub(super) async fn write(&self, bytes: &[u8]) -> Result<(), &'static str> {
-        if bytes.len() > MAX_WRITE_BYTES {
-            return Err(CONNECTION_ERROR);
+    pub(crate) fn split(self) -> (ExecReader, ExecWriter) {
+        let (reader, writer) = self.channel.split();
+        (
+            ExecReader {
+                reader,
+                session: self.session,
+                _socket: self._socket,
+            },
+            ExecWriter(writer),
+        )
+    }
+}
+
+pub(crate) struct ExecWriter(russh::ChannelWriteHalf<client::Msg>);
+
+impl ExecWriter {
+    pub(crate) async fn write(&self, bytes: &[u8]) -> Result<(), &'static str> {
+        for chunk in bytes.chunks(WRITE_CHUNK_BYTES) {
+            self.0
+                .data_bytes(chunk.to_vec())
+                .await
+                .map_err(|_| CONNECTION_ERROR)?;
         }
-        timeout(SSH_COMMAND_TIMEOUT, self.channel.data_bytes(bytes.to_vec()))
-            .await
-            .map_err(|_| CONNECTION_ERROR)?
-            .map_err(|_| CONNECTION_ERROR)
+        Ok(())
     }
 
-    pub(super) async fn next(&mut self) -> Result<ExecEvent, &'static str> {
+    pub(crate) async fn eof(&self) -> Result<(), &'static str> {
+        self.0.eof().await.map_err(|_| CONNECTION_ERROR)
+    }
+}
+
+pub(crate) struct ExecReader {
+    reader: russh::ChannelReadHalf,
+    session: client::Handle<VerifyHost>,
+    _socket: SocketGuard,
+}
+
+impl ExecReader {
+    pub(crate) async fn next(&mut self) -> Result<ExecEvent, &'static str> {
         loop {
-            match self.channel.wait().await {
+            match self.reader.wait().await {
                 Some(ChannelMsg::Data { data }) => return Ok(ExecEvent::Stdout(data.to_vec())),
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
                     return Ok(ExecEvent::Stderr(data.to_vec()));
@@ -210,9 +236,9 @@ impl ExecChannel {
         }
     }
 
-    pub(super) async fn close(self) {
+    pub(crate) async fn close(self, writer: &ExecWriter) {
         let _ = timeout(CLOSE_TIMEOUT, async {
-            let _ = self.channel.close().await;
+            let _ = writer.0.close().await;
             if self
                 .session
                 .disconnect(Disconnect::ByApplication, "", "")
@@ -237,14 +263,14 @@ pub(super) async fn run_command(
     key: Arc<PrivateKey>,
     command: &str,
 ) -> Result<CommandOutput, &'static str> {
-    let mut exec = ExecChannel::open(endpoint, key, command).await?;
+    let (mut reader, writer) = ExecChannel::open(endpoint, key, command).await?.split();
     let result = timeout(SSH_COMMAND_TIMEOUT, async {
-        exec.channel.eof().await.map_err(|_| CONNECTION_ERROR)?;
+        writer.eof().await?;
         let mut stdout = Vec::new();
         let mut stderr_bytes = 0;
         let mut status = None;
         loop {
-            match exec.next().await? {
+            match reader.next().await? {
                 ExecEvent::Stdout(bytes) => stdout.extend_from_slice(&bytes),
                 ExecEvent::Stderr(bytes) => stderr_bytes += bytes.len(),
                 ExecEvent::Exit(code) => status = Some(code),
@@ -261,6 +287,6 @@ pub(super) async fn run_command(
         })
     })
     .await;
-    exec.close().await;
+    reader.close(&writer).await;
     result.map_err(|_| CONNECTION_ERROR)?
 }

@@ -1,5 +1,7 @@
+#[cfg(not(target_os = "ios"))]
+use crate::ssh::run_remote_command;
 use crate::{
-    ssh::{remote_login_shell_command, run_remote_command},
+    ssh::remote_login_shell_command,
     storage::pi_agent_dir,
     telemetry::{trace_context::TraceContext, Telemetry},
 };
@@ -47,17 +49,25 @@ pub async fn read_remote_model_scope(
     let _span = telemetry_context
         .as_ref()
         .and_then(|context| telemetry.start_command_span(context, "read_remote_model_scope"));
-    tauri::async_runtime::spawn_blocking(move || {
-        let command = remote_settings_command();
-        let output = run_remote_command(&connection_string, &command)?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(parse_model_scope(settings_between_markers(&stdout)))
+    let command = remote_settings_command();
+    #[cfg(target_os = "ios")]
+    let stdout =
+        crate::ssh::embedded::setup::read_remote_stdout(&connection_string, &command).await?;
+    #[cfg(not(target_os = "ios"))]
+    let stdout = tauri::async_runtime::spawn_blocking(move || {
+        run_remote_command(&connection_string, &command).map(|output| output.stdout)
     })
     .await
-    .map_err(|error| format!("Could not read the remote Pi settings: {error}"))?
+    .map_err(|error| format!("Could not read the remote Pi settings: {error}"))??;
+    Ok(parse_remote_model_scope(&stdout))
 }
 
-fn remote_settings_command() -> String {
+pub(super) fn parse_remote_model_scope(output: &[u8]) -> Vec<String> {
+    let stdout = String::from_utf8_lossy(output);
+    parse_model_scope(settings_between_markers(&stdout))
+}
+
+pub(super) fn remote_settings_command() -> String {
     let command = format!(
         "exec /bin/sh -c {}",
         shell_words::quote(REMOTE_SETTINGS_INNER_COMMAND),

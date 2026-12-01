@@ -2,10 +2,22 @@ import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import sessionControllerFixture from '../../../../tests/support/session-controller';
-import { state, type SessionController } from '../../../composables/state';
+import {
+  canRecoverRuntime,
+  state,
+  type ProjectSummary,
+  type SessionController,
+} from '../../../composables/state';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async () => undefined),
+}));
+
+const nativeTarget = vi.hoisted(() => ({ ios: false }));
+vi.mock('../../native-target', () => ({
+  get default(): boolean {
+    return nativeTarget.ios;
+  },
 }));
 
 vi.mock('../../telemetry', () => ({
@@ -39,7 +51,39 @@ function makeController(
   });
 }
 
+function selectRemoteController(): {
+  controller: SessionController;
+  project: ProjectSummary;
+} {
+  const controller = makeController({
+    generation: 0,
+    ready: false,
+    draft: 'Keep this draft',
+  });
+  const project = {
+    path: controller.projectPath,
+    name: 'Remote project',
+    workingDirectory: '/remote/project',
+    connectionString: 'ssh fixture@example',
+    collapsed: false,
+    selected: true,
+    sessions: [],
+  };
+  state.workspace = {
+    activeProjectPath: project.path,
+    piPath: null,
+    projects: [project],
+  };
+  state.controllers.push(controller);
+  state.activeControllerKey = controller.key;
+  state.activeProjectPath = project.path;
+  state.activeSessionId = controller.sessionId;
+  state.activeSessionPath = controller.sessionPath;
+  return { controller: state.controllers[0]!, project };
+}
+
 beforeEach(async () => {
+  nativeTarget.ios = false;
   mockInvoke.mockClear();
   state.controllers.splice(0);
   state.workspaceFeedback = [];
@@ -570,6 +614,220 @@ describe('runtime failures and recovery', () => {
       );
     },
   );
+
+  it.each(['pending', 'published'])(
+    'stops a %s iOS launch before enabling Retry',
+    async (publication) => {
+      const { submitRemoteConnection } =
+        await import('../../../composables/useTau/remote');
+      const {
+        handleBridgeEvent,
+        handleResponse,
+        startController,
+        remoteConnectionTimeoutMs,
+      } = await import('./index');
+      const { invokeTraced } = await import('../../telemetry');
+      nativeTarget.ios = true;
+      const { controller, project } = selectRemoteController();
+      let resolveInitialStart!: (generation: number) => void;
+      const initialStart = new Promise<number>((resolve) => {
+        resolveInitialStart = resolve;
+      });
+      let resolveStop!: () => void;
+      const stop = new Promise<void>((resolve) => {
+        resolveStop = resolve;
+      });
+      let resolveRetry!: (generation: number) => void;
+      const retryStart = new Promise<number>((resolve) => {
+        resolveRetry = resolve;
+      });
+      let launches = 0;
+      vi.mocked(invokeTraced).mockImplementation(async (command) => {
+        if (command === 'start_pi_remote')
+          return ++launches === 1 ? initialStart : retryStart;
+        if (command === 'stop_pi') return stop;
+        return undefined;
+      });
+
+      vi.useFakeTimers();
+      try {
+        const initial = startController(
+          controller,
+          project,
+          controller.sessionPath,
+        );
+        const started = {
+          runtimeId: controller.runtimeId,
+          generation: 1,
+          kind: 'started' as const,
+        };
+        if (publication === 'published') await handleBridgeEvent(started);
+        await vi.advanceTimersByTimeAsync(remoteConnectionTimeoutMs);
+        expect(invokeTraced).toHaveBeenCalledWith(
+          'stop_pi',
+          expect.objectContaining({ runtimeId: controller.runtimeId }),
+        );
+        expect(controller).toMatchObject({
+          generation: publication === 'published' ? 1 : 0,
+          starting: true,
+        });
+        expect(state.remoteRetry).toBeUndefined();
+        await submitRemoteConnection();
+        expect(launches).toBe(1);
+
+        resolveStop();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(state.remoteDialogOpen).toBe(true);
+        expect(state.remoteConnectionError).toContain('timed out');
+        expect(state.remoteRetry).toMatchObject({
+          controllerKey: controller.key,
+          projectPath: project.path,
+          sessionPath: controller.sessionPath,
+        });
+
+        const retry = submitRemoteConnection();
+        expect(launches).toBe(2);
+        if (publication === 'pending') await handleBridgeEvent(started);
+        resolveInitialStart(1);
+        await initial;
+        expect(controller).toMatchObject({
+          generation: 0,
+          starting: true,
+          connectingRemote: true,
+          remoteConnectionTimedOut: false,
+          draft: 'Keep this draft',
+        });
+        expect(state.remoteConnecting).toBe(true);
+        expect(state.remoteConnectionError).toBe('');
+
+        resolveRetry(2);
+        await retry;
+        expect(controller.generation).toBe(2);
+        expect(controller.bootstrapStateRequestId).not.toBe('');
+        await handleResponse(controller, {
+          id: controller.bootstrapStateRequestId,
+          command: 'get_state',
+          success: true,
+          data: {
+            sessionId: controller.sessionId,
+            sessionFile: controller.sessionPath,
+            isStreaming: false,
+          },
+        });
+        expect(state.remoteDialogOpen).toBe(false);
+        expect(state.remoteRetry).toBeUndefined();
+        expect(
+          vi
+            .mocked(invokeTraced)
+            .mock.calls.map(([command]) => command)
+            .filter(
+              (command) =>
+                command === 'start_pi_remote' || command === 'stop_pi',
+            ),
+        ).toEqual(['start_pi_remote', 'stop_pi', 'start_pi_remote']);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('keeps Reconnect enabled when iOS publishes started during timeout cleanup', async () => {
+    const { recoverSession } =
+      await import('../../../composables/useTau/remote');
+    const { handleBridgeEvent, remoteConnectionTimeoutMs } =
+      await import('./index');
+    const { invokeTraced } = await import('../../telemetry');
+    nativeTarget.ios = true;
+    const { controller } = selectRemoteController();
+    controller.runtimeDisconnected = true;
+    let resolveStart!: (generation: number) => void;
+    const start = new Promise<number>((resolve) => {
+      resolveStart = resolve;
+    });
+    let resolveStop!: () => void;
+    const stop = new Promise<void>((resolve) => {
+      resolveStop = resolve;
+    });
+    let launches = 0;
+    vi.mocked(invokeTraced).mockImplementation(async (command) => {
+      if (command === 'start_pi_remote') return ++launches === 1 ? start : 2;
+      if (command === 'stop_pi') return stop;
+      return undefined;
+    });
+
+    vi.useFakeTimers();
+    try {
+      const reconnect = recoverSession();
+      await vi.advanceTimersByTimeAsync(remoteConnectionTimeoutMs);
+      expect(canRecoverRuntime.value).toBe(false);
+
+      await handleBridgeEvent({
+        runtimeId: controller.runtimeId,
+        generation: 1,
+        kind: 'started',
+      });
+      expect(controller.generation).toBe(0);
+      resolveStop();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(canRecoverRuntime.value).toBe(true);
+      expect(feedbackMessage(controller)).toBe(
+        'The remote connection failed. Try reconnecting again.',
+      );
+      expect(state.remoteRetry).toBeUndefined();
+      await recoverSession();
+      resolveStart(1);
+      await reconnect;
+      expect(controller.generation).toBe(2);
+      expect(controller.bootstrapStateRequestId).not.toBe('');
+      expect(launches).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops a desktop remote runtime that starts after its watchdog expires', async () => {
+    const { startController, remoteConnectionTimeoutMs } =
+      await import('./index');
+    const { invokeTraced } = await import('../../telemetry');
+    const { controller, project } = selectRemoteController();
+    let resolveStart!: (generation: number) => void;
+    const start = new Promise<number>((resolve) => {
+      resolveStart = resolve;
+    });
+    vi.mocked(invokeTraced).mockImplementation(async (command) =>
+      command === 'start_pi_remote' ? start : undefined,
+    );
+
+    vi.useFakeTimers();
+    try {
+      const initial = startController(
+        controller,
+        project,
+        controller.sessionPath,
+      );
+      await vi.advanceTimersByTimeAsync(remoteConnectionTimeoutMs);
+      expect(state.remoteConnectionError).toContain('timed out');
+      expect(state.remoteRetry).toBeDefined();
+      expect(invokeTraced).not.toHaveBeenCalledWith(
+        'stop_pi',
+        expect.anything(),
+        undefined,
+      );
+
+      resolveStart(1);
+      await initial;
+      expect(invokeTraced).toHaveBeenCalledWith(
+        'stop_pi',
+        expect.objectContaining({ runtimeId: controller.runtimeId }),
+        undefined,
+      );
+      expect(controller.generation).toBe(0);
+      expect(mockInvoke).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('turns an established remote exit into session-local recovery state', async () => {
     const { handleBridgeEvent, runtimeDisconnectedMessage } =

@@ -47,6 +47,7 @@ import {
   appendStream,
 } from './history';
 import {
+  acceptsEmbeddedLaunchEvent,
   rpc,
   clearCompactionRefreshWatch,
   piConnectionFailureMessage,
@@ -87,7 +88,8 @@ import { cancelSetup, failSetupConnection } from './setup';
 
 async function handleBridgeEvent(event: PiBridgeEvent): Promise<void> {
   const controller = controllerByRuntimeId(event.runtimeId);
-  if (!controller) return;
+  if (!controller || !acceptsEmbeddedLaunchEvent(controller, event.generation))
+    return;
   touchController(controller);
   if (event.kind === 'started') {
     if (event.generation > controller.generation) {
