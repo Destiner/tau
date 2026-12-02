@@ -25,9 +25,12 @@ import ModelSelector from '../components/ModelSelector.vue';
 import UiButton from '../components/ui/UiButton.vue';
 import type { ModelOption } from '../lib/pi/model-scope';
 
-const selectedModel = ref('openai-codex/gpt-5.6-sol');
+const overflowing = new URLSearchParams(location.search).has('overflow');
+const selectedModel = ref(
+  overflowing ? 'anthropic/claude-1' : 'openai-codex/gpt-5.6-sol',
+);
 const emptyModel = ref('');
-const models: ModelOption[] = [
+const standardModels: ModelOption[] = [
   {
     provider: 'openai-codex',
     id: 'gpt-5.6-sol',
@@ -59,6 +62,26 @@ const models: ModelOption[] = [
     reasoning: true,
   },
 ];
+const models = overflowing
+  ? [
+      ...fixtureModels('anthropic', 'Claude', 20),
+      ...fixtureModels('openai', 'GPT', 20),
+      ...fixtureModels('openai-codex', 'Codex', 12),
+    ]
+  : standardModels;
+
+function fixtureModels(
+  provider: string,
+  name: string,
+  count: number,
+): ModelOption[] {
+  return Array.from({ length: count }, (_, index) => ({
+    provider,
+    id: `${name.toLowerCase()}-${index + 1}`,
+    name: `${name} ${index + 1}`,
+    reasoning: true,
+  }));
+}
 </script>
 
 <style scoped>

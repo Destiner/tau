@@ -403,6 +403,7 @@ import {
 import { paletteLayerOpen } from './lib/app-commands/surface';
 import appVersion from './lib/app-version';
 import installIosViewport from './lib/ios-viewport';
+import groupModelsByProvider from './lib/model-selector';
 import isIosTarget from './lib/native-target';
 import { recoverReload } from './lib/pi/runtime/reload';
 import {
@@ -1299,11 +1300,17 @@ const paletteRows = computed<CommandPaletteRow[]>(() => {
       detail: p.connectionString ?? p.workingDirectory,
     }));
   if (palettePage.value === 'models')
-    return models.value.map((m) => ({
-      id: `${m.provider}/${m.id}`,
-      title: m.name,
-      searchText: m.id,
-    }));
+    return groupModelsByProvider(models.value).flatMap(
+      ({ id, label, models }) => {
+        const section = { id, label };
+        return models.map((model) => ({
+          id: `${id}/${model.id}`,
+          title: model.name,
+          searchText: model.id,
+          section,
+        }));
+      },
+    );
   return efforts.value.map((effort) => ({
     id: effort,
     title: effortLabels[effort],

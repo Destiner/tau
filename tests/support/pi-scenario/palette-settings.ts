@@ -12,9 +12,25 @@ import {
 } from './index';
 
 const models = [
-  { provider: 'first', id: 'shared', name: 'Alpha Shared', reasoning: true },
-  { provider: 'second', id: 'shared', name: 'Beta Shared', reasoning: true },
-  { provider: 'third', id: 'gamma', name: 'Gamma', reasoning: true },
+  {
+    provider: 'openai',
+    id: 'vendor/shared',
+    name: 'Alpha Shared',
+    reasoning: true,
+  },
+  {
+    provider: 'openai-codex',
+    id: 'vendor/shared',
+    name: 'Beta Shared',
+    reasoning: true,
+  },
+  { provider: 'team-gateway', id: 'gamma', name: 'Gamma', reasoning: true },
+  {
+    provider: 'openai-codex',
+    id: 'codex-unique',
+    name: 'Delta',
+    reasoning: true,
+  },
 ];
 const currentState = { ...mainSessionState, model: models[1]! };
 
@@ -98,7 +114,7 @@ const paletteSettingsConfirm = scenario('palette-settings-confirm', [
     kind: 'request',
     runtime: 'main',
     capture: 'change-model',
-    match: { type: 'set_model', provider: 'first', modelId: 'shared' },
+    match: { type: 'set_model', provider: 'openai', modelId: 'vendor/shared' },
   },
   { kind: 'response', request: 'change-model', command: 'set_model' },
   {
