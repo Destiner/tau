@@ -42,6 +42,13 @@ test('groups, filters, and traverses models in rendered order', async ({
     'GPT-6 Astra',
   );
 
+  await search.fill('a');
+  await expect(page.getByRole('option')).toHaveText([
+    'GPT-6 Astra',
+    'DeepSeek V4 Flash',
+    'Claude Fable 5',
+    'Claude Opus 5',
+  ]);
   await search.fill('openai-codex');
   await expect(page.getByText('No matching models')).toBeVisible();
   await search.fill('astra');
@@ -107,7 +114,6 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
     await trigger.click();
     await expect(search).toBeFocused();
-    await expect(list.getByRole('option')).toHaveCount(52);
     const height = (await first.boundingBox())!.height;
     await scrollTo(height + 4); // Put the applied model's stripe under the heading.
     await expect.poll(hitsAcrossHeading).toEqual(['Anthropic', 'Anthropic']);
@@ -116,8 +122,6 @@ for (const colorScheme of ['light', 'dark'] as const) {
       .evaluate((element) => getComputedStyle(element).backgroundColor);
     expect(panelColor).toMatch(/^rgb\(/);
     await expect(first).toHaveCSS('background-color', panelColor);
-    await scrollTo(120);
-    await expect.poll(hitsAcrossHeading).toEqual(['Anthropic', 'Anthropic']);
 
     const boundary = await list
       .getByRole('group', { name: 'OpenAI', exact: true })

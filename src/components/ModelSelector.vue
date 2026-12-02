@@ -17,7 +17,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
-import groupModelsByProvider from '../lib/model-selector';
+import { providerLabel } from '../lib/model-selector';
 import type { ModelOption } from '../lib/pi/model-scope';
 
 import UiSelect from './ui/UiSelect.vue';
@@ -46,14 +46,11 @@ function forwardSelect(value: string): void {
 }
 
 const options = computed(() =>
-  groupModelsByProvider(props.models).flatMap(({ id, label, models }) => {
-    const group = { id, label };
-    return models.map((model) => ({
-      value: `${id}/${model.id}`,
-      label: model.name,
-      group,
-      searchText: model.id,
-    }));
-  }),
+  props.models.map(({ provider, id, name }) => ({
+    value: `${provider}/${id}`,
+    label: name,
+    group: { id: provider, label: providerLabel(provider) },
+    searchText: id,
+  })),
 );
 </script>

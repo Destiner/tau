@@ -62,7 +62,7 @@
           :aria-label="optionsLabel"
         >
           <div
-            v-for="group in groups"
+            v-for="group in visibleGroups"
             :key="group.id"
             :role="group.label ? 'group' : undefined"
             :aria-label="group.label"
@@ -90,7 +90,7 @@
             </UiListOption>
           </div>
           <p
-            v-if="filteredOptions.length === 0"
+            v-if="visibleGroups.length === 0"
             class="ui-select-empty"
           >
             {{ emptyLabel }}
@@ -232,18 +232,9 @@ const triggerElement = computed(() => {
 });
 const triggerStyle = computed(() => ({ maxWidth: `${props.maxWidth}px` }));
 const optionsLabel = computed(() => props.optionsLabel ?? `${props.label}s`);
-const filteredOptions = computed(() => {
-  const normalized = query.value.trim().toLocaleLowerCase();
-  if (!normalized) return props.options;
-  return props.options.filter((option) =>
-    `${option.label} ${option.searchText ?? ''}`
-      .toLocaleLowerCase()
-      .includes(normalized),
-  );
-});
-const groups = computed<UiSelectGroup[]>(() => {
+const groups = computed(() => {
   const grouped = new Map<string | undefined, UiSelectGroup>();
-  for (const option of filteredOptions.value) {
+  for (const option of props.options) {
     const id = option.group?.id;
     const group = grouped.get(id) ?? { ...option.group, options: [] };
     group.options.push(option);
@@ -251,8 +242,22 @@ const groups = computed<UiSelectGroup[]>(() => {
   }
   return [...grouped.values()];
 });
+const visibleGroups = computed(() => {
+  const normalized = query.value.trim().toLocaleLowerCase();
+  if (!normalized) return groups.value;
+  return groups.value
+    .map((group) => ({
+      ...group,
+      options: group.options.filter((option) =>
+        `${option.label} ${option.searchText ?? ''}`
+          .toLocaleLowerCase()
+          .includes(normalized),
+      ),
+    }))
+    .filter((group) => group.options.length > 0);
+});
 const displayedOptions = computed(() =>
-  groups.value.flatMap((group) => group.options),
+  visibleGroups.value.flatMap((group) => group.options),
 );
 const cursorOption = computed(() =>
   displayedOptions.value.find((option) => option.value === cursorValue.value),
