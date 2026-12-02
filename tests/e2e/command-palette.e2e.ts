@@ -150,13 +150,61 @@ for (const [title, current, other, applied] of [
   });
 }
 
+test('Choose Model groups interleaved models by provider in keyboard order', async ({
+  page,
+}) => {
+  await loadSettingsScenario(page);
+  const search = await openSettings(page, 'Choose Model', false);
+  const list = page.getByRole('listbox', { name: 'Choose Model' });
+  const groups = list.getByRole('group');
+  await expect(groups).toHaveCount(3);
+  await expect(groups.nth(0)).toHaveAccessibleName('OpenAI');
+  await expect(groups.nth(1)).toHaveAccessibleName('OpenAI Codex');
+  await expect(groups.nth(2)).toHaveAccessibleName('Team Gateway');
+  await expect(list.getByRole('option')).toHaveText([
+    'Alpha Shared',
+    'Beta Shared',
+    'Delta',
+    'Gamma',
+  ]);
+  await expectCandidate(page, search, 'Beta Shared');
+  await list.getByText('OpenAI', { exact: true }).click();
+  await expect(list.getByRole('option', { selected: true })).toHaveText(
+    'Beta Shared',
+  );
+  await search.press('ArrowDown');
+  await expectCandidate(page, search, 'Delta');
+  await search.press('ArrowDown');
+  await expectCandidate(page, search, 'Gamma');
+  await search.press('ArrowUp');
+  await expectCandidate(page, search, 'Delta');
+
+  await search.fill('OpenAI Codex');
+  await expect(groups).toHaveCount(1);
+  await expect(groups.first()).toHaveAccessibleName('OpenAI Codex');
+  await expect(list.getByRole('option')).toHaveText(['Beta Shared', 'Delta']);
+  await search.fill('/shared');
+  await expect(groups).toHaveCount(2);
+  await expect(list.getByRole('option')).toHaveText([
+    'Alpha Shared',
+    'Beta Shared',
+  ]);
+  await search.fill('Delta');
+  await expect(groups).toHaveCount(1);
+  await expectCandidate(page, search, 'Delta');
+  await search.fill('no-such-provider-or-model');
+  await expect(groups).toHaveCount(0);
+  await expect(search).not.toHaveAttribute('aria-activedescendant');
+});
+
 test('settings confirmations use exact model provider and reopen with newly applied values', async ({
   page,
 }) => {
   const composer = await loadSettingsScenario(page, 'palette-settings-confirm');
   await composer.fill('Keep draft through confirmations');
   let search = await openSettings(page, 'Choose Model');
-  await search.fill('Alpha');
+  await search.fill('Alpha /shared');
+  await expectCandidate(page, search, 'Alpha Shared');
   await search.press('Enter');
   await expect(page.getByRole('dialog', { name: 'Choose Model' })).toHaveCount(
     0,

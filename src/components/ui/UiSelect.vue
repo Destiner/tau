@@ -61,9 +61,11 @@
           role="listbox"
           :aria-label="optionsLabel"
         >
-          <template
+          <div
             v-for="group in groups"
-            :key="group.key"
+            :key="group.id"
+            :role="group.label ? 'group' : undefined"
+            :aria-label="group.label"
           >
             <div
               v-if="group.label"
@@ -86,7 +88,7 @@
             >
               {{ option.label }}
             </UiListOption>
-          </template>
+          </div>
           <p
             v-if="filteredOptions.length === 0"
             class="ui-select-empty"
@@ -175,12 +177,12 @@ import type { ActionTooltip } from './action-tooltip';
 interface UiSelectOption {
   value: string;
   label: string;
-  group?: string;
+  group?: { id: string; label: string };
   searchText?: string;
 }
 
 interface UiSelectGroup {
-  key: string;
+  id?: string;
   label?: string;
   options: UiSelectOption[];
 }
@@ -240,16 +242,12 @@ const filteredOptions = computed(() => {
   );
 });
 const groups = computed<UiSelectGroup[]>(() => {
-  const grouped = new Map<string, UiSelectGroup>();
+  const grouped = new Map<string | undefined, UiSelectGroup>();
   for (const option of filteredOptions.value) {
-    const key = option.group ?? '';
-    const group = grouped.get(key) ?? {
-      key,
-      label: option.group,
-      options: [],
-    };
+    const id = option.group?.id;
+    const group = grouped.get(id) ?? { ...option.group, options: [] };
     group.options.push(option);
-    grouped.set(key, group);
+    grouped.set(id, group);
   }
   return [...grouped.values()];
 });
@@ -287,13 +285,7 @@ watch(open, (isOpen) => {
   )
     ? modelValue.value
     : '';
-  void nextTick(() => {
-    const option = cursorOption.value;
-    if (!option) return;
-    document
-      .getElementById(optionId(option))
-      ?.scrollIntoView({ block: 'nearest' });
-  });
+  void revealCursor();
 });
 
 watch(displayedOptions, (options) => {
@@ -308,7 +300,16 @@ watch(displayedOptions, (options) => {
 });
 
 function optionId(option: UiSelectOption): string {
-  return `${selectId}-${option.value.replaceAll(/[^a-zA-Z0-9_-]/g, '-')}`;
+  return `${selectId}-${encodeURIComponent(option.value)}`;
+}
+
+async function revealCursor(): Promise<void> {
+  await nextTick();
+  const option = cursorOption.value;
+  if (!open.value || !option) return;
+  document
+    .getElementById(optionId(option))
+    ?.scrollIntoView({ block: 'nearest' });
 }
 
 function setCursor(option: UiSelectOption): void {
@@ -354,11 +355,7 @@ function handleSearchKeydown(event: KeyboardEvent): void {
   const option = displayedOptions.value[nextIndex];
   if (!option) return;
   cursorValue.value = option.value;
-  void nextTick(() =>
-    document
-      .getElementById(optionId(option))
-      ?.scrollIntoView({ block: 'nearest' }),
-  );
+  void revealCursor();
 }
 </script>
 
@@ -412,22 +409,28 @@ function handleSearchKeydown(event: KeyboardEvent): void {
 }
 
 :global(.ui-select-filtered-options) {
+  --ui-select-heading-height: calc(var(--control-sm) + 5px);
+
   min-height: 0;
   padding: 0 4px 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
+:global(.ui-select-filtered-options:has(.ui-select-group-heading)) {
+  scroll-padding-top: var(--ui-select-heading-height);
+}
+
 :global(.ui-select-group-heading) {
   display: flex;
   position: sticky;
+  z-index: 1;
   top: 0;
   align-items: center;
-  height: var(--control-sm);
-  margin-right: 10px;
+  height: var(--ui-select-heading-height);
   padding: 0 8px;
   background: var(--panel-raised);
-  color: var(--faint);
+  color: var(--muted);
   font-size: var(--text-xs);
 }
 

@@ -1,7 +1,10 @@
+import type { ModelOption } from './pi/model-scope';
+
 const providerLabels: Record<string, string> = {
   'amazon-bedrock': 'Amazon Bedrock',
   'github-copilot': 'GitHub Copilot',
   'google-vertex': 'Google Vertex',
+  openai: 'OpenAI',
   'openai-codex': 'OpenAI Codex',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode Go',
@@ -10,11 +13,34 @@ const providerLabels: Record<string, string> = {
   xai: 'xAI',
 };
 
-export default function providerLabel(provider: string): string {
-  return (
-    providerLabels[provider] ??
-    provider
-      .replaceAll('-', ' ')
-      .replace(/\b\w/g, (letter) => letter.toUpperCase())
-  );
+function providerLabel(provider: string): string {
+  if (Object.hasOwn(providerLabels, provider)) return providerLabels[provider]!;
+  return provider
+    .replaceAll('-', ' ')
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+interface ModelProviderGroup {
+  id: string;
+  label: string;
+  models: ModelOption[];
+}
+
+export default function groupModelsByProvider(
+  models: readonly ModelOption[],
+): ModelProviderGroup[] {
+  const groups = new Map<string, ModelProviderGroup>();
+  for (const model of models) {
+    let group = groups.get(model.provider);
+    if (!group) {
+      group = {
+        id: model.provider,
+        label: providerLabel(model.provider),
+        models: [],
+      };
+      groups.set(model.provider, group);
+    }
+    group.models.push(model);
+  }
+  return [...groups.values()];
 }
