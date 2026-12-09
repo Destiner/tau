@@ -6,6 +6,7 @@ for (const [role, id] of [
 ] as const) {
   test(`copies raw ${role} Markdown from below the message`, async ({
     page,
+    browserName,
   }) => {
     const source = `**${role}** and [a link](https://example.com)  \n\n\`\`\`ts\n  const value = 1;\n\`\`\`\n`;
     await page.addInitScript((failFirst) => {
@@ -52,7 +53,12 @@ for (const [role, id] of [
     if (role === 'assistant') {
       await page.mouse.move(0, 0);
       await markdown.getByRole('button', { name: 'Copy Code' }).focus();
-      await page.keyboard.press('Tab');
+      // macOS WebKit's Option+Tab includes buttons in sequential navigation.
+      await page.keyboard.press(
+        browserName === 'webkit' && process.platform === 'darwin'
+          ? 'Alt+Tab'
+          : 'Tab',
+      );
       await expect(copy).toBeFocused();
       await expect(action).toHaveCSS('opacity', '1');
       await page.keyboard.press('Enter');
