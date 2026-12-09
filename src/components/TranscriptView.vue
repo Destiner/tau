@@ -42,24 +42,28 @@
                 },
               ]"
             >
-              <MarkdownText
-                v-if="messageAt(virtualRow.index)?.kind === 'user'"
-                class="user-bubble transcript-markdown"
-                :search-entry-id="messageAt(virtualRow.index)?.id"
-                :source="messageAt(virtualRow.index)?.text ?? ''"
-                :base-path="basePath"
-                :copy-paths="copyPaths"
-                :remote-project-path="remoteProjectPath"
-              />
-              <MarkdownText
-                v-else-if="messageAt(virtualRow.index)?.kind === 'assistant'"
-                class="transcript-markdown"
-                :search-entry-id="messageAt(virtualRow.index)?.id"
-                :source="messageAt(virtualRow.index)?.text ?? ''"
-                :base-path="basePath"
-                :copy-paths="copyPaths"
-                :remote-project-path="remoteProjectPath"
-              />
+              <template
+                v-if="
+                  messageAt(virtualRow.index)?.kind === 'user' ||
+                  messageAt(virtualRow.index)?.kind === 'assistant'
+                "
+              >
+                <MarkdownText
+                  class="transcript-markdown"
+                  :class="{
+                    'user-bubble': messageAt(virtualRow.index)?.kind === 'user',
+                  }"
+                  :search-entry-id="messageAt(virtualRow.index)?.id"
+                  :source="messageAt(virtualRow.index)?.text ?? ''"
+                  :base-path="basePath"
+                  :copy-paths="copyPaths"
+                  :remote-project-path="remoteProjectPath"
+                />
+                <MessageCopyAction
+                  v-if="messageAt(virtualRow.index)?.text"
+                  :source="messageAt(virtualRow.index)!.text"
+                />
+              </template>
               <CompactionDivider
                 v-else-if="messageAt(virtualRow.index)?.kind === 'compaction'"
                 :entry="messageAt(virtualRow.index)!"
@@ -175,6 +179,7 @@ import ActivityRow from './ActivityRow.vue';
 import CompactionDivider from './CompactionDivider.vue';
 import ErrorNotice from './ErrorNotice.vue';
 import ExtensionDialog from './ExtensionDialog.vue';
+import MessageCopyAction from './MessageCopyAction.vue';
 import TranscriptNotice from './TranscriptNotice.vue';
 import MarkdownText from './ui/MarkdownText.vue';
 import UiSpinner from './ui/UiSpinner.vue';
@@ -673,9 +678,18 @@ defineExpose({ scrollToEnd, revealSearchMatch, cancelSearchNavigation });
   padding-bottom: 22px;
 }
 
-.message.user {
-  display: flex;
-  justify-content: flex-start;
+.message.user,
+.message.assistant {
+  padding-bottom: 4px;
+}
+
+.message:hover {
+  --message-copy-opacity: 1;
+  --message-copy-pointer-events: auto;
+}
+
+.message.assistant :deep(.transcript-markdown > :last-child) {
+  margin-bottom: 0;
 }
 
 .message.user.pending {
