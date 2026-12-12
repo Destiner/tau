@@ -1,3 +1,8 @@
+import {
+  beginAttachmentSend,
+  canSubmitContent,
+  settleAttachmentSend,
+} from '../../lib/attachments';
 import { errorCopy } from '../../lib/error-copy';
 import { isReloadCommand } from '../../lib/pi/extension-command';
 import {
@@ -16,6 +21,7 @@ import {
   submitQueuedMessage,
   watchAbort,
 } from '../../lib/pi/runtime';
+import { prepareAttachmentMessage } from '../../lib/pi/runtime/attachment-delivery';
 import { startReload } from '../../lib/pi/runtime/reload';
 import { startActionSpan } from '../../lib/telemetry';
 import {
@@ -46,18 +52,21 @@ function createComposer(
   ): Promise<void> {
     const controller = activeController.value;
     const submittedDraft = controller?.draft ?? '';
-    const message = submittedDraft.trim();
+    let message = submittedDraft.trim();
+    if (!controller || !canSubmitContent(controller)) return;
+    if (controller.attachments.length && isReloadCommand(message)) {
+      controller.attachmentRetry = undefined;
+      controller.attachmentError =
+        'Remove the attachments before running /reload.';
+      return;
+    }
     if (
       controller?.setupFailure &&
       !invokesExtensionCommand(controller, message)
     )
       return;
     if (controller?.streaming) {
-      if (
-        !message ||
-        !canQueue.value ||
-        invokesExtensionCommand(controller, message)
-      )
+      if (!canQueue.value || invokesExtensionCommand(controller, message))
         return;
       markUserMessageSubmitted(controller);
       const project = state.workspace?.projects.find(
@@ -72,8 +81,6 @@ function createComposer(
       return;
     }
     if (
-      !controller ||
-      !message ||
       !canCompose.value ||
       controller.streaming ||
       controller.stopping ||
@@ -90,10 +97,9 @@ function createComposer(
     );
     try {
       const command = invokesExtensionCommand(controller, message);
-      if (!command && !controller.phantom) {
-        markUserMessageSubmitted(controller);
-      }
-
+      const files = controller.attachments.length
+        ? beginAttachmentSend(controller)
+        : undefined;
       controller.promptSubmitting = true;
       controller.queueFeedback = '';
       controller.draft = '';
@@ -114,12 +120,32 @@ function createComposer(
         return;
       }
 
+      if (files) {
+        const wire = await prepareAttachmentMessage(controller, files);
+        if (controller.attachmentSend?.id !== files.id) return;
+        if (
+          !wire ||
+          controller.streaming ||
+          controller.working ||
+          controller.stopping ||
+          controller.disposed ||
+          controller.runtimeDisconnected
+        ) {
+          controller.promptSubmitting = false;
+          settleAttachmentSend(controller, files.id, 'failed');
+          return;
+        }
+        message = wire;
+        files.dispatched = true;
+      }
+      if (!command) markUserMessageSubmitted(controller);
       const optimisticId = `optimistic-user-${Date.now()}`;
       const requestId = nextRequestId('prompt');
       if (command) controller.commandPromptRequestId = requestId;
       const submission = {
         requestId,
         generation: controller.generation,
+        attachmentId: files?.id,
         message,
         draft: submittedDraft,
         accepted: false,
@@ -161,7 +187,7 @@ function createComposer(
           controller.submittedPrompt = undefined;
           return;
         }
-        recoverSubmittedPrompt(controller);
+        recoverSubmittedPrompt(controller, true);
         setControllerLifecycle(
           controller,
           { working: false },
@@ -199,7 +225,12 @@ function createComposer(
 
   function recoverQueueDraft(index: number): void {
     const controller = activeController.value;
-    if (!controller || controller.draft || !controller.queueFailedDrafts[index])
+    if (
+      !controller ||
+      controller.draft ||
+      controller.attachments.length ||
+      !controller.queueFailedDrafts[index]
+    )
       return;
     controller.draft = controller.queueFailedDrafts[index];
     controller.queueFailedDrafts.splice(index, 1);

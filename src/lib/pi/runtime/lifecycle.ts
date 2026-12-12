@@ -25,6 +25,8 @@ import {
   type ProjectSummary,
   type SessionController,
 } from '../../../composables/state';
+import { flushAttachmentDrafts } from '../../attachment-store';
+import { hasAttachmentWork } from '../../attachments';
 import { errorCopy, rpcFailureCopy } from '../../error-copy';
 import isIosTarget from '../../native-target';
 import { invokeTraced, startRpcSpan } from '../../telemetry';
@@ -742,6 +744,27 @@ async function rpc(
             cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
             return;
           }
+          if (
+            method === 'prompt' &&
+            controller.submittedPrompt?.requestId === requestId &&
+            controller.submittedPrompt.attachmentId &&
+            !controller.submittedPrompt.accepted
+          ) {
+            settleInterruptedSubmittedPrompt(controller);
+            controller.commandPromptRequestId = '';
+            setControllerLifecycle(
+              controller,
+              { working: controller.streaming },
+              'prompt_failed',
+            );
+            return;
+          }
+          if (
+            controller.pendingPrompt?.attachmentId &&
+            controller.pendingPrompt === snapshot.pendingPrompt
+          ) {
+            cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
+          }
           // Span expiry must also settle an unanswered reconciliation read.
           if (
             !rpcDispatchStillCurrent(controller, snapshot, method) ||
@@ -777,6 +800,7 @@ async function rpc(
   try {
     await invoke('send_pi', {
       ...piOwnerArgs(),
+      generation: snapshot.generation,
       runtimeId: controller.runtimeId,
       request,
     });
@@ -1456,6 +1480,7 @@ function removeEmptyActivePhantom(): void {
     retainsProvisionalReplacement(controller) ||
     commandHasPendingWork(controller) ||
     controller.commandRefreshFailed ||
+    hasAttachmentWork(controller) ||
     controller.draft.trim() ||
     queueHasWork(controller.queue, controller.queueSubmissions) ||
     controller.queueFailedDrafts.length > 0 ||
@@ -1473,6 +1498,12 @@ function discardUnregisteredEphemeralSession(
 ): boolean {
   const session = ephemeralSessionByController(controller.key);
   if (!session || workspaceContainsSession(controller)) return false;
+  if (hasAttachmentWork(controller)) {
+    controller.attachments = [];
+    controller.attachmentReviews = [];
+    controller.attachmentSend = undefined;
+    void flushAttachmentDrafts(controller).catch(() => undefined);
+  }
   removeEphemeralSession(session, true);
   return true;
 }
@@ -1536,6 +1567,7 @@ function canReleaseRuntime(controller: SessionController): boolean {
     controller.ready &&
     !controller.streaming &&
     !controller.working &&
+    !hasAttachmentWork(controller) &&
     !commandHasPendingWork(controller) &&
     !controller.commandRefreshFailed &&
     !controller.setupFailure &&
@@ -1574,6 +1606,7 @@ async function discardReleasedEmptySession(
     controller.setupFailure ||
     controller.commandRefreshFailed ||
     controller.reload ||
+    hasAttachmentWork(controller) ||
     controller.draft.trim() ||
     queueHasWork(controller.queue, controller.queueSubmissions) ||
     controller.queueFailedDrafts.length > 0 ||

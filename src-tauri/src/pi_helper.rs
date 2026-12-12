@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -100,6 +101,15 @@ pub fn remote_bootstrap(
     session_path: Option<&str>,
     nonce: &str,
 ) -> String {
+    remote_bootstrap_with_source(working_directory, session_path, nonce, SOURCE)
+}
+
+fn remote_bootstrap_with_source(
+    working_directory: &str,
+    session_path: Option<&str>,
+    nonce: &str,
+    source: &str,
+) -> String {
     let script = format!(
         r#"set -eu
 umask 077
@@ -135,7 +145,7 @@ exec pi --mode rpc --extension "$helper" "$@""#,
     let mut command = format!(
         "exec /bin/sh -c {} tau {} {} {}",
         shell_words::quote(&script),
-        shell_words::quote(SOURCE),
+        shell_words::quote(source),
         shell_words::quote(working_directory),
         shell_words::quote(nonce),
     );
@@ -143,19 +153,67 @@ exec pi --mode rpc --extension "$helper" "$@""#,
         command.push_str(" --session ");
         command.push_str(&shell_words::quote(path));
     }
-    // csh cannot carry literal newlines inside quoted arguments and expands
-    // history markers even in quotes. Decode only after entering POSIX sh.
-    let encoded = command
-        .bytes()
-        .map(|byte| format!("\\0{byte:03o}"))
-        .collect::<String>();
-    let decoder = format!("exec /bin/sh -c \"$(printf '%b' '{encoded}')\"");
+    // Keep csh history markers/newlines out of the login-shell boundary and
+    // stay below Linux's per-argument limit as the bundled helper grows.
+    // Decode only in POSIX sh, without consuming the RPC input stream.
+    let encoded = STANDARD.encode(command.as_bytes());
+    let decoder = format!(
+        "encoded='{encoded}'; decoded=$(printf '%s' \"$encoded\" | base64 -d 2>/dev/null) || decoded=$(printf '%s' \"$encoded\" | base64 -D) || exit 1; exec /bin/sh -c \"$decoded\""
+    );
     format!("exec /bin/sh -c {}", shell_words::quote(&decoder))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn enlarged_remote_helper_stays_compact_and_preserves_hostile_source() {
+        let (home, bin, project) = remote_fixture();
+        let source = "// quotes '\" ! \\ $(touch BAD) `touch BAD` π\r\n".repeat(800);
+        assert!(source.len() >= 32 * 1024);
+        let command =
+            remote_bootstrap_with_source(project.to_str().unwrap(), None, "nonce", &source);
+        assert!(
+            command.len() < 128 * 1024,
+            "bootstrap exceeds per-argument limit"
+        );
+        for shell in ["/bin/sh", "/bin/csh"] {
+            if !Path::new(shell).is_file() {
+                continue;
+            }
+            let mut child = std::process::Command::new(shell)
+                .args(["-c", &command])
+                .env("HOME", home.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"{\"id\":\"untouched\"}\n")
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout, b"{\"id\":\"untouched\"}\n");
+            let helper = home
+                .path()
+                .join(".cache/tau/pi-helpers")
+                .join(revision())
+                .join("tau-reload.ts");
+            assert_eq!(fs::read_to_string(helper).unwrap(), source);
+            assert!(!project.join("BAD").exists());
+        }
+    }
 
     #[test]
     fn publishes_private_immutable_bytes_and_reuses_concurrently() {
@@ -214,6 +272,35 @@ mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_bootstrap_supports_bsd_decode_flag_and_fails_closed_without_decoder() {
+        let (home, bin, project) = remote_fixture();
+        let decoder = bin.join("base64");
+        fs::write(
+            &decoder,
+            "#!/bin/sh\n[ \"$1\" = '-D' ] || exit 1\nexec /usr/bin/base64 -d\n",
+        )
+        .unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = run_remote(home.path(), &bin, &project)
+            .wait_with_output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::remove_file(home.path().join("args")).unwrap();
+        fs::write(&decoder, "#!/bin/sh\nexit 1\n").unwrap();
+        let output = run_remote(home.path(), &bin, &project)
+            .wait_with_output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!home.path().join("args").exists());
     }
 
     #[cfg(unix)]

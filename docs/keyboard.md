@@ -162,6 +162,16 @@ available, including for another project; other blocking dialogs and workspace
 lockouts still apply. Escape from a row menu dismisses only the menu, not the
 prompt.
 
+### Composer attachments
+
+On desktop, paste a screenshot with the normal Paste shortcut or composer menu.
+Text paste and Shift+Enter keep their editing behavior. Drop files anywhere in
+the visible conversation, not the sidebar. Focus a chip for a local preview;
+activate a draft image to open it, use Left/Right to browse images and Escape to
+return. Use Remove to exclude a file. Send and queue shortcuts include the
+current attachments, even without text. With files attached, use Tab to complete
+a slash command and submit it explicitly.
+
 ## Transcript Find
 
 **Find in Transcript** opens a floating bar for the active transcript. Repeating

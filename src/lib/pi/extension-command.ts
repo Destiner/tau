@@ -1,6 +1,7 @@
 import type { SessionController } from '../../composables/state';
 
 const TAU_RELOAD_COMMAND = 'tau-internal-reload-v1';
+const TAU_ATTACHMENTS_COMMAND = 'tau-internal-attachments-v1';
 
 function isReloadCommand(message: string): boolean {
   return message.trim() === '/reload';
@@ -41,4 +42,9 @@ export default function invokesExtensionCommand(
   );
 }
 
-export { TAU_RELOAD_COMMAND, isReloadCommand, reloadHelperAvailable };
+export {
+  TAU_RELOAD_COMMAND,
+  TAU_ATTACHMENTS_COMMAND,
+  isReloadCommand,
+  reloadHelperAvailable,
+};

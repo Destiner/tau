@@ -24,14 +24,27 @@ async function pasteField(
   field: TextField,
   start: number,
   end: number,
+  beforePaste?: () => Promise<boolean>,
+  canPaste?: () => boolean,
 ): Promise<void> {
+  if (canPaste && !canPaste()) return;
+  const previous = field.value;
+  if (beforePaste && (await beforePaste())) return;
   let text: string;
   try {
     text = await readText();
   } catch {
     return;
   }
-  if (text) replaceFieldRange(field, start, end, text);
+  if (
+    text &&
+    field.isConnected &&
+    !field.disabled &&
+    !field.readOnly &&
+    field.value === previous &&
+    (!canPaste || canPaste())
+  )
+    replaceFieldRange(field, start, end, text);
 }
 
 function replaceFieldRange(
@@ -47,7 +60,11 @@ function replaceFieldRange(
   field.setSelectionRange(caret, caret);
 }
 
-function textFieldItems(field: () => TextField | undefined): UiMenuItem[] {
+function textFieldItems(
+  field: () => TextField | undefined,
+  beforePaste?: () => Promise<boolean>,
+  canPaste?: () => boolean,
+): UiMenuItem[] {
   const element = field();
   const start = element?.selectionStart ?? 0;
   const end = element?.selectionEnd ?? 0;
@@ -68,7 +85,7 @@ function textFieldItems(field: () => TextField | undefined): UiMenuItem[] {
     {
       label: 'Paste',
       disabled: !editable,
-      run: () => void pasteField(element, start, end),
+      run: () => void pasteField(element, start, end, beforePaste, canPaste),
     },
   ];
 }

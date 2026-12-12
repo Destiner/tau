@@ -15,11 +15,10 @@
 import { onBeforeUnmount, ref } from 'vue';
 
 import ProjectSidebar from '../components/ProjectSidebar.vue';
-import { state } from '../composables/state';
+import { createController, state } from '../composables/state';
 import type {
   ProjectSummary,
   SessionSummary,
-  SessionController,
   WorkspaceSnapshot,
 } from '../composables/state';
 
@@ -105,17 +104,13 @@ state.activeProjectPath = workspace.activeProjectPath;
 state.activeSessionId = '';
 state.activeSessionPath = '';
 state.activeControllerKey = '';
-state.controllers = [
-  {
-    key: 'tooltip-working-controller',
-    projectPath: '/fixture/session-tooltip',
-    sessionId: 'working-session-opaque-7fb4d9',
-    working: true,
-    draft: '',
-    unread: false,
-  } as SessionController,
-];
+state.controllers = [];
 state.ephemeralSessions = [];
+createController(
+  workspace.projects[0]!,
+  primarySession(),
+  'tooltip-working-controller',
+).working = true;
 
 function primarySession(): SessionSummary {
   const session = state.workspace?.projects[0]?.sessions[0];

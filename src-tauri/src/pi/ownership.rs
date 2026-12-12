@@ -2,7 +2,7 @@ use super::process::{
     queue_pi_line, spawn_child, stop_all_processes, stop_process, stop_processes, wait_for_child,
     PiProcess, RuntimeHandle,
 };
-#[cfg(any(not(target_os = "ios"), test))]
+#[cfg(test)]
 use super::process::{wait_for_pi_write, PI_WRITE_TIMEOUT};
 use super::transport::{
     emit_pi_event, io_error_kind_category, line_drop_reason, pi_exit_message, spawn_stderr_reader,
@@ -506,23 +506,26 @@ pub(super) fn finish_runtime<R: Runtime>(
     telemetry.force_flush_logs();
 }
 
-#[cfg(any(not(target_os = "ios"), test))]
+#[cfg(test)]
 pub(super) fn send_pi_to_state(
     state: &PiState,
     owner_id: &str,
     runtime_id: String,
+    generation: u64,
     request: Value,
 ) -> Result<(), String> {
-    let (process, acknowledgement) = queue_pi_request(state, owner_id, &runtime_id, request)?;
+    let (process, acknowledgement) =
+        queue_pi_request(&state.inner, owner_id, &runtime_id, generation, request)?;
     wait_for_pi_write(&process, acknowledgement, PI_WRITE_TIMEOUT)
 }
 
 type Acknowledgement = std::sync::mpsc::Receiver<std::io::Result<()>>;
 
 pub(super) fn queue_pi_request(
-    state: &PiState,
+    inner: &Mutex<PiManager>,
     owner_id: &str,
     runtime_id: &str,
+    generation: u64,
     request: Value,
 ) -> Result<(PiProcess, Acknowledgement), String> {
     let mut line = serde_json::to_vec(&request)
@@ -532,20 +535,24 @@ pub(super) fn queue_pi_request(
     }
     line.push(b'\n');
 
-    let process = {
-        let manager = state
-            .inner
+    let (process, acknowledgement) = {
+        let manager = inner
             .lock()
             .map_err(|_| "Pi process state is unavailable.".to_string())?;
         manager.require_owner(owner_id)?;
-        manager
+        let process = manager
             .processes
             .get(runtime_id)
-            .filter(|process| process.owner_id == owner_id)
+            .filter(|process| process.owner_id == owner_id && process.generation == generation)
             .cloned()
-            .ok_or_else(|| "The selected Pi runtime is not running.".to_string())?
+            .ok_or_else(|| {
+                "The selected Pi runtime is not running. Reopen the session and try again."
+                    .to_string()
+            })?;
+        // Admission is atomic with replacement; only the nonblocking enqueue holds
+        // the manager lock, never the pipe write or acknowledgement wait.
+        let acknowledgement = queue_pi_line(&process, line)?;
+        (process, acknowledgement)
     };
-    // A blocked write must not prevent shutdown from closing this runtime.
-    let acknowledgement = queue_pi_line(&process, line)?;
     Ok((process, acknowledgement))
 }

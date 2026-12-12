@@ -8,6 +8,7 @@ import {
   setControllerLifecycle,
   type SessionController,
 } from '../../../composables/state';
+import { settleAttachmentSend } from '../../attachments';
 import { CommandOption } from '../../commands';
 import { errorCopy, rpcFailureCopy } from '../../error-copy';
 import { recordRpcResponseAnomaly } from '../../telemetry';
@@ -26,6 +27,7 @@ import {
   stringValue,
 } from '../transcript';
 
+import { preserveReplacedAttachments } from './attachment-delivery';
 import {
   applyPendingSessionSettings,
   applyPendingSessionEffort,
@@ -103,6 +105,12 @@ async function handleResponse(
   controller: SessionController,
   response: Record<string, unknown>,
 ): Promise<void> {
+  if (
+    response.command === 'prompt' &&
+    asRecord(response.data)?.disposition === 'rejected'
+  ) {
+    response = { ...response, success: false };
+  }
   const operation = controller.reload;
   const sessionId = controller.sessionId;
   const sessionPath = controller.sessionPath;
@@ -348,6 +356,11 @@ async function reduceResponse(
       void syncAfterCommand(controller);
       controller.commandPromptRequestId = '';
       if (resolvesSubmittedPrompt && controller.submittedPrompt) {
+        settleAttachmentSend(
+          controller,
+          controller.submittedPrompt.attachmentId,
+          'accepted',
+        );
         controller.submittedPrompt.accepted = true;
         controller.submittedPrompt = undefined;
         controller.promptSubmitting = false;
@@ -416,7 +429,8 @@ async function reduceResponse(
     const failureMessage = resolvesHistory
       ? errorCopy.historyLoad
       : rpcFailureCopy(command);
-    setControllerError(controller, failureMessage);
+    if (!resolvesSubmittedPrompt || !controller.submittedPrompt?.attachmentId)
+      setControllerError(controller, failureMessage);
     if (command === 'get_messages')
       failCompactionRefresh(controller, responseId);
     if (
@@ -714,7 +728,10 @@ async function reduceResponse(
     clearRemoteConnectionWatch(controller);
     finishRemoteConnection(controller);
 
-    if (sessionChanged) resetQueue(controller, true, true);
+    if (sessionChanged) {
+      resetQueue(controller, true, true);
+      preserveReplacedAttachments(controller);
+    }
     if (resolvesPending && pending) {
       materializePendingSession(controller, piSessionId, piSessionPath);
     } else if (piSessionId && !controller.phantom && !unsavedSession) {
@@ -1106,6 +1123,7 @@ async function reduceResponse(
   if (command === 'prompt') {
     if (resolvesSubmittedPrompt && controller.submittedPrompt) {
       const submitted = controller.submittedPrompt;
+      settleAttachmentSend(controller, submitted.attachmentId, 'accepted');
       submitted.accepted = true;
       controller.promptSubmitting = false;
       if (submitted.optimisticId) {

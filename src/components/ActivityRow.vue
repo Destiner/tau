@@ -65,7 +65,12 @@
               class="activity-detail"
             >
               <span class="activity-detail-label">Prompt</span>
-              <MarkdownText
+              <component
+                :is="
+                  parseAttachmentReferences(entry.skillPrompt)
+                    ? AttachmentMessage
+                    : MarkdownText
+                "
                 class="activity-prose"
                 :source="entry.skillPrompt"
                 :base-path="basePath"
@@ -114,8 +119,10 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 
+import { parseAttachmentReferences } from '../lib/attachment-references';
 import type { TranscriptEntry } from '../lib/pi/transcript';
 
+import AttachmentMessage from './AttachmentMessage.vue';
 import MarkdownText from './ui/MarkdownText.vue';
 import UiButton from './ui/UiButton.vue';
 import UiCollapsible from './ui/UiCollapsible.vue';

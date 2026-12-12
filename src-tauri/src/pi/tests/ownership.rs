@@ -123,6 +123,7 @@ fn frontend_takeover_stops_stale_runtime_before_replacement_starts() {
         &state,
         "owner-a",
         "runtime-b".into(),
+        second_generation,
         json!({"id": "stale", "type": "get_state"}),
     )
     .expect_err("stale owner must be fenced")
@@ -133,6 +134,105 @@ fn frontend_takeover_stops_stale_runtime_before_replacement_starts() {
         .expect("Pi manager")
         .processes
         .contains_key("runtime-b"));
+    state.shutdown();
+}
+
+#[test]
+fn request_admission_requires_owner_and_exact_runtime_generation() {
+    let state = PiState::default();
+    claim_for_test(&state, "owner-a");
+    let process = eof_process(7);
+    let (sender, mut requests) = tokio::sync::mpsc::channel(1);
+    *process.writer.lock().unwrap() = Some(sender);
+    state
+        .inner
+        .lock()
+        .unwrap()
+        .processes
+        .insert("runtime".into(), process.clone());
+    for (owner, generation) in [("owner-a", 6), ("owner-a", 8), ("stale", 7)] {
+        assert!(queue_pi_request(
+            &state.inner,
+            owner,
+            "runtime",
+            generation,
+            json!({"type": "get_state"})
+        )
+        .is_err());
+        assert!(requests.try_recv().is_err());
+        assert!(process.usable.load(Ordering::Acquire));
+    }
+    let (queued, acknowledgement) = queue_pi_request(
+        &state.inner,
+        "owner-a",
+        "runtime",
+        7,
+        json!({"type": "extension_ui_response", "value": "chunk"}),
+    )
+    .unwrap();
+    let request = requests.try_recv().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.line).unwrap()["value"],
+        "chunk"
+    );
+    request.result.send(Ok(())).unwrap();
+    wait_for_pi_write(&queued, acknowledgement, Duration::from_millis(100)).unwrap();
+    state.shutdown();
+}
+
+#[test]
+fn delayed_old_writer_failure_cannot_poison_replacement_or_accept_stale_chunks() {
+    let state = PiState::default();
+    claim_for_test(&state, "owner-a");
+    let old = eof_process(1);
+    let (sender, mut requests) = tokio::sync::mpsc::channel(1);
+    *old.writer.lock().unwrap() = Some(sender);
+    state
+        .inner
+        .lock()
+        .unwrap()
+        .processes
+        .insert("runtime".into(), old.clone());
+    let (queued, acknowledgement) = queue_pi_request(
+        &state.inner,
+        "owner-a",
+        "runtime",
+        1,
+        json!({"type": "extension_ui_response", "value": "old-chunk"}),
+    )
+    .unwrap();
+    let pending = requests.try_recv().unwrap();
+    let replacement = eof_process(2);
+    {
+        let mut manager = state.inner.lock().unwrap();
+        stop_runtime_process(&mut manager, "runtime").unwrap();
+        manager
+            .processes
+            .insert("runtime".into(), replacement.clone());
+    }
+    assert!(queue_pi_line(&old, b"stale\n".to_vec()).is_err());
+    assert!(queue_pi_request(
+        &state.inner,
+        "owner-a",
+        "runtime",
+        1,
+        json!({"type": "get_state"})
+    )
+    .is_err());
+    pending
+        .result
+        .send(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)))
+        .unwrap();
+    assert!(wait_for_pi_write(&queued, acknowledgement, Duration::from_millis(100)).is_err());
+    assert!(replacement.usable.load(Ordering::Acquire));
+    send_pi_to_state(
+        &state,
+        "owner-a",
+        "runtime".into(),
+        2,
+        json!({"type": "get_state"}),
+    )
+    .unwrap();
     state.shutdown();
 }
 
@@ -262,6 +362,7 @@ fn app_shutdown_does_not_wait_for_an_in_flight_write_acknowledgement() {
             &sending_state,
             "owner-a",
             "runtime-a".into(),
+            1,
             json!({"type": "get_state"}),
         )
     });

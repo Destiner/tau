@@ -6,7 +6,11 @@ import {
   filterCommands,
   projectCommands,
 } from './commands';
-import { isReloadCommand, TAU_RELOAD_COMMAND } from './pi/extension-command';
+import {
+  isReloadCommand,
+  TAU_ATTACHMENTS_COMMAND,
+  TAU_RELOAD_COMMAND,
+} from './pi/extension-command';
 
 const reload: CommandOption = {
   name: 'reload',
@@ -39,6 +43,15 @@ describe('visible command projection', () => {
     expect(projectCommands(projectCommands(commands))).toEqual(
       projectCommands(commands),
     );
+  });
+
+  it('hides the attachment helper without hiding similarly named commands', () => {
+    expect(
+      projectCommands([
+        { name: TAU_ATTACHMENTS_COMMAND, source: 'extension' },
+        { name: `${TAU_ATTACHMENTS_COMMAND}:other`, source: 'extension' },
+      ]).map(({ name }) => name),
+    ).toEqual(['reload', `${TAU_ATTACHMENTS_COMMAND}:other`]);
   });
 
   it('keeps the builtin after catalogue refreshes', () => {

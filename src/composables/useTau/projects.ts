@@ -1,5 +1,6 @@
 import { open } from '@tauri-apps/plugin-dialog';
 
+import { removeProjectAttachmentDrafts } from '../../lib/attachment-store';
 import { errorCopy } from '../../lib/error-copy';
 import isIosTarget from '../../lib/native-target';
 import {
@@ -212,6 +213,13 @@ function createProjects(
     try {
       const removingActiveView = project.path === state.activeProjectPath;
       await writeWorkspace('remove_project', { path: project.path });
+      // The native mutation already committed. Don't leave a removed project
+      // active if cleanup in the WebView's separate store fails.
+      await removeProjectAttachmentDrafts(project).catch(() => {
+        setWorkspaceError(
+          'Project removed, but saved attachment drafts could not be cleared.',
+        );
+      });
       const currentWorkspace = state.workspace;
       if (currentWorkspace) {
         currentWorkspace.projects = currentWorkspace.projects.filter(

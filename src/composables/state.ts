@@ -6,6 +6,14 @@
  */
 import { computed, reactive } from 'vue';
 
+import { displayAttachmentText } from '../lib/attachment-references';
+import {
+  hasAttachmentWork,
+  moveAttachmentDrafts,
+  setEditorDraft,
+  type Attachment,
+  type AttachmentDraft,
+} from '../lib/attachments';
 import type { CommandOption } from '../lib/commands';
 import { errorCopy, feedbackTitle } from '../lib/error-copy';
 import isIosTarget from '../lib/native-target';
@@ -152,6 +160,7 @@ interface PendingSessionRename {
 }
 
 interface SubmittedPrompt {
+  attachmentId?: string;
   requestId: string;
   generation: number;
   message: string;
@@ -165,6 +174,7 @@ interface SubmittedPrompt {
 }
 
 interface PendingPrompt {
+  attachmentId?: string;
   message: string;
   draft: string;
   optimisticId: string;
@@ -257,6 +267,11 @@ interface SessionController {
   historyRequestId: string;
   localErrors: LocalError[];
   draft: string;
+  attachments: Attachment[];
+  attachmentReviews: AttachmentDraft[];
+  attachmentSend?: AttachmentDraft;
+  attachmentError: string;
+  attachmentRetry?: 'prompt' | 'steer' | 'followUp';
   retry?: RetryPresentation;
   feedback: FeedbackIncident[];
   currentModelProvider: string;
@@ -445,6 +460,7 @@ function sessionWorkInProgress(controller: SessionController): boolean {
     controller.compactionReconciliationPending ||
     controller.promptSubmitting ||
     Boolean(controller.pendingPrompt) ||
+    Boolean(controller.attachmentSend) ||
     Boolean(controller.submittedPrompt) ||
     controller.queuePreparing ||
     controller.queueClearing ||
@@ -757,6 +773,7 @@ const canCompose = computed(() => {
     controller.queuePreparing ||
     controller.queueSubmissions.length > 0 ||
     controller.promptSubmitting ||
+    Boolean(controller.attachmentSend) ||
     Boolean(controller.pendingSettingRequestId) ||
     Boolean(controller.reload) ||
     admittingOrdinaryPrompt ||
@@ -932,7 +949,7 @@ function sessionIndicator(
     replacement.sessionPath === controller.sessionPath &&
     (controller.syncing || controller.postSettlementHydration);
   if (controller.working || initializingSuccessor) return 'working';
-  if (controller.draft.trim()) return 'draft';
+  if (controller.draft.trim() || hasAttachmentWork(controller)) return 'draft';
   return controller.unread ? 'new' : '';
 }
 
@@ -1191,6 +1208,9 @@ function createController(
     historyRequestId: '',
     localErrors: [],
     draft: '',
+    attachments: [],
+    attachmentReviews: [],
+    attachmentError: '',
     retry: undefined,
     feedback: [],
     currentModelProvider: '',
@@ -1299,7 +1319,10 @@ function reconcileSessionOwner(controller: SessionController): void {
       sessionOwnerRank(duplicate) === 2
     )
       continue;
+    if (hasAttachmentWork(duplicate) && !duplicate.attachmentSend)
+      moveAttachmentDrafts(duplicate, owner);
     if (duplicate.draft) {
+      if (owner.attachments.length) setEditorDraft(owner, '');
       owner.draft = owner.draft
         ? `${owner.draft}\n\n${duplicate.draft}`
         : duplicate.draft;
@@ -1452,7 +1475,7 @@ function firstUserMessage(controller: SessionController | undefined): string {
   );
   return entry?.kind === 'skill'
     ? `/skill:${entry.skillName || 'skill'}`
-    : (entry?.text ?? '');
+    : displayAttachmentText(entry?.text ?? '');
 }
 
 function clearActiveSession(): void {

@@ -196,11 +196,12 @@
         <MessageQueue
           v-if="queueVisible && !sessionLoading && !recoveryFeedback"
           ref="messageQueue"
+          :session-key="state.activeControllerKey"
           :queue="activeQueue"
           :feedback="queueFeedback"
           :busy="queueBusy"
           :failed-drafts="queueFailedDrafts"
-          :can-recover="!activeController?.draft"
+          :can-recover="!hasContent(activeController)"
           @clear="handleQueueClear"
           @recover="handleQueueRecover"
           @dismiss="dismissQueueFeedback"
@@ -227,6 +228,7 @@
             <ComposerBar
               ref="composerBar"
               :reload-status="activeController?.reload?.status"
+              :dragging="attachmentDragging"
               :header-element="() => sessionHeader?.header"
               @send="dispatchComposerSend"
             />
@@ -402,6 +404,9 @@ import {
 } from './lib/app-commands/binding';
 import { paletteLayerOpen } from './lib/app-commands/surface';
 import appVersion from './lib/app-version';
+import installAttachmentDrop from './lib/attachment-drop';
+import { intakeAttachments } from './lib/attachment-input';
+import { canSubmitContent, hasContent } from './lib/attachments';
 import installIosViewport from './lib/ios-viewport';
 import groupModelsByProvider from './lib/model-selector';
 import isIosTarget from './lib/native-target';
@@ -415,6 +420,9 @@ import { loadSidebarWidth } from './lib/sidebar-width';
 import sshDisplayHost from './lib/ssh-host';
 import { invokeTraced } from './lib/telemetry';
 import { useUpdate } from './lib/update';
+
+const attachmentDragging = ref(false);
+let cleanupAttachmentDrop: (() => void) | undefined;
 
 const NEW_SESSION_EVENT = 'tau://new-session';
 const QUIT_REQUEST_EVENT = 'tau://quit-requested';
@@ -498,7 +506,6 @@ const {
   canCompose,
   canQueue,
   extensionCommandDraft,
-  draft,
   efforts,
   effortLabels,
   models,
@@ -1105,7 +1112,7 @@ register(
     (streaming.value
       ? canQueue.value && !extensionCommandDraft.value
       : canCompose.value) &&
-    Boolean(draft.value.trim()),
+    canSubmitContent(activeController.value),
   () => handleComposerSend('steer'),
   'Composer',
   undefined,
@@ -1119,7 +1126,7 @@ register(
     currentSession(ctx) &&
     canQueue.value &&
     !extensionCommandDraft.value &&
-    Boolean(draft.value.trim()),
+    canSubmitContent(activeController.value),
   () => handleComposerSend('followUp'),
   'Composer',
   undefined,
@@ -1599,7 +1606,56 @@ if (!isIosTarget) {
   );
 }
 
+watch(
+  [
+    (): string | undefined => state.activeControllerKey,
+    paletteOpen,
+    fullscreenViewerOpen,
+    activeExtensionDialog,
+    canDraft,
+    recoveryFeedback,
+    sessionLoading,
+    (): boolean => navigationBlockingSurface(),
+  ],
+  () => {
+    attachmentDragging.value = false;
+  },
+);
+
 onMounted(() => {
+  if (!isIosTarget)
+    cleanupAttachmentDrop = installAttachmentDrop({
+      contains: (target) =>
+        target instanceof Element &&
+        Boolean(target.closest('.session-pane')) &&
+        !target.closest('.session-header, .ui-menu, [role="dialog"], [inert]'),
+      enabled: () =>
+        Boolean(
+          composerBar.value?.input &&
+          canDraft.value &&
+          !paletteOpen.value &&
+          !navigationBlockingSurface() &&
+          !activeExtensionDialog.value &&
+          !recoveryFeedback.value &&
+          !document.querySelector(
+            '[role="dialog"][data-state="open"], .ui-menu',
+          ),
+        ),
+      highlight: (active) => {
+        attachmentDragging.value = active;
+      },
+      attach: (files) => {
+        const controller = activeController.value;
+        if (controller) {
+          void intakeAttachments(controller, files);
+          composerBar.value?.focus();
+        }
+      },
+      reject: (message) => {
+        if (activeController.value)
+          activeController.value.attachmentError = message;
+      },
+    });
   if (isIosTarget) cleanupIosViewport = installIosViewport();
   else update.initialize();
   void initialize();
@@ -1616,6 +1672,7 @@ onMounted(() => {
   );
 });
 onBeforeUnmount(() => {
+  cleanupAttachmentDrop?.();
   paletteLayerOpen.value = false;
   cleanupIosViewport?.();
   if (!isIosTarget) update.dispose();
@@ -2039,6 +2096,7 @@ function dispatchComposerSend(intent: 'steer' | 'followUp'): void {
 }
 
 function handleComposerSend(intent: 'steer' | 'followUp'): void {
+  if (!canSubmitContent(activeController.value)) return;
   if (!streaming.value) transcriptView.value?.scrollToEnd();
   void sendMessage(intent);
 }

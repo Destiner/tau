@@ -48,7 +48,23 @@
                   messageAt(virtualRow.index)?.kind === 'assistant'
                 "
               >
+                <AttachmentMessage
+                  v-if="
+                    messageAt(virtualRow.index)?.kind === 'user' &&
+                    parseAttachmentReferences(
+                      messageAt(virtualRow.index)?.text ?? '',
+                    )
+                  "
+                  class="user-bubble"
+                  :source="messageAt(virtualRow.index)?.text ?? ''"
+                  :session-key="sessionKey"
+                  :search-entry-id="messageAt(virtualRow.index)?.id"
+                  :base-path="basePath"
+                  :copy-paths="copyPaths"
+                  :remote-project-path="remoteProjectPath"
+                />
                 <MarkdownText
+                  v-else
                   class="transcript-markdown"
                   :class="{
                     'user-bubble': messageAt(virtualRow.index)?.kind === 'user',
@@ -171,11 +187,13 @@ import {
 
 import type { ExtensionDialog as ExtensionPrompt } from '../composables/state';
 import { useTranscriptSearch } from '../composables/useTranscriptSearch';
+import { parseAttachmentReferences } from '../lib/attachment-references';
 import type { TranscriptEntry } from '../lib/pi/transcript';
 import { recallScroll, rememberScroll } from '../lib/transcript-scroll';
 import type { SearchMatch } from '../lib/transcript-search';
 
 import ActivityRow from './ActivityRow.vue';
+import AttachmentMessage from './AttachmentMessage.vue';
 import CompactionDivider from './CompactionDivider.vue';
 import ErrorNotice from './ErrorNotice.vue';
 import ExtensionDialog from './ExtensionDialog.vue';

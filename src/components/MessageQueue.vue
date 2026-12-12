@@ -25,7 +25,7 @@
         v-for="(text, index) in queue.steering"
         :key="`s-${index}`"
         class="queue-chip"
-        :aria-label="`Steering: ${text}`"
+        :aria-label="`Steering: ${displayAttachmentText(text)}`"
         @mouseenter="
           (event: MouseEvent) => scheduleMessageShow(event, 'steering', text)
         "
@@ -33,7 +33,7 @@
         @focus="(event: FocusEvent) => showMessage(event, 'steering', text)"
         @blur="scheduleMessageClose"
       >
-        <span class="queue-snippet">{{ text }}</span>
+        <span class="queue-snippet">{{ displayAttachmentText(text) }}</span>
       </UiPreviewButton>
       <span
         v-if="queue.steering.length && queue.followUp.length"
@@ -44,7 +44,7 @@
         v-for="(text, index) in queue.followUp"
         :key="`f-${index}`"
         class="queue-chip"
-        :aria-label="`Follow Up ${index + 1}: ${text}`"
+        :aria-label="`Follow Up ${index + 1}: ${displayAttachmentText(text)}`"
         @mouseenter="
           (event: MouseEvent) => scheduleMessageShow(event, 'followUp', text)
         "
@@ -56,7 +56,7 @@
           class="queue-ordinal"
           aria-hidden="true"
           >{{ index + 1 }}</span
-        ><span class="queue-snippet">{{ text }}</span>
+        ><span class="queue-snippet">{{ displayAttachmentText(text) }}</span>
       </UiPreviewButton>
     </div>
     <span
@@ -98,7 +98,15 @@
         <strong>{{
           messagePreview.kind === 'steering' ? 'Steering' : 'Follow Up'
         }}</strong>
-        <MarkdownText :source="messagePreview.text" />
+        <AttachmentMessage
+          v-if="parseAttachmentReferences(messagePreview.text)"
+          :source="messagePreview.text"
+          :session-key="sessionKey"
+        />
+        <MarkdownText
+          v-else
+          :source="messagePreview.text"
+        />
       </div>
     </Teleport>
     <div
@@ -115,8 +123,13 @@
         :key="index"
         class="detail-row"
       >
-        <span>{{ text }}</span
-        ><UiButton
+        <AttachmentMessage
+          v-if="parseAttachmentReferences(text)"
+          :source="text"
+          :session-key="sessionKey"
+        />
+        <span v-else>{{ text }}</span>
+        <UiButton
           size="sm"
           variant="ghost"
           label="Restore Draft"
@@ -146,8 +159,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
+import {
+  displayAttachmentText,
+  parseAttachmentReferences,
+} from '../lib/attachment-references';
 import type { QueueSnapshot } from '../lib/pi/queue';
 
+import AttachmentMessage from './AttachmentMessage.vue';
 import MarkdownText from './ui/MarkdownText.vue';
 import UiButton from './ui/UiButton.vue';
 import UiIcon from './ui/UiIcon.vue';
@@ -156,6 +174,7 @@ import UiPreviewButton from './ui/UiPreviewButton.vue';
 
 const props = defineProps<{
   queue: QueueSnapshot;
+  sessionKey?: string;
   feedback: string;
   busy: boolean;
   failedDrafts: string[];

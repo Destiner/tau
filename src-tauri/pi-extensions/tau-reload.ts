@@ -3,6 +3,13 @@ import {
   closeSync,
   fstatSync,
   lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeSync,
+  writeFileSync,
   openSync,
   readFileSync,
   readSync,
@@ -10,7 +17,7 @@ import {
   statSync,
 } from 'node:fs';
 import { isIP } from 'node:net';
-import { homedir, hostname, userInfo } from 'node:os';
+import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Writable } from 'node:stream';
 
@@ -309,9 +316,334 @@ function startupIdentity() {
   }
 }
 
+const ATTACHMENTS = 'tau-internal-attachments-v1';
+const CHUNK_BYTES = 262144;
+const UUID_V4 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type AttachmentState = {
+  root?: string;
+  active: boolean;
+  seen: Set<string>;
+  bytes: number;
+};
+function removeAttachmentDirectory(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch {
+    // A later runtime can reap interrupted roots; never leak filesystem errors.
+  }
+}
+
+const attachmentKey = Symbol.for('tau.attachments.v1');
+const processState = globalThis as typeof globalThis & {
+  [attachmentKey]?: AttachmentState;
+};
+
+function attachmentState(): AttachmentState {
+  if (processState[attachmentKey]) return processState[attachmentKey];
+  const state: AttachmentState = { active: false, seen: new Set(), bytes: 0 };
+  processState[attachmentKey] = state;
+  // session_shutdown also fires for resource reload. Only process exit owns cleanup.
+  process.once('exit', () => {
+    if (state.root) removeAttachmentDirectory(state.root);
+  });
+  return state;
+}
+
+const ATTACHMENT_MARKER = '.tau-attachment-helper-v1';
+function attachmentMarker(pid: number): string {
+  return `tau-attachment-helper-v1\n${pid}\n`;
+}
+
+function privateAttachmentDirectory(path: string): boolean {
+  const info = lstatSync(path);
+  return (
+    info.isDirectory() &&
+    info.uid === process.getuid?.() &&
+    (info.mode & 0o777) === 0o700
+  );
+}
+
+function privateAttachmentFile(path: string, maxBytes: number): boolean {
+  const info = lstatSync(path);
+  return (
+    info.isFile() &&
+    info.uid === process.getuid?.() &&
+    (info.mode & 0o777) === 0o600 &&
+    info.nlink === 1 &&
+    info.size <= maxBytes
+  );
+}
+
+function recognizedAttachmentRoot(path: string, pid: number): boolean {
+  if (!privateAttachmentDirectory(path)) return false;
+  const marker = join(path, ATTACHMENT_MARKER);
+  if (
+    !privateAttachmentFile(marker, 128) ||
+    readFileSync(marker, 'utf8') !== attachmentMarker(pid)
+  )
+    return false;
+  const entries = readdirSync(path);
+  if (entries.length > 257) return false;
+  for (const entry of entries) {
+    if (entry === ATTACHMENT_MARKER) continue;
+    const batch = entry.endsWith('.partial') ? entry.slice(0, -8) : entry;
+    const folder = join(path, entry);
+    if (!UUID_V4.test(batch) || !privateAttachmentDirectory(folder))
+      return false;
+    const files = readdirSync(folder);
+    if (files.length > 8) return false;
+    for (const file of files) {
+      if (
+        !/^[1-8]-[a-zA-Z0-9._-]{1,120}$/.test(file) ||
+        !privateAttachmentFile(join(folder, file), 16 * 1024 * 1024)
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
+function attachmentRoot(state: AttachmentState, cwd: string): string {
+  if (state.root) return state.root;
+  const temp = realpathSync.native(tmpdir());
+  if (
+    /[\u0000-\u001f\u007f]/.test(temp) ||
+    within(realpathSync.native(cwd), temp)
+  )
+    throw new Error('unavailable');
+  const namespace = join(
+    temp,
+    `tau-attachment-helper-v1-${process.getuid?.()}`,
+  );
+  try {
+    mkdirSync(namespace, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  if (!privateAttachmentDirectory(namespace)) throw new Error('unavailable');
+  // Names alone do not establish ownership. Leave legacy and ambiguous roots alone.
+  for (const entry of readdirSync(namespace)
+    .filter((name) => /^runtime-[1-9]\d*-[a-zA-Z0-9]{6}$/.test(name))
+    .slice(0, 64)) {
+    try {
+      const path = join(namespace, entry);
+      const pid = Number(entry.split('-')[1]);
+      if (
+        !Number.isSafeInteger(pid) ||
+        pid > 2147483647 ||
+        !recognizedAttachmentRoot(path, pid) ||
+        Date.now() - lstatSync(path).mtimeMs < 86400000
+      )
+        continue;
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH')
+          removeAttachmentDirectory(path);
+      }
+    } catch {
+      // Disappearing, unreadable, or unfamiliar entries are not ours to delete.
+    }
+  }
+  const root = mkdtempSync(join(namespace, `runtime-${process.pid}-`));
+  try {
+    writeFileSync(
+      join(root, ATTACHMENT_MARKER),
+      attachmentMarker(process.pid),
+      {
+        flag: 'wx',
+        mode: 0o600,
+      },
+    );
+  } catch (error) {
+    removeAttachmentDirectory(root);
+    throw error;
+  }
+  state.root = root;
+  return root;
+}
+
+function registerAttachments(pi: ReloadAPI): void {
+  pi.registerCommand(ATTACHMENTS, {
+    description: 'Private Tau attachment bridge',
+    handler: async (batchId, ctx) => {
+      const sessionId = ctx.sessionManager?.getSessionId?.();
+      const status = ctx.ui?.setStatus;
+      if (!UUID_V4.test(batchId) || !sessionId || !status || !ctx.ui?.input) {
+        throw new Error('Tau attachment bridge unavailable.');
+      }
+      const state = attachmentState();
+      let incomplete: string | undefined;
+      let published: string | undefined;
+      let ownsTransfer = false;
+      let committed = false;
+      try {
+        if (state.active || state.seen.has(batchId) || state.seen.size >= 256)
+          throw new Error('unavailable');
+        state.active = true;
+        ownsTransfer = true;
+        state.seen.add(batchId);
+        const started = Date.now();
+        const request = async (
+          index: number,
+          offset: number,
+        ): Promise<string> => {
+          if (ctx.sessionManager?.getSessionId?.() !== sessionId)
+            throw new Error('replaced');
+          const timeout = Math.min(15000, 120000 - (Date.now() - started));
+          if (timeout <= 0) throw new Error('timeout');
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const value = await Promise.race([
+              ctx.ui!.input!(
+                `${ATTACHMENTS}:${JSON.stringify({ batchId, sessionId, index, offset })}`,
+                undefined,
+                { timeout },
+              ),
+              new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error('timeout')), timeout);
+              }),
+            ]);
+            if (
+              typeof value !== 'string' ||
+              ctx.sessionManager?.getSessionId?.() !== sessionId
+            )
+              throw new Error('cancelled');
+            return value;
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        };
+        const raw = await request(-1, 0);
+        if (raw.length > 32768) throw new Error('manifest');
+        const manifest = JSON.parse(raw);
+        if (
+          !manifest ||
+          Object.keys(manifest).join() !== 'files' ||
+          !Array.isArray(manifest.files) ||
+          !manifest.files.length ||
+          manifest.files.length > 8
+        )
+          throw new Error('manifest');
+        let total = 0;
+        const files = manifest.files.map(
+          (
+            file: { name: unknown; size: unknown; sha256: unknown },
+            index: number,
+          ) => {
+            if (
+              !file ||
+              Object.keys(file).sort().join() !== 'name,sha256,size' ||
+              typeof file.name !== 'string' ||
+              !file.name.length ||
+              file.name.length > 4096 ||
+              !Number.isSafeInteger(file.size) ||
+              typeof file.size !== 'number' ||
+              file.size < 0 ||
+              file.size > 16 * 1024 * 1024 ||
+              typeof file.sha256 !== 'string' ||
+              !/^[0-9a-f]{64}$/.test(file.sha256)
+            )
+              throw new Error('manifest');
+            total += file.size;
+            const basename =
+              file.name
+                .split(/[\\/]/)
+                .pop()!
+                .replace(/[^a-zA-Z0-9._-]/g, '_') || 'file';
+            return {
+              name: `${index + 1}-${basename.slice(-120)}`,
+              size: file.size,
+              sha256: file.sha256,
+            };
+          },
+        );
+        if (total > 32 * 1024 * 1024 || state.bytes + total > 512 * 1024 * 1024)
+          throw new Error('limit');
+        const root = attachmentRoot(state, process.cwd());
+        incomplete = join(root, `${batchId}.partial`);
+        published = join(root, batchId);
+        mkdirSync(incomplete, { mode: 0o700 });
+        for (const [index, file] of files.entries()) {
+          const fd = openSync(join(incomplete, file.name), 'wx', 0o600);
+          try {
+            const hash = createHash('sha256');
+            for (let offset = 0; offset < file.size;) {
+              const encoded = await request(index, offset);
+              const expected = Math.min(CHUNK_BYTES, file.size - offset);
+              if (
+                encoded.length !== 4 * Math.ceil(expected / 3) ||
+                !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)
+              )
+                throw new Error('chunk');
+              const bytes = Buffer.from(encoded, 'base64');
+              if (
+                bytes.length !== expected ||
+                bytes.toString('base64') !== encoded
+              )
+                throw new Error('chunk');
+              hash.update(bytes);
+              let written = 0;
+              while (written < bytes.length)
+                written += writeSync(
+                  fd,
+                  bytes,
+                  written,
+                  bytes.length - written,
+                );
+              offset += bytes.length;
+            }
+            if (hash.digest('hex') !== file.sha256) throw new Error('digest');
+          } finally {
+            closeSync(fd);
+          }
+        }
+        renameSync(incomplete, published);
+        incomplete = undefined;
+        const resultFiles = files.map(
+          (file: { name: string; size: number; sha256: string }) => ({
+            ...file,
+            path: join(published!, file.name),
+          }),
+        );
+        const result = {
+          batchId,
+          sessionId,
+          files: resultFiles,
+          suffix: `Attached files:\n${resultFiles.map((file: { path: string }) => file.path).join('\n')}`,
+        };
+        pi.events?.emit('tau:attachments:staged:v1', result);
+        status(ATTACHMENTS, JSON.stringify(result));
+        state.bytes += total;
+        committed = true;
+      } catch {
+        // Throwing here would also surface a generic extension error for cancellation.
+        status(
+          ATTACHMENTS,
+          JSON.stringify({ batchId, sessionId, error: true }),
+        );
+      } finally {
+        if (incomplete) removeAttachmentDirectory(incomplete);
+        if (published && !committed) removeAttachmentDirectory(published);
+        if (ownsTransfer) state.active = false;
+      }
+    },
+  });
+}
+
 type ReloadContext = {
   isIdle?: () => boolean;
   reload?: () => Promise<void>;
+  sessionManager?: { getSessionId?: () => string };
+  ui?: {
+    input?: (
+      title: string,
+      placeholder?: string,
+      options?: { timeout: number },
+    ) => Promise<string | undefined>;
+    setStatus?: (key: string, text: string) => void;
+  };
 };
 
 type TrustContext = {
@@ -325,6 +657,7 @@ type TrustContext = {
 };
 
 type ReloadAPI = {
+  events?: { emit: (name: string, payload: unknown) => void };
   on?: (
     event: 'session_start',
     handler: (event: unknown, ctx: TrustContext) => void,
@@ -339,6 +672,8 @@ type ReloadAPI = {
 };
 
 export default function (pi: ReloadAPI): void {
+  // Event support is required for the attachment companion contract.
+  if (pi.on) registerAttachments(pi);
   const nonce = process.env.TAU_PROJECT_TRUST_NONCE;
   const privateNonce =
     nonce && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(nonce)

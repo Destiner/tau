@@ -1,4 +1,5 @@
 import archivedSessionsReview from './archived-sessions-review';
+import attachmentScenarios from './attachments';
 import commandListScrolling from './command-list-scrolling';
 import crossProjectSidebarMetadataActions from './cross-project-sidebar-metadata-actions';
 import delayedSuccessorVerification from './delayed-successor-verification';
@@ -227,6 +228,7 @@ const scenarios = [
   crossProjectSidebarMetadataActions,
   delayedSuccessorVerification,
   savedSessionBootstrap,
+  ...attachmentScenarios,
   savedSessionAutoRetry,
   savedSessionConversation,
   savedSessionCompaction,

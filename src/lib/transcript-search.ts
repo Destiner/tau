@@ -1,3 +1,4 @@
+import { parseAttachmentReferences } from './attachment-references';
 import { renderMarkdown } from './markdown';
 import type { TranscriptEntry } from './pi/transcript';
 
@@ -274,7 +275,13 @@ function searchableRows(
 ): { id: string; source: string }[] {
   return entries
     .filter((entry) => entry.kind === 'user' || entry.kind === 'assistant')
-    .map(({ id, text }) => ({ id, source: text }));
+    .map(({ id, text, kind }) => ({
+      id,
+      source:
+        kind === 'user'
+          ? (parseAttachmentReferences(text)?.text ?? text)
+          : text,
+    }));
 }
 
 /** Own one instance per session. Updates prune removed and no-longer-searchable rows. */

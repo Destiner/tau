@@ -569,15 +569,21 @@ fn assert_pi_command(command: &str) {
     let wrapper = shell_words::split(&words[5]).unwrap();
     let decoder = &wrapper[3];
     let encoded = decoder
-        .strip_prefix("exec /bin/sh -c \"$(printf '%b' '")
-        .and_then(|value| value.strip_suffix("')\""))
+        .strip_prefix("encoded='")
+        .and_then(|value| value.split_once("'; decoded="))
+        .map(|(encoded, _)| encoded)
         .expect("expected POSIX bootstrap decoder");
-    let decoded = encoded
-        .split("\\0")
-        .skip(1)
-        .map(|octal| u8::from_str_radix(octal, 8).unwrap())
-        .collect::<Vec<_>>();
-    let bootstrap = shell_words::split(std::str::from_utf8(&decoded).unwrap()).unwrap();
+    let decoded = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf '%s' \"$1\" | base64 -d 2>/dev/null || printf '%s' \"$1\" | base64 -D",
+            "tau-test",
+            encoded,
+        ])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    let bootstrap = shell_words::split(std::str::from_utf8(&decoded.stdout).unwrap()).unwrap();
     let session_path = match &bootstrap[8..] {
         [] => None,
         [flag, path] if flag == "--session" => Some(path.as_str()),
