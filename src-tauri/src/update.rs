@@ -599,7 +599,6 @@ pub async fn install_update<R: Runtime>(
     request_id: u64,
 ) -> Result<(), UpdateError> {
     ensure_available()?;
-    #[cfg(target_os = "macos")]
     let app_path = installed_app_path()?;
     if !quit_state.consume_update_authorization(request_id, operation_id) {
         return Err(UpdateError::new(
@@ -617,12 +616,8 @@ pub async fn install_update<R: Runtime>(
         }
     };
 
-    #[cfg(target_os = "macos")]
     let install_result =
-        tokio::task::spawn_blocking(move || install_macos_update(&bytes, &app_path)).await;
-    #[cfg(not(target_os = "macos"))]
-    let install_result: Result<Result<(), std::io::Error>, tokio::task::JoinError> =
-        unreachable!("updates are only available on macOS");
+        tokio::task::spawn_blocking(move || install_app_bundle(&bytes, &app_path)).await;
 
     if !matches!(install_result, Ok(Ok(()))) {
         let error = UpdateError::new(
@@ -660,8 +655,16 @@ pub fn restart_after_update<R: Runtime>(
 }
 
 #[cfg(target_os = "macos")]
-fn install_macos_update(bytes: &[u8], app_path: &Path) -> std::io::Result<()> {
+fn install_app_bundle(bytes: &[u8], app_path: &Path) -> std::io::Result<()> {
     install_macos_update_with_swap(bytes, app_path, swap_app_bundles)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_app_bundle(_bytes: &[u8], _app_path: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "updates are only available on macOS",
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -980,6 +983,8 @@ mod tests {
     use std::time::Duration;
 
     use tauri::Listener;
+    #[cfg(not(target_os = "macos"))]
+    use tauri::Manager;
 
     use super::*;
 
@@ -1013,6 +1018,36 @@ mod tests {
             error.category,
             UpdateErrorCategory::Unavailable | UpdateErrorCategory::Unsupported
         ));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn install_rejects_unavailable_updates_before_changing_state() {
+        let app = tauri::test::mock_builder()
+            .manage(UpdateState::default())
+            .manage(QuitState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("mock Tauri app");
+        let state = app.state::<UpdateState>();
+        let expected = if updater_public_key().is_some() {
+            UpdateError::unsupported()
+        } else {
+            UpdateError::unavailable()
+        };
+
+        let result = install_update(app.handle().clone(), state.clone(), app.state(), 1, 1).await;
+
+        assert_eq!(result, Err(expected));
+        state.with_coordinator(|coordinator| assert_eq!(coordinator.phase, Phase::Idle));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn bundle_installer_rejects_unsupported_platforms() {
+        let error =
+            install_app_bundle(&[], Path::new("unused.app")).expect_err("unsupported platform");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     }
 
     #[test]
@@ -1287,7 +1322,7 @@ mod tests {
             fs::create_dir(&app).expect("installed app");
             fs::write(app.join("version"), b"old").expect("old marker");
 
-            install_macos_update(&updater_archive(b"new"), &app).expect("atomic exchange");
+            install_app_bundle(&updater_archive(b"new"), &app).expect("atomic exchange");
 
             assert_eq!(fs::read(app.join("version")).unwrap(), b"new");
             assert!(!sentinel.exists());
