@@ -168,6 +168,10 @@ describe('private attachment transfer', () => {
     input(c, batch, 0);
     await until(() => requests().length === 4);
     expect(atob(String(requests()[3]!.value)).length).toBe(262144);
+    let finishWrite!: () => void;
+    invoke.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishWrite = resolve)),
+    );
     input(c, batch, 0, 262144);
     await until(() => requests().length === 5);
     expect(atob(String(requests()[4]!.value))).toBe(
@@ -181,6 +185,9 @@ describe('private attachment transfer', () => {
     await flush();
     expect(resolved).toBe(false);
     response(c, requests()[1]!);
+    await flush();
+    expect(resolved).toBe(false);
+    finishWrite();
     await expect(done).resolves.toBe(suffix);
     expect(
       requests().filter((request) => request.type === 'prompt'),

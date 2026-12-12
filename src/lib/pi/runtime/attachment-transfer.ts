@@ -28,7 +28,6 @@ type Operation = {
   index: number;
   offset: number;
   manifestSent: boolean;
-  busy: boolean;
   frames: Promise<void>;
   queued: number;
   writes: number;
@@ -203,7 +202,6 @@ function stageAttachments(
       index: 0,
       offset: 0,
       manifestSent: false,
-      busy: false,
       frames: Promise.resolve(),
       queued: 0,
       writes: 0,
@@ -217,7 +215,6 @@ function stageAttachments(
         if (
           operation.suffix === undefined ||
           !operation.promptSuccess ||
-          operation.busy ||
           operation.writes > 0 ||
           operation.queued > 0
         )
@@ -300,7 +297,6 @@ async function reply(
   if (
     !request ||
     operation.phase !== 'transfer' ||
-    operation.busy ||
     operation.suffix !== undefined ||
     event.method !== 'input' ||
     typeof event.id !== 'string' ||
@@ -317,7 +313,6 @@ async function reply(
     throw new Error(FAILURE);
   operation.sessionId = request.sessionId;
   operation.requestIds.add(event.id);
-  operation.busy = true;
   let value: string;
   if (!operation.manifestSent) {
     if (request.index !== -1 || request.offset !== 0) throw new Error(FAILURE);
@@ -352,9 +347,7 @@ async function reply(
   }
   operation.pendingInput = undefined;
   await operation.send({ type: 'extension_ui_response', id: event.id, value });
-  operation.busy = false;
   operation.touch();
-  operation.complete();
 }
 
 function acceptStatus(
@@ -405,7 +398,6 @@ function acceptStatus(
     throw new Error(FAILURE);
   operation.suffix = suffix;
   operation.touch();
-  operation.complete();
 }
 
 // Reserved frames never enter normal dialogs, RPC telemetry, or prompt admission,
