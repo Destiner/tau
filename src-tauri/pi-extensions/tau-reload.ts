@@ -424,11 +424,11 @@ function attachmentRoot(state: AttachmentState, cwd: string): string {
   if (!privateAttachmentDirectory(namespace)) throw new Error('unavailable');
   // Names alone do not establish ownership. Leave legacy and ambiguous roots alone.
   for (const entry of readdirSync(namespace)
-    .filter((name) => /^runtime-[1-9]\d*-[a-zA-Z0-9]{6}$/.test(name))
+    .filter((name) => /^tau-attachments-[1-9]\d*-[a-zA-Z0-9]{6}$/.test(name))
     .slice(0, 64)) {
     try {
       const path = join(namespace, entry);
-      const pid = Number(entry.split('-')[1]);
+      const pid = Number(entry.split('-')[2]);
       if (
         !Number.isSafeInteger(pid) ||
         pid > 2147483647 ||
@@ -446,7 +446,7 @@ function attachmentRoot(state: AttachmentState, cwd: string): string {
       // Disappearing, unreadable, or unfamiliar entries are not ours to delete.
     }
   }
-  const root = mkdtempSync(join(namespace, `runtime-${process.pid}-`));
+  const root = mkdtempSync(join(namespace, `tau-attachments-${process.pid}-`));
   try {
     writeFileSync(
       join(root, ATTACHMENT_MARKER),

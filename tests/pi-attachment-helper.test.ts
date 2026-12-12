@@ -19,6 +19,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 
 import { afterAll, describe, expect, it, vi, type Mock } from 'vitest';
 
+import { parseAttachmentReferences } from '../src/lib/attachment-references';
 import register from '../src-tauri/pi-extensions/tau-reload';
 
 type API = Parameters<typeof register>[0];
@@ -123,6 +124,9 @@ describe('private attachment helper', () => {
       const first = setup();
       await first.command.handler(randomUUID(), first.ctx);
       expect(first.statuses[0]?.error).toBeUndefined();
+      expect(
+        parseAttachmentReferences(first.statuses[0]!.suffix)?.files,
+      ).toHaveLength(1);
       const abandoned = dirname(dirname(first.statuses[0]!.files[0]!.path));
       const namespace = dirname(abandoned);
       expect(dirname(namespace)).toBe(temp);
@@ -134,7 +138,7 @@ describe('private attachment helper', () => {
       const clone = (pid = process.pid): string => {
         const path = join(
           namespace,
-          `runtime-${pid}-${String(++index).padStart(6, '0')}`,
+          `tau-attachments-${pid}-${String(++index).padStart(6, '0')}`,
         );
         cpSync(abandoned, path, { recursive: true });
         writeFileSync(join(path, marker), `tau-attachment-helper-v1\n${pid}\n`);
@@ -170,12 +174,15 @@ describe('private attachment helper', () => {
       chmodSync(join(publicFile, batch, file), 0o644);
       const publicRoot = clone();
       chmodSync(publicRoot, 0o755);
-      const linkedRoot = join(namespace, `runtime-${process.pid}-linked`);
+      const linkedRoot = join(
+        namespace,
+        `tau-attachments-${process.pid}-linked`,
+      );
       symlinkSync(abandoned, linkedRoot);
       survivors.push(linkedRoot);
       clone(123456); // A live process still owns this root.
       clone(123457); // Permission denial does not prove abandonment.
-      const malformed = join(namespace, 'runtime-0-abcdef');
+      const malformed = join(namespace, 'tau-attachments-0-abcdef');
       cpSync(abandoned, malformed, { recursive: true });
       survivors.push(malformed);
       // Even a matching marker and layout outside the namespace confer no ownership.
