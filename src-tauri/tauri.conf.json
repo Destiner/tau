@@ -19,7 +19,8 @@
         "hiddenTitle": true,
         "visible": false,
         "backgroundColor": "#10141c",
-        "acceptFirstMouse": true
+        "acceptFirstMouse": true,
+        "dragDropEnabled": false
       }
     ],
     "security": {

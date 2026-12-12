@@ -96,6 +96,13 @@ impl Managed {
         runtime: &str,
         request: Value,
     ) -> impl Future<Output = Result<(), String>> + use<> {
+        let generation = self
+            .manager
+            .lock()
+            .unwrap()
+            .processes
+            .get(runtime)
+            .map_or(0, |process| process.generation);
         let app = self.app.handle().clone();
         let owner = owner.to_owned();
         let runtime = runtime.to_owned();
@@ -103,7 +110,13 @@ impl Managed {
             timeout(
                 WATCHDOG,
                 tokio::task::spawn_blocking(move || {
-                    send_pi_to_state(&app.state::<PiState>(), &owner, runtime, request)
+                    send_pi_to_state(
+                        &app.state::<PiState>(),
+                        &owner,
+                        runtime,
+                        generation,
+                        request,
+                    )
                 }),
             )
             .await
@@ -171,6 +184,14 @@ async fn sends_a_large_request_and_reuses_the_same_runtime() {
     let mut peer = Fixture::start(Script::Runtime(RuntimeReply::Echo)).await;
     let mut managed = Managed::new();
     let generation = managed.start(&peer, OWNER, RUNTIME, CWD).await;
+    assert!(crate::pi::ownership::queue_pi_request(
+        &managed.manager,
+        OWNER,
+        RUNTIME,
+        generation + 1,
+        json!({"type": "extension_ui_response", "value": "stale-chunk"}),
+    )
+    .is_err());
     // Cross both the writer chunk size and the peer's initial SSH receive window.
     let large = json!({"type": "prompt", "id": "large", "message": "π".repeat(2 * 1024 * 1024)});
     let large = echo(&mut managed, OWNER, RUNTIME, generation, large).await;

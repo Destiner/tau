@@ -10,6 +10,7 @@ import {
   type ExtensionDialogMethod,
   type SessionController,
 } from '../../../composables/state';
+import { setEditorDraft } from '../../attachments';
 import { stringValue, type TranscriptNoticeType } from '../transcript';
 
 import { anchorFields } from './history';
@@ -102,7 +103,7 @@ function handleExtensionUIRequest(
   }
 
   if (method === 'set_editor_text' && typeof request.text === 'string') {
-    controller.draft = request.text;
+    setEditorDraft(controller, request.text);
     const session = ephemeralSessionByController(controller.key);
     if (session?.phantom) {
       session.title = draftTitle(request.text);

@@ -55,6 +55,26 @@ Requires Pi on `PATH` or `TAU_PI_PATH`; reports the version and fails if missing
 
 Only read-only RPCs are sent: `get_available_models`, `get_commands`, `get_state`, `get_available_thinking_levels`, and `get_messages`. No prompts, command execution, model/provider calls, SSH, or external services. Assertions cover JSONL/process usability, dynamic response IDs, and consumed fields—not catalogue contents, provider names, paths, optional fields, or ordering. See `scripts/pi-contract.ts` for the exact isolation and checks.
 
+### Desktop attachments
+
+Run `bun run test:e2e tests/e2e/attachments.e2e.ts` for deterministic local and
+SSH browser peers. These check bytes, staging order, admission, cancellation,
+queueing and failure recovery, not native drag or SSH transport.
+
+`bun run test:pi-attachment-contract` launches an isolated local Pi, not a model.
+It checks discovery, binary transfer, the optional event, command arguments,
+temporary-file reads, retention through replacement/reload and EOF cleanup.
+Verified with Pi 1.10.0; use `TAU_PI_PATH` to check another installation.
+
+For a native smoke test, drop a screenshot and a file with spaces from Finder
+into a new chat, paste another screenshot, browse and remove one, switch away
+and back, then send. Compare file hashes on the Pi host, check original files
+are unchanged and the checkout is clean. Repeat with desktop-only files in an
+authorized SSH project, including Steer, Follow Up and a text command. Interrupt
+the connection while sending and verify no partial or duplicate message, no
+wrong-session delivery, and recovery without replay. Check temporary directory
+cleanup on orderly shutdown.
+
 ### Opt-in reload compatibility canary
 
 ```sh

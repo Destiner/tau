@@ -45,6 +45,22 @@ a transcript outside the profile can leave the session directory too; Tau does
 not replace Pi's session runtime or intercept extension execution. Use the sample
 projects or browser mocks for disposable experimentation.
 
+## Attachment drafts
+
+Production desktop Tau keeps unsent attachment drafts in the WebView profile's
+`tau-attachment-drafts-v1` IndexedDB database. One transaction updates the text,
+file metadata and copied bytes. Records bind to project, SSH connection, working
+directory and session identity; new sessions have a draft UUID. Interrupted
+submissions recover for manual review, never automatic delivery. Removing files,
+discarding a review, successful admission and project removal release the
+corresponding copies. This is not a transcript archive. Browser fixtures and
+disposable development builds keep these drafts in memory only.
+
+Pi-host files are separate. The helper uses private process temporary directories
+outside the project and deletes them at normal exit. Forced termination can leave
+orphans; later staging checks a bounded set of same-user private directories for
+dead processes after a day. Never rely on old transcript paths to recover files.
+
 ## Bundled Pi helper cache
 
 Tau-started local Pi processes explicitly load the bundled reload helper from
@@ -56,7 +72,8 @@ rejected, and old revisions remain available to live processes after upgrades.
 
 SSH launches publish the same bundled bytes through their existing dedicated
 connection into `$HOME/.cache/tau/pi-helpers/reload-v1-<sha256>/tau-reload.ts`
-before executing Pi. This does not consume RPC stdin or modify Pi settings.
+before executing Pi. The remote shell needs a standard base64 decoder (`-d` or
+`-D`). This does not consume RPC stdin or modify Pi settings.
 Provisioning failure prevents launch rather than silently omitting the helper.
 The cache contains bundled Tau code, not credentials, settings, or conversation
 data. Helpers are not deleted on Pi shutdown/reload; there is currently no

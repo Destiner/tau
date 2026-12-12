@@ -2,7 +2,7 @@
   <div
     ref="composer"
     class="composer"
-    :class="{ disabled: !canDraft }"
+    :class="{ disabled: !canDraft, 'drop-composer': dragging }"
     :tabindex="isIosTarget ? -1 : undefined"
     @keydown.escape="dismissCommandMenu"
   >
@@ -33,7 +33,46 @@
       @highlight="handleHighlight"
       @select="selectCommand"
     />
-    <UiContextMenu :items="() => textFieldItems(() => composerInput)">
+    <div
+      v-for="(review, index) in activeController?.attachmentReviews ?? []"
+      :key="review.id"
+      class="attachment-review"
+    >
+      <span
+        >{{
+          review.uncertain
+            ? 'Delivery unknown. Review before sending again.'
+            : 'Unsent attachments'
+        }}
+        · {{ review.files.length }}
+        {{ review.files.length === 1 ? 'file' : 'files' }}</span
+      >
+      <UiButton
+        label="Restore"
+        size="sm"
+        variant="ghost"
+        :disabled="
+          Boolean(
+            activeController?.attachmentSend ||
+            activeController?.draft ||
+            activeController?.attachments.length,
+          )
+        "
+        @click="() => restoreReview(index)"
+      />
+      <UiButton
+        label="Discard"
+        size="sm"
+        variant="ghost"
+        @click="() => discardReview(index)"
+      />
+    </div>
+    <DraftAttachments
+      :files="activeController?.attachments ?? []"
+      :hide-preview="dragging"
+      @remove="removeAttachment"
+    />
+    <UiContextMenu :items="composerTextItems">
       <UiTextarea
         ref="composerField"
         v-model="draft"
@@ -52,6 +91,7 @@
         aria-autocomplete="list"
         aria-label="Message Pi"
         @keydown="handleComposerKeydown"
+        @paste="pasteAttachments"
       />
     </UiContextMenu>
     <div class="composer-toolbar">
@@ -108,13 +148,69 @@
           >Retrying…</span
         >
       </UiTooltip>
+      <div
+        v-if="
+          activeController?.attachmentSend || activeController?.attachmentError
+        "
+        class="attachment-status"
+        :role="activeController?.attachmentSend ? 'status' : 'alert'"
+      >
+        <template v-if="activeController?.attachmentSend">
+          <UiSpinner aria-hidden="true" /><span>Sending…</span>
+          <UiIconButton
+            v-if="!activeController.attachmentSend.dispatched"
+            label="Cancel Upload"
+            :tooltip="false"
+            size="sm"
+            @click="cancelUpload"
+            ><UiIcon name="cross"
+          /></UiIconButton>
+        </template>
+        <template v-else-if="activeController">
+          <UiTooltip :text="activeController.attachmentError"
+            ><span
+              class="attachment-failure"
+              tabindex="0"
+              ><UiIcon name="warning" />{{
+                activeController.attachmentRetry
+                  ? 'Upload failed'
+                  : activeController.attachmentError
+              }}</span
+            ></UiTooltip
+          >
+          <UiButton
+            v-if="
+              activeController.attachmentRetry &&
+              activeController.attachments.length
+            "
+            label="Retry"
+            size="sm"
+            variant="ghost"
+            :disabled="
+              !canSubmitContent(activeController) || (!canCompose && !canQueue)
+            "
+            @click="retryUpload"
+          />
+          <UiIconButton
+            label="Dismiss Error"
+            :tooltip="false"
+            size="sm"
+            @click="dismissAttachmentError"
+            ><UiIcon name="cross"
+          /></UiIconButton>
+        </template>
+      </div>
       <template v-if="streaming">
         <UiIconButton
-          v-if="draft.trim()"
+          v-if="hasContent(activeController)"
           class="send-button"
           size="sm"
           variant="fill"
-          :disabled="!canQueue || extensionCommandDraft"
+          :disabled="
+            !canQueue ||
+            extensionCommandDraft ||
+            !canSubmitContent(activeController)
+          "
           label="Queue Message"
           :tooltip="sendTooltip"
           @click="sendSteer"
@@ -140,13 +236,19 @@
         class="send-button"
         size="sm"
         variant="fill"
-        :disabled="!canCompose || !draft.trim()"
+        :disabled="!canCompose || !canSubmitContent(activeController)"
         label="Send Message"
         :tooltip="sendTooltip"
         @click="sendSteer"
       >
         <UiIcon name="triangle" />
       </UiIconButton>
+    </div>
+    <div
+      v-if="dragging"
+      class="composer-drop"
+    >
+      Drop files to attach
     </div>
   </div>
 </template>
@@ -169,6 +271,15 @@ import {
   appCommandLookupKey,
 } from '../lib/app-commands/binding';
 import { shortcutMatches } from '../lib/app-commands/shortcut';
+import readClipboardImages from '../lib/attachment-clipboard';
+import { clipboardImages, intakeAttachments } from '../lib/attachment-input';
+import {
+  canSubmitContent,
+  hasContent,
+  cancelAttachmentSend,
+  restoreAttachmentReview,
+  discardAttachmentReview,
+} from '../lib/attachments';
 import {
   type CommandMenuPlacement,
   type CommandOption,
@@ -184,19 +295,23 @@ import type { ThinkingLevel } from '../lib/pi/model-scope';
 import textFieldItems from '../lib/text-menu';
 
 import CommandMenu from './CommandMenu.vue';
+import DraftAttachments from './DraftAttachments.vue';
 import ErrorNotice from './ErrorNotice.vue';
 import ModelSelector from './ModelSelector.vue';
 import UiButton from './ui/UiButton.vue';
 import UiContextMenu from './ui/UiContextMenu.vue';
 import UiIcon from './ui/UiIcon.vue';
 import UiIconButton from './ui/UiIconButton.vue';
+import type { UiMenuItem } from './ui/UiMenu.vue';
 import UiSelect from './ui/UiSelect.vue';
+import UiSpinner from './ui/UiSpinner.vue';
 import UiTextarea from './ui/UiTextarea.vue';
 import UiTooltip from './ui/UiTooltip.vue';
 
 const props = defineProps<{
   headerElement: () => HTMLElement | undefined;
   reloadStatus?: 'reloading' | 'unknown';
+  dragging?: boolean;
 }>();
 
 const emit = defineEmits<{ send: [intent: 'steer' | 'followUp'] }>();
@@ -447,12 +562,25 @@ function handleHighlight(index: number): void {
   commandSelectedIndex.value = index;
 }
 
+const attachmentCommandHint =
+  'Complete the command with Tab, then send your attachments.';
+
+watch(draft, () => {
+  const controller = activeController.value;
+  if (controller?.attachmentError === attachmentCommandHint)
+    controller.attachmentError = '';
+});
+
 function selectCommand(
   command: CommandOption,
   completeOnly = false,
   intent: 'steer' | 'followUp' = 'steer',
 ): void {
   const selection = commandSelection(command, completeOnly);
+  if (selection.submit && activeController.value?.attachments.length) {
+    activeController.value.attachmentError = attachmentCommandHint;
+    return;
+  }
   // Choosing an action while a command is pending must not overwrite text
   // the user has started drafting for later.
   const controller = activeController.value;
@@ -480,7 +608,7 @@ function stopViaCommand(): void {
   else void stop();
 }
 function send(intent: 'steer' | 'followUp' = 'steer'): void {
-  if (props.reloadStatus) return;
+  if (props.reloadStatus || !canSubmitContent(activeController.value)) return;
   if (setupFailure.value && !extensionCommandDraft.value) return;
   emit('send', intent);
 }
@@ -503,6 +631,82 @@ function handleModelChange(value: string): void {
 
 function handleEffortChange(value: string): void {
   void selectEffort(value as ThinkingLevel);
+}
+
+function cancelUpload(): void {
+  if (activeController.value) cancelAttachmentSend(activeController.value);
+}
+function retryUpload(): void {
+  const controller = activeController.value;
+  const intent = controller?.attachmentRetry;
+  if (!controller || !intent) return;
+  if ((intent !== 'prompt') !== controller.streaming) {
+    controller.attachmentError =
+      'Pi’s state changed. Dismiss this notice and send when ready.';
+    controller.attachmentRetry = undefined;
+    return;
+  }
+  send(intent === 'followUp' ? 'followUp' : 'steer');
+}
+function dismissAttachmentError(): void {
+  const controller = activeController.value;
+  if (controller) {
+    controller.attachmentError = '';
+    controller.attachmentRetry = undefined;
+  }
+}
+function removeAttachment(id: string): void {
+  const controller = activeController.value;
+  if (!controller) return;
+  dismissAttachmentError();
+  controller.attachments = controller.attachments.filter(
+    (file) => file.id !== id,
+  );
+  focus();
+}
+function restoreReview(index: number): void {
+  if (activeController.value)
+    restoreAttachmentReview(activeController.value, index);
+}
+function discardReview(index: number): void {
+  if (activeController.value)
+    discardAttachmentReview(activeController.value, index);
+}
+function pasteAttachments(event: ClipboardEvent): void {
+  if (isIosTarget || !canDraft.value || !event.clipboardData || topModal())
+    return;
+  const files = clipboardImages(event.clipboardData);
+  if (!files.length) return;
+  event.preventDefault();
+  if (activeController.value)
+    void intakeAttachments(activeController.value, files);
+}
+function composerTextItems(): UiMenuItem[] {
+  const controller = activeController.value;
+  return textFieldItems(
+    () => composerInput.value,
+    pasteFromMenu,
+    () =>
+      controller === activeController.value && canDraft.value && !topModal(),
+  );
+}
+async function pasteFromMenu(): Promise<boolean> {
+  const controller = activeController.value;
+  if (isIosTarget || !controller || !canDraft.value) return false;
+  try {
+    const files = await readClipboardImages();
+    if (controller !== activeController.value || !canDraft.value || topModal())
+      return true;
+    if (!files.length) return false;
+    void intakeAttachments(controller, files);
+    return true;
+  } catch {
+    return (
+      controller !== activeController.value ||
+      !canDraft.value ||
+      Boolean(topModal())
+    );
+  }
 }
 
 function focus(): void {
@@ -529,6 +733,59 @@ defineExpose({
   width: 100%;
   margin: 0;
   background: transparent;
+}
+
+.drop-composer {
+  border-radius: var(--radius-md);
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.composer-drop {
+  display: grid;
+  position: absolute;
+  z-index: 2;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+  color: var(--accent);
+  pointer-events: none;
+  inset: -4px;
+  place-items: center;
+}
+
+.attachment-status {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  margin-left: auto;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.attachment-failure {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--danger);
+  text-overflow: ellipsis;
+}
+
+.attachment-review {
+  display: flex;
+  align-items: center;
+  padding-bottom: 6px;
+  gap: 4px;
+  font-size: var(--text-xs);
+}
+
+.attachment-review span {
+  flex: 1;
+}
+
+/* stylelint-disable-next-line no-descending-specificity */
+.composer-toolbar:has(.attachment-status) :where(.send-button:not(.stop)) {
+  display: none;
 }
 
 .composer.disabled {

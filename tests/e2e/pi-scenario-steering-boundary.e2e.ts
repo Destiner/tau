@@ -64,7 +64,7 @@ test('delivers held steering together and follow-ups sequentially without duplic
   await releaseGate(page, 'steering-boundary-delivered');
   for (const [index, message] of followUpMessages.entries()) {
     await composer.fill(message);
-    await composer.press('Meta+Enter');
+    await composer.press('ControlOrMeta+Enter');
     await waitForQueueUpdates(page, steeringMessages.length + index + 2);
   }
   await waitForGate(page, 'follow-ups-queued');

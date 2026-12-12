@@ -529,7 +529,7 @@ async function verifyResources(
   revision: number,
 ): Promise<void> {
   const catalogue = await commands(rpc);
-  const expected = [HELPER, 'fixture-probe'];
+  const expected = [HELPER, 'tau-internal-attachments-v1', 'fixture-probe'];
   if (revision !== 0) {
     expected.push(
       `fixture-revision-${revision}`,

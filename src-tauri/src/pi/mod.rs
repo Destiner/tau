@@ -14,11 +14,11 @@ use environment::{
     validate_start_paths,
 };
 use opentelemetry::Value as TelemetryValue;
+#[cfg(not(target_os = "ios"))]
+use ownership::stop_runtime_process;
 use ownership::{
     claim_pi_frontend_inner, spawn_command, validate_owner_id, PiOwnership, StoppedRuntime,
 };
-#[cfg(not(target_os = "ios"))]
-use ownership::{send_pi_to_state, stop_runtime_process};
 use serde_json::Value;
 #[cfg(not(dev))]
 use std::path::PathBuf;
@@ -345,11 +345,13 @@ pub async fn send_pi(
     state: State<'_, PiState>,
     owner_id: String,
     runtime_id: String,
+    generation: u64,
     request: Value,
 ) -> Result<(), String> {
-    let (process, acknowledgement) =
-        ownership::queue_pi_request(&state, &owner_id, &runtime_id, request)?;
+    let inner = Arc::clone(&state.inner);
     tauri::async_runtime::spawn_blocking(move || {
+        let (process, acknowledgement) =
+            ownership::queue_pi_request(&inner, &owner_id, &runtime_id, generation, request)?;
         process::wait_for_pi_write(&process, acknowledgement, process::PI_WRITE_TIMEOUT)
     })
     .await
@@ -360,20 +362,33 @@ pub async fn send_pi(
 
 #[cfg(not(target_os = "ios"))]
 #[tauri::command]
-pub fn send_pi<R: Runtime>(
+pub async fn send_pi<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, PiState>,
     owner_id: String,
     runtime_id: String,
+    generation: u64,
     request: Value,
 ) -> Result<(), String> {
-    let result = send_pi_to_state(&state, &owner_id, runtime_id.clone(), request);
+    let inner = Arc::clone(&state.inner);
+    let write_owner = owner_id.clone();
+    let write_runtime = runtime_id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let (process, acknowledgement) =
+            ownership::queue_pi_request(&inner, &write_owner, &write_runtime, generation, request)?;
+        process::wait_for_pi_write(&process, acknowledgement, process::PI_WRITE_TIMEOUT)
+    })
+    .await
+    .map_err(|_| {
+        "The Pi input stream is unavailable. Reopen the session and try again.".to_string()
+    })?;
     if result.is_err() {
         let failed_generation = state.inner.lock().ok().and_then(|manager| {
             manager.require_owner(&owner_id).ok()?;
             manager.processes.get(&runtime_id).and_then(|process| {
                 (matches!(process.handle, process::RuntimeHandle::Child(_))
                     && process.owner_id == owner_id
+                    && process.generation == generation
                     && !process.usable.load(Ordering::Acquire))
                 .then_some(process.generation)
             })

@@ -486,12 +486,43 @@ fn list_sessions_in_with(
 /// the session, so a name in the session file outranks Tau's own copy, which
 /// also holds titles derived from the first user message.
 fn session_title(pi_name: &str, tau_name: Option<&str>, first_message: &str) -> String {
-    for candidate in [pi_name, tau_name.unwrap_or_default(), first_message] {
+    let title = attachment_title(first_message);
+    for candidate in [
+        pi_name,
+        tau_name.unwrap_or_default(),
+        title.as_deref().unwrap_or(first_message),
+    ] {
         if !candidate.is_empty() {
             return candidate.to_string();
         }
     }
     "New Session".into()
+}
+
+// Pi keeps the wire prompt in history. Do not turn its private temporary
+// directory into the sidebar title when discovering a session from disk.
+fn attachment_title(message: &str) -> Option<String> {
+    let (text, paths) = message.rsplit_once("Attached files:\n")?;
+    if !text.is_empty() && !text.ends_with("\n\n") {
+        return None;
+    }
+    let (parent, name) = paths.lines().next()?.rsplit_once('/')?;
+    let (root, batch) = parent.rsplit_once('/')?;
+    if !root.starts_with('/')
+        || !root.rsplit('/').next()?.starts_with("tau-attachments-")
+        || uuid::Uuid::parse_str(batch).ok()?.get_version_num() != 4
+    {
+        return None;
+    }
+    let first = name.strip_prefix("1-")?;
+    Some(
+        if text.is_empty() {
+            first
+        } else {
+            text.trim_end()
+        }
+        .to_owned(),
+    )
 }
 
 fn markdown_title(value: &str) -> String {
@@ -1085,6 +1116,16 @@ mod tests {
             "Renamed in Tau"
         );
         assert_eq!(session_title("", None, "Port Tau"), "Port Tau");
+        let files = "Attached files:\n/tmp/tau-attachments-41-abcdef/f0d9d145-bf04-4c69-bfa3-f12ff87c84cb/1-data.csv";
+        assert_eq!(session_title("", None, files), "data.csv");
+        assert_eq!(
+            session_title("", None, &format!("Read this\n\n{files}")),
+            "Read this"
+        );
+        assert_eq!(
+            session_title("", None, "Attached files:\n/tmp/note"),
+            "Attached files:\n/tmp/note"
+        );
         assert_eq!(session_title("", Some(""), ""), "New Session");
 
         {

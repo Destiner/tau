@@ -38,7 +38,7 @@ This matrix describes Tau's extension compatibility with Pi 0.84.1. Queue contro
 
 Tau exposes **`/reload`** in the slash-command menu for the current session. Type the standalone command (surrounding whitespace is allowed) or select it from the menu. It reloads Pi's extensions, skills, prompts, and context files through Pi's own `ctx.reload()` API, without restarting Pi, replacing the conversation, or requiring model authentication. Arguments and similarly named commands retain their ordinary command/prompt behavior.
 
-Tau bundles a tiny private, versioned extension and explicitly passes it to local and SSH Pi launches. The visible alias is Tau-owned; the helper never registers Pi's native `reload` command. Nothing is installed into Pi's global/project discovery directories or settings, and ordinary Pi launches remain unchanged. Tau verifies helper discovery before dispatch and fails closed if it is missing or ambiguous. The helper's source is embedded in the native binary; it needs no separate package installation.
+Tau bundles a private, versioned extension and explicitly passes it to local and SSH Pi launches. The visible alias is Tau-owned; the helper never registers Pi's native `reload` command. Nothing is installed into Pi's global/project discovery directories or settings, and ordinary Pi launches remain unchanged. Tau verifies helper discovery before dispatch and fails closed if it is missing or ambiguous. The helper's source is embedded in the native binary; it needs no separate package installation.
 
 Reload is unavailable during generation, compaction, or another incompatible transition. Tau never queues or automatically replays it. The owning composer shows progress, remains editable, and blocks mutating submissions until acknowledgement and state/history/resource-control refreshes finish. Other sessions remain usable, including extension prompts raised by the reloaded runtime. Reload does not recover failed intended model setup or submit a retained draft.
 
@@ -47,6 +47,37 @@ Pi deliberately invalidates and recreates its extension runtime. Extension closu
 Command rejection restores the submitted text without replacing newer draft text. Extension errors remain visible even when Pi acknowledges the command as handled. A dispatch deadline (30 seconds) or resource-refresh deadline (10 seconds) means the outcome is **unknown**, not cancelled or rolled back. Supported extension input pauses that deadline. Tau keeps mutations blocked until late completion is reconciled or **Recover Pi Runtime** explicitly stops/reopens the runtime; recovery never replays the command. Read-refresh failures also require explicit recovery rather than retrying reload.
 
 Reload compatibility is exercised separately from the read-only canary with `bun run test:pi-reload-contract` (see [reproduction](reproduction.md)). The real-Pi reload check was verified on Pi 1.4.0; the older 0.84.x baseline and a real SSH host have not been empirically verified for this feature.
+
+### Desktop file attachments
+
+Drop regular files on the conversation or paste a screenshot in the composer. Tau snapshots the selection (up to eight files, 16 MiB each, 32 MiB combined); duplicates and empty files are allowed. Folders aren't traversed. Nothing goes to Pi before Send, Steer or Follow Up. A file alone is sendable. Remove attachments before standalone `/reload`.
+
+The bundled helper runs on **Pi's host**, local or SSH. Tau checks fresh command discovery before sending `/tau-internal-attachments-v1 <random-batch-uuid>`. Private Pi UI input requests ask for a manifest, then base64 chunks of up to 256 KiB of raw data over the existing RPC connection. Bytes never appear in the command or model prompt. Both ends check order, sizes and SHA-256. The helper atomically publishes the batch outside the project, with private, numbered filenames. Tau requires both a matching status and command completion; transfer limits are 15 seconds idle and 120 seconds total. A failed or cancelled transfer doesn't submit the message.
+
+After staging, Tau appends `Attached files:` and the ordered absolute Pi-host paths, one per line, to the user's text. A bare slash command gets a space before the suffix so Pi passes it to the command handler. Commands with arguments and ordinary messages get a blank line first. Tau shows attachment chips instead of this suffix. Pi can retain paths and tool results in history. These are files for tools to read, not inline image blocks or a promise of model support. Published files survive Pi resource reloads and session changes in that process, **not** a runtime restart. A process accepts up to 256 batches and 512 MiB of published files.
+
+Tau releases its draft after actual message admission, not when staging ends. Rejected sends preserve the original draft separately from newer edits. Check Pi's history before restoring and resending an uncertain submission. No message is replayed automatically. See [draft storage](development-storage.md#attachment-drafts).
+
+#### Optional extension handoff
+
+Before returning staging success, the helper emits `tau:attachments:staged:v1` on `pi.events`. The payload is:
+
+```ts
+{
+  sessionId: string;
+  batchId: string; // UUID v4
+  files: {
+    name: string;
+    path: string;
+    size: number;
+    sha256: string;
+  }
+  [];
+  suffix: string; // "Attached files:\n" + files.map(f => f.path).join("\n")
+}
+```
+
+Names are sanitized, sizes are bytes and SHA-256 is lowercase hex. This event is **not authorization to start work**. An extension routing tools to another filesystem (e.g. Boat) must correlate a fresh batch with the originating submission and session, transfer and verify those specific files, and substitute sandbox paths before use. Never upload arbitrary paths from user text or history. Pi resolves extension commands before the input hook: capture the batch in the `/implement` handler before replacing the session, then transfer once the target sandbox is known. Tau does not provision or upload to a second sandbox.
 
 ### Project trust
 

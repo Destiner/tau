@@ -3,6 +3,7 @@ import {
   setControllerLifecycle,
   type SessionController,
 } from '../../../composables/state';
+import { setEditorDraft, settleAttachmentSend } from '../../attachments';
 import invokesExtensionCommand from '../extension-command';
 
 const confirmedAdmissionRequestIds = new Set<string>();
@@ -55,10 +56,25 @@ function restoreSubmittedDraft(
   controller: SessionController,
   submittedDraft: string,
 ): void {
+  if (controller.attachments.length) {
+    controller.attachmentReviews.push({
+      id: crypto.randomUUID(),
+      draft: controller.draft,
+      files: controller.attachments,
+    });
+    controller.attachments = [];
+    controller.attachmentError = '';
+    controller.attachmentRetry = undefined;
+    controller.draft = submittedDraft;
+    return;
+  }
   if (controller.draft.trim() === submittedDraft.trim()) return;
-  controller.draft = controller.draft
-    ? `${submittedDraft}\n\n${controller.draft}`
-    : submittedDraft;
+  setEditorDraft(
+    controller,
+    controller.draft
+      ? `${submittedDraft}\n\n${controller.draft}`
+      : submittedDraft,
+  );
 }
 
 function confirmSubmittedPrompt(controller: SessionController): void {
@@ -70,6 +86,7 @@ function confirmSubmittedPrompt(controller: SessionController): void {
   if (submitted.admissionMessagesRequestId) {
     confirmedAdmissionRequestIds.add(submitted.admissionMessagesRequestId);
   }
+  settleAttachmentSend(controller, submitted.attachmentId, 'accepted');
   submitted.accepted = true;
   controller.promptSubmitting = false;
   if (submitted.optimisticId) {
@@ -98,15 +115,24 @@ function settleInterruptedSubmittedPrompt(controller: SessionController): void {
   if (submitted.accepted) {
     releaseSubmittedPrompt(controller);
   } else {
-    recoverSubmittedPrompt(controller);
+    recoverSubmittedPrompt(controller, true);
   }
 }
 
-function recoverSubmittedPrompt(controller: SessionController): void {
+function recoverSubmittedPrompt(
+  controller: SessionController,
+  uncertain = false,
+): void {
   const submitted = controller.submittedPrompt;
   if (!submitted) return;
   controller.submittedPrompt = undefined;
-  restoreSubmittedDraft(controller, submitted.draft);
+  if (submitted.attachmentId)
+    settleAttachmentSend(
+      controller,
+      submitted.attachmentId,
+      uncertain ? 'unknown' : 'failed',
+    );
+  else restoreSubmittedDraft(controller, submitted.draft);
   if (submitted.optimisticId) {
     controller.messages = controller.messages.filter(
       (message) => message.id !== submitted.optimisticId,
@@ -135,7 +161,9 @@ function cancelPendingPrompt(
   controller.messages = controller.messages.filter(
     (message) => message.id !== prompt.optimisticId,
   );
-  restoreSubmittedDraft(controller, prompt.draft);
+  if (prompt.attachmentId)
+    settleAttachmentSend(controller, prompt.attachmentId, 'failed');
+  else restoreSubmittedDraft(controller, prompt.draft);
   if (publishError) setControllerError(controller, message);
 }
 

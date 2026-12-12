@@ -1,4 +1,7 @@
-import { TAU_RELOAD_COMMAND } from './pi/extension-command';
+import {
+  TAU_ATTACHMENTS_COMMAND,
+  TAU_RELOAD_COMMAND,
+} from './pi/extension-command';
 
 type CommandSource = 'builtin' | 'extension' | 'prompt' | 'skill';
 
@@ -24,7 +27,9 @@ function projectCommands(commands: readonly CommandOption[]): CommandOption[] {
     },
     ...commands.filter(
       (command) =>
-        command.name !== TAU_RELOAD_COMMAND && command.name !== 'reload',
+        command.name !== TAU_RELOAD_COMMAND &&
+        command.name !== TAU_ATTACHMENTS_COMMAND &&
+        command.name !== 'reload',
     ),
   ];
 }

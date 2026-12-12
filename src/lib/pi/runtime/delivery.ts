@@ -6,10 +6,12 @@ import {
   state,
   type SessionController,
 } from '../../../composables/state';
+import { settleAttachmentSend } from '../../attachments';
 import { errorCopy } from '../../error-copy';
 import type { TraceContext } from '../../telemetry/trace-context';
-import { isReloadCommand } from '../extension-command';
+import invokesExtensionCommand, { isReloadCommand } from '../extension-command';
 
+import { prepareAttachmentMessage } from './attachment-delivery';
 import {
   rpc,
   startController,
@@ -111,6 +113,30 @@ async function dispatchPendingPrompt(
 ): Promise<void> {
   const prompt = controller.pendingPrompt;
   if (!prompt) return;
+  if (prompt.attachmentId) {
+    const files = controller.attachmentSend;
+    if (!files || files.id !== prompt.attachmentId) return;
+    prompt.messagesRequestId = '';
+    const wire = await prepareAttachmentMessage(controller, files);
+    if (
+      controller.pendingPrompt !== prompt ||
+      controller.attachmentSend?.id !== files.id
+    )
+      return;
+    if (
+      !wire ||
+      controller.streaming ||
+      controller.stopping ||
+      controller.disposed ||
+      controller.runtimeDisconnected
+    ) {
+      cancelPendingPrompt(controller, errorCopy.messageSend, false);
+      return;
+    }
+    prompt.command = invokesExtensionCommand(controller, prompt.message);
+    prompt.message = wire;
+    files.dispatched = true;
+  }
   controller.pendingPrompt = undefined;
   if (isReloadCommand(prompt.message)) {
     await startReload(controller, prompt.draft);
@@ -140,6 +166,7 @@ async function dispatchPendingPrompt(
   const submission = {
     requestId,
     generation: controller.generation,
+    attachmentId: prompt.attachmentId,
     message: prompt.message,
     draft: prompt.draft,
     accepted: false,
@@ -168,7 +195,7 @@ async function dispatchPendingPrompt(
       controller.submittedPrompt = undefined;
       return;
     }
-    recoverSubmittedPrompt(controller);
+    recoverSubmittedPrompt(controller, true);
     setControllerLifecycle(
       controller,
       { working: false },
@@ -192,13 +219,16 @@ async function sendPhantomMessage(
   );
   if (!project || !controller.phantom) {
     controller.promptSubmitting = false;
-    restoreSubmittedDraft(controller, draft);
+    if (controller.attachmentSend)
+      settleAttachmentSend(controller, controller.attachmentSend.id, 'failed');
+    else restoreSubmittedDraft(controller, draft);
     setControllerError(controller, errorCopy.messageSend);
     return;
   }
 
   const optimisticId = `optimistic-user-${Date.now()}`;
   controller.pendingPrompt = {
+    attachmentId: controller.attachmentSend?.id,
     message,
     draft,
     optimisticId,
@@ -220,7 +250,8 @@ async function sendPhantomMessage(
     'phantom_prompt_start',
     parentContext,
   );
-  if (!command) appendOptimisticPrompt(controller, message, optimisticId);
+  if (!command && !controller.attachmentSend)
+    appendOptimisticPrompt(controller, message, optimisticId);
 
   if (controller.ready && controller.generation) {
     setControllerLifecycle(

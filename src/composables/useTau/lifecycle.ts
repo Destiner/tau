@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
+import { stopAttachmentDraftObservation } from '../../lib/attachment-store';
 import { errorCopy } from '../../lib/error-copy';
 import type { PiBridgeEvent } from '../../lib/pi/bridge';
 import { frontendOwnership, OwnershipClaimError } from '../../lib/pi/ownership';
@@ -30,6 +31,7 @@ import {
   type WorkspaceSnapshot,
 } from '../state';
 
+import { restoreAttachmentDrafts } from './attachment-recovery';
 import {
   currentLifecycle,
   invalidateLifecycle,
@@ -142,12 +144,25 @@ function createLifecycle(
       if (operation.lifecycle !== currentLifecycle()) return;
       state.workspace = workspace;
       state.activeProjectPath = state.workspace.activeProjectPath;
+      try {
+        await restoreAttachmentDrafts(
+          () => operation.lifecycle === currentLifecycle(),
+        );
+      } catch {
+        setWorkspaceError(
+          'Saved attachment drafts could not be recovered. Restart Tau to try again.',
+        );
+      }
+      if (operation.lifecycle !== currentLifecycle()) return;
       const selectedProject = state.workspace.projects.find(
         (project) => project.selected,
       );
-      const selectedSession = selectedProject?.sessions.find(
-        (session) => session.selected,
-      );
+      const selectedSession =
+        selectedProject?.sessions.find((session) => session.selected) ??
+        state.ephemeralSessions.find(
+          (session) =>
+            session.projectPath === selectedProject?.path && session.phantom,
+        );
       if (
         selectedProject &&
         !selectedSession &&
@@ -165,11 +180,12 @@ function createLifecycle(
           setControllerError(controller, errorCopy.piNotFound);
           return;
         }
-        readSavedSession(selectedProject, selectedSession, controller);
+        if (!controller.phantom)
+          readSavedSession(selectedProject, selectedSession, controller);
         await startController(
           controller,
           selectedProject,
-          selectedSession.path,
+          selectedSession.path || undefined,
         );
         if (operation.lifecycle !== currentLifecycle()) {
           await stopControllerProcess(controller, undefined, false);
@@ -191,6 +207,7 @@ function createLifecycle(
   }
 
   function dispose(): void {
+    stopAttachmentDraftObservation();
     clearProjectRename();
     state.projectRemoval = null;
     cancelSelectionTracking();

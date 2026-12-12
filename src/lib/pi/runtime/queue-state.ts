@@ -2,6 +2,7 @@ import {
   stashInterruptedQueueDrafts,
   type SessionController,
 } from '../../../composables/state';
+import { settleAttachmentSend } from '../../attachments';
 import { emptyQueue, queueHasWork } from '../queue';
 import { rpcSpanKey, endPendingRpcSpan } from '../rpc-bookkeeping';
 
@@ -41,12 +42,21 @@ function resetQueue(
   replacement = false,
 ): void {
   const hadWork = queueHasWork(controller.queue, controller.queueSubmissions);
+  const pending = controller.attachmentSend;
+  if (pending?.queue)
+    settleAttachmentSend(
+      controller,
+      pending.id,
+      pending.dispatched ? 'unknown' : 'failed',
+    );
   if (replacement) {
     stashInterruptedQueueDrafts(
       controller,
       [
         ...controller.queueFailedDrafts,
-        ...controller.queueSubmissions.map((submission) => submission.draft),
+        ...controller.queueSubmissions
+          .filter((item) => !item.attachmentId)
+          .map((submission) => submission.draft),
       ],
       controller.queue.steering.length > 0 ||
         controller.queue.followUp.length > 0,
@@ -69,7 +79,8 @@ function resetQueue(
   queuePreparations.delete(controller.key);
   if (!replacement) {
     for (const submission of controller.queueSubmissions)
-      recoverQueueDraft(controller, submission.draft);
+      if (!submission.attachmentId)
+        recoverQueueDraft(controller, submission.draft);
   }
   controller.queue = emptyQueue();
   controller.queueVersion += 1;
@@ -85,7 +96,8 @@ function resetQueue(
 }
 
 function recoverQueueDraft(controller: SessionController, draft: string): void {
-  if (!controller.draft) controller.draft = draft;
+  if (!controller.draft && !controller.attachments.length)
+    controller.draft = draft;
   else controller.queueFailedDrafts.push(draft);
 }
 

@@ -3,10 +3,12 @@ import {
   controllerCanQueue,
   type SessionController,
 } from '../../../composables/state';
+import { beginAttachmentSend, settleAttachmentSend } from '../../attachments';
 import { emptyQueue, type QueueKind, type QueueSubmission } from '../queue';
 import { rpcSpanKey, endPendingRpcSpan } from '../rpc-bookkeeping';
 import { stringValue } from '../transcript';
 
+import { prepareAttachmentMessage } from './attachment-delivery';
 import { rpc } from './lifecycle';
 import {
   QUEUE_REQUEST_TIMEOUT_MS,
@@ -48,7 +50,13 @@ async function queueRpc(
       resolve: complete,
       timer,
     });
-    void rpc(controller, request).catch(() => complete('rejected'));
+    void rpc(controller, request).catch(() =>
+      complete(
+        controller.attachmentSend?.dispatched && method === 'prompt'
+          ? 'uncertain'
+          : 'rejected',
+      ),
+    );
   });
 }
 
@@ -95,14 +103,23 @@ async function submitQueuedMessage(
   draft: string,
   kind: QueueKind,
 ): Promise<void> {
-  const text = draft.trim();
-  if (!text || !controllerCanQueue(controller)) return;
+  let text = draft.trim();
+  if (
+    (!text && !controller.attachments.length) ||
+    !controllerCanQueue(controller) ||
+    Boolean(controller.attachmentSend)
+  )
+    return;
   const generation = controller.generation;
   const sessionId = controller.sessionId;
   const sessionPath = controller.sessionPath;
   const id = nextRequestId('queue-prompt');
   const key = kind === 'steer' ? 'steering' : 'followUp';
+  const files = controller.attachments.length
+    ? beginAttachmentSend(controller, kind)
+    : undefined;
   const submission: QueueSubmission = {
+    attachmentId: files?.id,
     id,
     text,
     draft,
@@ -112,14 +129,39 @@ async function submitQueuedMessage(
   };
   controller.queueSubmissions.push(submission);
   controller.draft = '';
-  controller.queueFeedback = 'Submitting…';
+  controller.queueFeedback = files ? '' : 'Submitting…';
   const prepared = await prepareQueueModes(controller);
   if (!queueIdentityCurrent(controller, generation, sessionId, sessionPath))
     return;
-  if (!prepared || !controllerCanQueue(controller)) {
+  if (files && prepared && controllerCanQueue(controller)) {
+    const wire = await prepareAttachmentMessage(controller, files);
+    if (
+      !queueIdentityCurrent(controller, generation, sessionId, sessionPath) ||
+      controller.attachmentSend?.id !== files.id
+    )
+      return;
+    if (wire && controllerCanQueue(controller)) {
+      files.dispatched = true;
+      text = wire;
+      const entry = controller.queueSubmissions.find((item) => item.id === id);
+      if (entry) {
+        entry.text = text;
+        entry.baselineCount = 0;
+      }
+    }
+  }
+  if (
+    !prepared ||
+    !controllerCanQueue(controller) ||
+    (files && !files.dispatched)
+  ) {
     controller.queueSubmissions = controller.queueSubmissions.filter(
       (item) => item.id !== submission.id,
     );
+    if (files) {
+      settleAttachmentSend(controller, files.id, 'failed');
+      return;
+    }
     recoverQueueDraft(controller, draft);
     controller.queueFeedback = prepared
       ? 'Message was not queued because Pi’s state changed. Send it again when ready.'
@@ -137,6 +179,18 @@ async function submitQueuedMessage(
   controller.queueSubmissions = controller.queueSubmissions.filter(
     (item) => item.id !== submission.id,
   );
+  if (files) {
+    settleAttachmentSend(
+      controller,
+      files.id,
+      result === 'ok'
+        ? 'accepted'
+        : result === 'rejected'
+          ? 'failed'
+          : 'unknown',
+    );
+    return;
+  }
   if (result === 'rejected') {
     recoverQueueDraft(controller, draft);
     controller.queueFeedback = 'Message was not queued. Try again.';

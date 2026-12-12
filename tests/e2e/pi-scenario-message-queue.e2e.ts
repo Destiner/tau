@@ -118,7 +118,7 @@ test('queues busy composer messages and never clears them implicitly', async ({
     )
     .toBe(true);
   await composer.fill(followUpMessage);
-  await composer.press('Meta+Enter');
+  await composer.press('ControlOrMeta+Enter');
   await waitForGate(page, 'queue-rendered');
 
   const queue = page.locator('.message-queue');

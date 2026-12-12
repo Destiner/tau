@@ -38,6 +38,7 @@ fn fake_pi_round_trips_jsonl_and_cleans_up_after_successful_exit() {
             &state,
             "owner-a",
             "native-main".into(),
+            generation,
             json!({
                 "id": id,
                 "type": request_type,
@@ -56,6 +57,7 @@ fn fake_pi_round_trips_jsonl_and_cleans_up_after_successful_exit() {
         &state,
         "owner-a",
         "native-main".into(),
+        generation,
         json!({"id": "prompt", "type": "prompt", "message": "Explain the fixture"}),
     )
     .expect("send prompt");
@@ -65,6 +67,7 @@ fn fake_pi_round_trips_jsonl_and_cleans_up_after_successful_exit() {
         &state,
         "owner-a",
         "native-main".into(),
+        generation,
         json!({"id": "run-state", "type": "get_state"}),
     )
     .expect("send running state request");
@@ -83,6 +86,7 @@ fn fake_pi_round_trips_jsonl_and_cleans_up_after_successful_exit() {
             &state,
             "owner-a",
             "native-main".into(),
+            generation,
             json!({
                 "id": id,
                 "type": request_type,

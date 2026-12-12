@@ -33,6 +33,7 @@ import {
   toolSummary,
 } from '../transcript';
 
+import { handleAttachmentFrame } from './attachment-transfer';
 import {
   handleExtensionUIRequest,
   discardControllerDialogs,
@@ -321,7 +322,7 @@ async function handleRpc(
   value: unknown,
 ): Promise<void> {
   const event = asRecord(value);
-  if (!event) return;
+  if (!event || handleAttachmentFrame(controller, event)) return;
   const type = stringValue(event.type);
   if (type === 'extension_ui_request') {
     handleExtensionUIRequest(controller, event);

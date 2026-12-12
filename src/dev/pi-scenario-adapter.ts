@@ -11,6 +11,10 @@ import {
   type ResolvedPiOutput,
 } from '../../tests/support/pi-scenario';
 import {
+  AttachmentTransferPeer,
+  type AttachmentTransferSnapshot,
+} from '../../tests/support/pi-scenario/attachment-transfer';
+import {
   findPiScenario,
   piScenarioCatalogue,
 } from '../../tests/support/pi-scenario/catalogue';
@@ -59,6 +63,8 @@ interface BrowserPiScenarioApi {
   gates(): readonly PiScenarioGateState[];
   waitForGate(name: string): Promise<void>;
   releaseGate(name: string): Promise<void>;
+  attachments(): AttachmentTransferSnapshot | undefined;
+  releaseAttachments(): Promise<void>;
 }
 
 interface StartPiArgs {
@@ -584,6 +590,7 @@ function scenarioWorkspace(scenarioName: string): WorkspaceSnapshot {
   }
   if (
     scenarioName === 'saved-session-prompt-process-exit' ||
+    scenarioName === 'attachments-navigation' ||
     scenarioName === 'saved-session-extension-prompt-cycling' ||
     scenarioName === 'saved-session-notice-boundaries' ||
     scenarioName === 'cross-project-sidebar-metadata-actions' ||
@@ -627,7 +634,8 @@ function scenarioWorkspace(scenarioName: string): WorkspaceSnapshot {
   }
   if (
     scenarioName === 'remote-phantom-prompt-process-exit' ||
-    scenarioName === 'remote-saved-session-process-exit'
+    scenarioName === 'remote-saved-session-process-exit' ||
+    scenarioName === 'attachments-ssh'
   ) {
     const project = workspace.projects[0];
     if (!project) throw new Error('Remote scenario requires a project.');
@@ -784,6 +792,21 @@ function installPiScenarioAdapter(scenarioName: string): void {
     );
   }
   const engine = new PiScenarioEngine(scenario);
+  const attachmentGenerations = new Map<string, number>();
+  const attachmentPeer = scenarioName.startsWith('attachments-')
+    ? new AttachmentTransferPeer(scenarioName, async (runtimeId, frame) => {
+        const generation = attachmentGenerations.get(runtimeId);
+        if (generation === undefined)
+          throw new Error('Unknown attachment runtime.');
+        await emit<PiBridgeEvent>('pi-event', {
+          runtimeId,
+          generation,
+          kind: 'rpc',
+          line: JSON.stringify(frame),
+        });
+        await yieldToRenderedState();
+      })
+    : undefined;
   const nativeCounts = new Map<string, number>();
   const registeredSessionIds = new Set<string>();
   let workspace = scenarioWorkspace(scenarioName);
@@ -892,6 +915,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
         (command === 'read_remote_model_scope' &&
           (scenarioName === 'remote-phantom-prompt-process-exit' ||
             scenarioName === 'remote-saved-session-process-exit' ||
+            scenarioName === 'attachments-ssh' ||
             scenarioName === 'project-opening' ||
             (isIosTarget && scenarioName === 'archived-sessions-review') ||
             iosRemoteFlow))
@@ -1176,6 +1200,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
         );
         boundRuntimeIds.add(value.runtimeId);
         const generation = engine.bindRuntime(runtimeKey, value.runtimeId);
+        attachmentGenerations.set(value.runtimeId, generation);
         await drainOutputs();
         return generation;
       }
@@ -1184,7 +1209,15 @@ function installPiScenarioAdapter(scenarioName: string): void {
         const value = sendPiArgs(args);
         count(command);
         requireBoundRuntime(value.runtimeId, boundRuntimeIds, command);
-        engine.consumeRequest(value.runtimeId, value.request);
+        const transfer = await attachmentPeer?.consume(
+          value.runtimeId,
+          value.request,
+        );
+        if (!transfer?.handled)
+          engine.consumeRequest(
+            value.runtimeId,
+            transfer?.request ?? value.request,
+          );
         await drainOutputs();
         return null;
       }
@@ -1465,6 +1498,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
     try {
       if (adapterFailure) throw adapterFailure;
       engine.verifyComplete();
+      attachmentPeer?.verify();
       if (iosRemoteFlow && !registeredSessionIds.has(iosRemoteSession.id)) {
         throw new Error('The completed iOS tool turn was not registered.');
       }
@@ -1477,7 +1511,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
       for (const [command, expected] of Object.entries(
         REQUIRED_NATIVE_COUNTS[
           scenarioName as keyof typeof REQUIRED_NATIVE_COUNTS
-        ],
+        ] ?? {},
       )) {
         const actual = nativeCounts.get(command) ?? 0;
         // Selection is persisted on navigation and registration only when it
@@ -1524,6 +1558,16 @@ function installPiScenarioAdapter(scenarioName: string): void {
           project.sessions.some((session) => session.id === sessionId),
         ),
       ) && !state.ephemeralSessions.some((session) => session.id === sessionId),
+    attachments: (): AttachmentTransferSnapshot | undefined =>
+      attachmentPeer?.snapshot(),
+    releaseAttachments: async (): Promise<void> => {
+      try {
+        if (!attachmentPeer) throw new Error('Not an attachment scenario.');
+        await attachmentPeer.release();
+      } catch (error) {
+        throw rememberFailure(error);
+      }
+    },
     gates: (): readonly PiScenarioGateState[] => engine.gates(),
     waitForGate: async (name: string): Promise<void> => {
       try {
@@ -1713,6 +1757,10 @@ function expectedRegisteredSession(
   scenarioName: string,
   invocation: number,
 ): NativeSessionIdentity {
+  if (scenarioName === 'attachments-command' && invocation === 2)
+    return { ...MAIN_SESSION, adopted: true };
+  if (scenarioName === 'attachments-navigation' && invocation === 2)
+    return BACKUP_SESSION;
   if (scenarioName === 'reload-resources') {
     const expected = [MAIN_SESSION, MAIN_SESSION, BACKUP_SESSION, MAIN_SESSION][
       invocation - 1
@@ -1798,6 +1846,11 @@ function scenarioRuntimeKey(
     if (sessionPath === TARGET_PROJECT_SESSION.path) return 'target';
     throw new Error('Project opening started an unexpected session.');
   }
+  if (
+    scenarioName === 'attachments-navigation' &&
+    sessionPath === BACKUP_SESSION.path
+  )
+    return 'backup';
   const pathKey = sessionPath ?? '<new-session>';
   const count = (startCounts.get(pathKey) ?? 0) + 1;
   startCounts.set(pathKey, count);
