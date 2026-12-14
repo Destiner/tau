@@ -1,3 +1,5 @@
+#[cfg(desktop)]
+pub(crate) mod agent_settings;
 #[cfg(any(target_os = "ios", test))]
 mod embedded;
 mod environment;
