@@ -48,7 +48,7 @@ import {
 import controllerTelemetryScope from './telemetry-scope';
 import { writeWorkspace, archiveIntent } from './workspace-writes';
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+// oxlint-disable-next-line typescript/explicit-function-return-type
 function createSessions() {
   async function archiveSession(
     project: ProjectSummary,

@@ -96,7 +96,8 @@ function traverse(root: Node): { text: string; runs: TextRun[] } {
   let text = '';
   const runs: TextRun[] = [];
   let pending:
-    { text: string; node?: Text; from?: number; to?: number } | undefined;
+    | { text: string; node?: Text; from?: number; to?: number }
+    | undefined;
 
   function boundary(): void {
     if (text) pending = { text: '\n' };

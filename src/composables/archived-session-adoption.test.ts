@@ -37,7 +37,8 @@ const mocks = vi.hoisted(() => ({
   generation: 0,
   revives: true,
   listener: undefined as
-    ((event: { payload: PiBridgeEvent }) => void) | undefined,
+    | ((event: { payload: PiBridgeEvent }) => void)
+    | undefined,
 }));
 
 function snapshot(): WorkspaceSnapshot {

@@ -30,7 +30,8 @@ const mocks = vi.hoisted(() => ({
   modelScope: [] as string[],
   generation: 0,
   listener: undefined as
-    ((event: { payload: PiBridgeEvent }) => void) | undefined,
+    | ((event: { payload: PiBridgeEvent }) => void)
+    | undefined,
   projectSelection: null as string | null,
 }));
 

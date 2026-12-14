@@ -16,7 +16,8 @@ interface TraceContext {
 type TraceContextError = 'format' | 'version' | 'trace-id' | 'span-id';
 
 type TraceContextResult =
-  { ok: true; context: TraceContext } | { ok: false; error: TraceContextError };
+  | { ok: true; context: TraceContext }
+  | { ok: false; error: TraceContextError };
 
 const TRACE_ID_LENGTH = 32;
 const SPAN_ID_LENGTH = 16;

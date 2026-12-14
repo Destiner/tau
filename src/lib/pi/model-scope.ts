@@ -6,7 +6,13 @@ interface ModelOption {
 }
 
 type ThinkingLevel =
-  'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  | 'off'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
 
 const thinkingLevels = new Set([
   'off',

@@ -1,9 +1,10 @@
 import js from '@eslint/js';
+import { defineConfig } from 'eslint/config';
 import configPrettier from 'eslint-config-prettier/flat';
 import { flatConfigs as importX } from 'eslint-plugin-import-x';
 import pluginVue from 'eslint-plugin-vue';
 import globals from 'globals';
-import { configs as tsConfigs, parser as tsParser } from 'typescript-eslint';
+import { configs as tsConfigs } from 'typescript-eslint';
 import parserVue from 'vue-eslint-parser';
 
 const nativeControlRules = [
@@ -22,18 +23,22 @@ const restrictedControls = nativeControlRules.map(([element, message]) => ({
   message,
 }));
 
-export default [
+export default defineConfig([
   {
     ignores: ['.worktrees/**', 'dist/**', 'src-tauri/**', 'test-results/**'],
   },
-  js.configs.recommended,
-  importX.recommended,
-  importX.typescript,
-  ...tsConfigs.recommended,
-  ...pluginVue.configs['flat/recommended'],
   {
+    files: ['**/*.vue'],
+    extends: [
+      js.configs.recommended,
+      importX.recommended,
+      importX.typescript,
+      ...tsConfigs.recommended,
+      ...pluginVue.configs['flat/recommended'],
+    ],
     languageOptions: {
-      parser: tsParser,
+      parser: parserVue,
+      parserOptions: { parser: '@typescript-eslint/parser' },
       ecmaVersion: 2022,
       sourceType: 'module',
       globals: globals.browser,
@@ -135,15 +140,6 @@ export default [
     },
   },
   {
-    files: ['*.vue', '**/*.vue'],
-    languageOptions: {
-      parser: parserVue,
-      parserOptions: {
-        parser: '@typescript-eslint/parser',
-      },
-    },
-  },
-  {
     files: ['src/**/*.vue'],
     rules: {
       'vue/no-restricted-html-elements': ['error', ...restrictedControls],
@@ -160,7 +156,6 @@ export default [
       },
     })),
   ),
-  // Last: drops the layout rules Prettier already owns, which otherwise
-  // disagree with it over wrapped Vue templates.
-  configPrettier,
-];
+  // Disable layout rules that conflict with Oxfmt's Vue formatting.
+  { ...configPrettier, files: ['**/*.vue'] },
+]);

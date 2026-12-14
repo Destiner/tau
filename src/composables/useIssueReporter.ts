@@ -65,7 +65,7 @@ function errorCopy(operation: Operation, code?: CloudErrorCode): string {
 }
 
 // Drafts survive closing the reporter/admin mode, but are never written to disk.
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+// oxlint-disable-next-line typescript/explicit-function-return-type
 function createIssueReporter(
   api: IssueReportingApi,
   sessionId: () => string | undefined,

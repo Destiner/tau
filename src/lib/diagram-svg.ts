@@ -17,7 +17,7 @@ const URL_ATTRIBUTES = new Set([
 ]);
 
 /** Isolate renderer output and fullscreen copies without touching label text. */
-// eslint-disable-next-line import-x/prefer-default-export -- Named shared renderer/UI boundary.
+// oxlint-disable-next-line import-policy/prefer-default-export -- Named shared renderer/UI boundary.
 export function scopeDiagramSvg(svg: string): string {
   const scope = `diagram-${++scopes}`;
   const ids = new Map<string, string>();
