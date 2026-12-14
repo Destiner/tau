@@ -44,6 +44,14 @@
             :disabled="firstRunProjectMenuOpen || projectActionsDisabled"
           />
         </span>
+        <UiButton
+          v-if="!isIosTarget"
+          label="Settings"
+          :tooltip="false"
+          variant="ghost"
+          :disabled="!commands.discover('app.settings', context())?.available"
+          @click="handleSettings"
+        />
         <UiIconButton
           label="Open Command Palette"
           size="md"
@@ -302,6 +310,13 @@
       @cancel="cancelProjectRemoval"
       @confirm="confirmProjectRemoval"
     />
+    <AgentSettings
+      v-if="!isIosTarget"
+      v-model:open="settingsOpen"
+      :return-focus="settingsReturnFocus"
+      @scope-saved="applyLocalModelScope"
+      @resources-changed="invalidateLocalSettingsResources"
+    />
     <QuitConfirmation
       v-if="!isIosTarget"
       :open="quitRequest !== null"
@@ -378,6 +393,7 @@ import RemoteDialog from './components/RemoteDialog.vue';
 import SessionHeader from './components/SessionHeader.vue';
 import TranscriptSearch from './components/TranscriptSearch.vue';
 import TranscriptView from './components/TranscriptView.vue';
+import AgentSettings from './components/settings/AgentSettings.vue';
 import UiButton from './components/ui/UiButton.vue';
 import UiConfirmation from './components/ui/UiConfirmation.vue';
 import UiDialog from './components/ui/UiDialog.vue';
@@ -386,7 +402,12 @@ import UiIconButton from './components/ui/UiIconButton.vue';
 import UiMenu from './components/ui/UiMenu.vue';
 import UiSpinner from './components/ui/UiSpinner.vue';
 import UiTooltip from './components/ui/UiTooltip.vue';
-import { type ProjectSummary, type SessionSummary } from './composables/state';
+import {
+  applyLocalModelScope,
+  invalidateLocalSettingsResources,
+  type ProjectSummary,
+  type SessionSummary,
+} from './composables/state';
 import useProjectTrust from './composables/useProjectTrust';
 import useTau from './composables/useTau';
 import { useTranscriptFind } from './composables/useTranscriptFind';
@@ -425,6 +446,9 @@ const attachmentDragging = ref(false);
 let cleanupAttachmentDrop: (() => void) | undefined;
 
 const NEW_SESSION_EVENT = 'tau://new-session';
+const SETTINGS_EVENT = 'tau://settings';
+const settingsOpen = ref(false);
+let settingsOrigin: HTMLElement | undefined;
 const QUIT_REQUEST_EVENT = 'tau://quit-requested';
 const FULLSCREEN_VIEWER_STATE_EVENT = 'tau:fullscreen-viewer-state';
 
@@ -471,6 +495,7 @@ const adminCode = createAdminCodeMatcher(isEditableTarget);
 const update = useUpdate();
 let unlistenWindowFocus: UnlistenFn | undefined;
 let unlistenNewSessionMenu: UnlistenFn | undefined;
+let unlistenSettingsMenu: UnlistenFn | undefined;
 let unlistenQuitRequest: UnlistenFn | undefined;
 let loadingIndicatorTimer: ReturnType<typeof setTimeout> | undefined;
 let preparationIndicatorTimer: ReturnType<typeof setTimeout> | undefined;
@@ -615,6 +640,7 @@ const palettePlaceholder = computed(
 );
 function navigationBlockingSurface(): boolean {
   return Boolean(
+    settingsOpen.value ||
     state.projectRename ||
     state.projectRemoval ||
     quitRequest.value ||
@@ -1184,6 +1210,38 @@ if (!isIosTarget) {
     'App',
   );
 }
+if (!isIosTarget) {
+  register(
+    'app.settings',
+    'Settings',
+    'Mod+,',
+    (ctx) => safe(ctx) && !activeExtensionDialog.value,
+    () => {
+      const focused = document.activeElement;
+      settingsOrigin =
+        focused instanceof HTMLElement && focused !== document.body
+          ? focused
+          : paletteOrigin.value;
+      settingsOpen.value = true;
+    },
+    'App',
+  );
+}
+function handleSettings(): void {
+  void commands.dispatch('app.settings', context());
+}
+function settingsReturnFocus(): HTMLElement | undefined {
+  return (
+    otherModalFocus('agent-settings') ??
+    [
+      settingsOrigin,
+      composerBar.value?.input,
+      firstRunFocusTarget(),
+      document.querySelector<HTMLElement>('.session-palette-button'),
+    ].find((target) => target?.isConnected && !target.matches(':disabled')) ??
+    undefined
+  );
+}
 register(
   'app.reportIssue',
   'Report an Issue',
@@ -1681,6 +1739,7 @@ onBeforeUnmount(() => {
   clearTimeout(preparationIndicatorTimer);
   unlistenWindowFocus?.();
   unlistenNewSessionMenu?.();
+  unlistenSettingsMenu?.();
   unlistenQuitRequest?.();
   document.removeEventListener('contextmenu', handleDocumentContextMenu);
   document.removeEventListener('keydown', handleDocumentKeydown);
@@ -2137,6 +2196,7 @@ async function watchWindowFocus(): Promise<void> {
 async function watchMenuActions(): Promise<void> {
   try {
     unlistenNewSessionMenu = await listen(NEW_SESSION_EVENT, handleNewSession);
+    unlistenSettingsMenu = await listen(SETTINGS_EVENT, handleSettings);
   } catch {
     // Running in a plain browser, which has no menu bar.
   }

@@ -67,6 +67,7 @@ safety rules above. State pairs share one binding.
 | Area       | Command                           | Shortcut             |
 | ---------- | --------------------------------- | -------------------- |
 | App        | Command palette                   | `⌘K`                 |
+| App        | Settings (desktop)                | `⌘,`                 |
 | Session    | New session                       | `⌘N`                 |
 | Project    | Open project                      | `⌘O`                 |
 | Project    | Open local project                | `⌘⇧O`                |
@@ -94,6 +95,19 @@ Palette-only target commands are **Focus Composer**, **Focus Sidebar**,
 **Previous Session**, **Next Session**, **Rename Project**, **Remove Project**, **Clear Queued Messages**,
 **Show Update Status**, and **Check for Updates**. They have no global shortcut. Session/project pickers expose their dynamic results
 only within their sublists; individual rows are not root commands.
+
+## Desktop Settings
+
+**Settings** is available from Home, the workspace sidebar, palette and native
+application menu. All entries and `⌘,` / `Ctrl+,` use the same guards. It always
+addresses local global Pi settings, not the selected project or SSH machine.
+The modal preserves the underlying session, draft and scroll position. Escape
+cancels the topmost inline confirmation/authentication flow before closing the
+modal; failed drafts or pending work require an explicit close decision. Focus
+returns to a connected originating control, composer or stable application control.
+Models uses arrow-navigable Shortlist/Available tabs; the full available list is
+virtualized and supports keyboard traversal. Package headers are keyboard
+operable disclosures. iOS has no local Settings action.
 
 ## Project display names
 

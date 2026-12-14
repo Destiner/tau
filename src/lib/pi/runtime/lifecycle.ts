@@ -44,6 +44,10 @@ import {
   discardCommandDispatch,
   type RpcDispatchSnapshot,
 } from '../rpc-bookkeeping';
+import {
+  localModelScopeRevision,
+  localSettingsResourceRevision,
+} from '../settings-invalidation';
 import { stringValue } from '../transcript';
 
 import { discardControllerDialogs } from './extensions';
@@ -286,6 +290,9 @@ async function startController(
   controller.projectTrustSuspended = false;
   // A grant confirmed while this launch is in flight may be too late for Pi.
   const trustRevisionAtLaunch = projectTrustRevision();
+  controller.localSettingsResourceRevision = project.connectionString
+    ? undefined
+    : localSettingsResourceRevision();
   clearReload(controller, true);
   controller.reloadFence = undefined;
   cancelSetup(controller);
@@ -427,11 +434,21 @@ async function startController(
   }
 }
 
+const modelScopeReads = new WeakMap<SessionController, symbol>();
+
 async function refreshModelScope(
   controller: SessionController,
   project: ProjectSummary,
   parentContext?: TraceContext,
 ): Promise<void> {
+  const read = Symbol();
+  modelScopeReads.set(controller, read);
+  const revision = localModelScopeRevision();
+  const isCurrent = (): boolean =>
+    !controller.disposed &&
+    modelScopeReads.get(controller) === read &&
+    (Boolean(project.connectionString) ||
+      revision === localModelScopeRevision());
   try {
     const patterns = project.connectionString
       ? await invokeTraced<string[]>(
@@ -440,12 +457,12 @@ async function refreshModelScope(
           parentContext,
         )
       : await invokeTraced<string[]>('read_model_scope', {}, parentContext);
-    if (controller.disposed || !Array.isArray(patterns)) return;
+    if (!isCurrent() || !Array.isArray(patterns)) return;
     controller.modelScope = patterns.filter(
       (pattern) => typeof pattern === 'string',
     );
   } catch {
-    controller.modelScope = [];
+    if (isCurrent()) controller.modelScope = [];
   }
 }
 

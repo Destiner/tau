@@ -262,6 +262,14 @@
         >
           <UiIcon name="archive" />
         </UiIconButton>
+        <UiButton
+          v-if="!isIosTarget"
+          label="Settings"
+          :tooltip="false"
+          variant="ghost"
+          :disabled="!commandHint?.('app.settings')?.available"
+          @click="openSettings"
+        />
         <IssueReportPopover
           v-if="adminMode"
           ref="issueReporter"
@@ -339,6 +347,7 @@ import ArchivedSessionsList from './ArchivedSessionsList.vue';
 import IssueReportPopover from './IssueReportPopover.vue';
 import UpdateStatus from './UpdateStatus.vue';
 import MarkdownText from './ui/MarkdownText.vue';
+import UiButton from './ui/UiButton.vue';
 import UiContextMenu from './ui/UiContextMenu.vue';
 import UiIcon from './ui/UiIcon.vue';
 import UiIconButton from './ui/UiIconButton.vue';
@@ -388,6 +397,9 @@ const {
 
 const appCommandDispatch = inject(appCommandDispatchKey, undefined);
 const commandHint = inject(appCommandLookupKey, undefined);
+function openSettings(): void {
+  appCommandDispatch?.('app.settings');
+}
 
 const projectList = ref<HTMLElement>();
 const sidebar = ref<HTMLElement>();
