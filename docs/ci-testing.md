@@ -14,7 +14,7 @@ PR checks do not run WebKit, the iOS frontend variant, or macOS-only Rust branch
 
 The Boat CI GitHub App must have access to this repository and be linked to a paid Boat account. No Boat API key or sandbox environment is needed in the workflow. For public repositories, enable public CI and its allowed authors/actors in Boat; otherwise Boat refuses the jobs. Inspect setup or runner problems with `boat ci --repo Destiner/tau` and `boat ci repos`.
 
-The PR workflow runs `bun run test:e2e --retries=1` (Chromium only). Two Chromium performance guards remain outside the PR functional gate. Run them only through `bun run test:e2e:performance`; that isolated command uses one worker, no tracing, and zero retries. The real-Pi contract canary is opt-in (see [reproduction](reproduction.md#real-pi-compatibility-canary)).
+The PR workflow runs `bun run test:e2e --retries=1` (Chromium only). Two Chromium performance guards remain outside the PR functional gate. Run them only through `bun run test:e2e:performance`; that isolated command uses one worker, no tracing, and zero retries.
 
 ## Browser execution
 

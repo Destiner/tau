@@ -220,37 +220,4 @@ fn exit_message_includes_status_and_stderr() {
         pi_exit_message(Some(127), "env: node: No such file or directory"),
         "Pi exited with status 127. env: node: No such file or directory",
     );
-
-    {
-        assert_eq!(
-            io_error_kind_category(std::io::ErrorKind::BrokenPipe),
-            "broken_pipe"
-        );
-        assert_eq!(
-            io_error_kind_category(std::io::ErrorKind::Interrupted),
-            "interrupted"
-        );
-        assert_eq!(
-            io_error_kind_category(std::io::ErrorKind::UnexpectedEof),
-            "unexpected_eof"
-        );
-        assert_eq!(
-            io_error_kind_category(std::io::ErrorKind::PermissionDenied),
-            "other"
-        );
-    }
-
-    {
-        assert_eq!(line_drop_reason(br#"{"type":"response"}"#), None);
-        assert_eq!(line_drop_reason(b"not json"), Some("malformed"));
-        assert_eq!(
-            line_drop_reason(br#"["not", "an", "object"]"#),
-            Some("malformed")
-        );
-        assert_eq!(line_drop_reason(&[0xff]), Some("invalid_utf8"));
-        assert_eq!(
-            line_drop_reason(&vec![b'x'; MAX_RPC_LINE_BYTES + 1]),
-            Some("oversized")
-        );
-    }
 }

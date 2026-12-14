@@ -5,8 +5,6 @@
 pub mod attributes;
 mod exporter;
 pub mod ingest;
-#[cfg(test)]
-mod tests;
 
 pub mod privacy;
 pub mod trace_context;

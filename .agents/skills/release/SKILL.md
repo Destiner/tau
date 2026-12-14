@@ -49,7 +49,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-`build` includes TypeScript checks. The real-Pi contract canary is not a default dependency. Do not substitute cached results or the CI production build for these checks. Report failed or unavailable checks and stop. Inspect auto-format changes; do not bundle unrelated formatting fixes into the release commit. Any code changes require rechecking the resulting tree.
+`build` includes TypeScript checks. Do not substitute cached results or the CI production build for these checks. Report failed or unavailable checks and stop. Inspect auto-format changes; do not bundle unrelated formatting fixes into the release commit. Any code changes require rechecking the resulting tree.
 
 Review the final version-only diff, stage explicit paths, and commit as `chore: release v<version>`. Record the full commit SHA as `RELEASE_SHA`. Ensure the tree is clean.
 
