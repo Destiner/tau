@@ -27,7 +27,6 @@ Deterministic unit and browser coverage for Tau's visible behavior and Pi protoc
 - Match only meaningful request fields and capture generated request/runtime IDs for later responses.
 - Use required gates to expose race windows, and assert visible product behavior rather than controller internals.
 - Keep scenarios deterministic and private-data-free. Use the browser fake for product orchestration and the stdio fake for native process/JSONL behavior.
-- `bun run test:pi-contract` is an opt-in read-only compatibility canary, not a replacement for fake-based regressions.
 - A quality-rubric bug fix must fail before the fix and pass afterward at the narrowest appropriate layer.
 - Playwright builds a separate fixture-enabled bundle in `node_modules/.cache/tau-e2e`; normal builds still exclude fixtures. Interactive reproduction continues to use Vite dev. Every browser invocation owns a fresh preview server: an occupied configured port fails rather than reusing its contents. Use `TAU_PLAYWRIGHT_PORT` with an unused port when necessary, and never overlap browser runs in one worktree because that bundle cache is shared.
 - Use `?fixture=long-transcript&showcase=true` for rendering checks and `?fixture=long-transcript&preview=true` for file-preview checks; reserve the default 5,000-message fixture for scrolling and virtualization. Install mocks before the test's single navigation, not after a shared navigation that will be discarded.

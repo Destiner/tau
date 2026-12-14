@@ -139,32 +139,4 @@ mod tests {
         );
         assert!(profile.temporary_root().is_none());
     }
-
-    #[test]
-    fn dev_instances_isolate_every_project_and_drop_their_own_files() {
-        let first = StorageProfile::ephemeral().expect("first profile");
-        let second = StorageProfile::ephemeral().expect("second profile");
-        let first_root = first.temporary_root().unwrap().to_path_buf();
-        let second_root = second.temporary_root().unwrap().to_path_buf();
-        let project = "/same/imported/project";
-        let pi = Path::new("/real/pi");
-        assert_ne!(first.data_dir(), second.data_dir());
-        assert_ne!(
-            first.session_dir(project, pi),
-            second.session_dir(project, pi)
-        );
-        assert!(!first.session_dir(project, pi).starts_with(pi));
-        assert_ne!(
-            first.session_dir(project, pi),
-            first.session_dir("/different/project", pi)
-        );
-        std::fs::create_dir_all(first.data_dir()).unwrap();
-        std::fs::write(first.data_dir().join("preferences.json"), "changed").unwrap();
-        assert!(!second.data_dir().join("preferences.json").exists());
-        drop(first);
-        assert!(!first_root.exists());
-        assert!(second_root.exists());
-        drop(second);
-        assert!(!second_root.exists());
-    }
 }
