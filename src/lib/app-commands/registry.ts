@@ -8,7 +8,8 @@ import {
 } from './shortcut';
 
 type CommandAvailability =
-  { available: true } | { available: false; reason: string };
+  | { available: true }
+  | { available: false; reason: string };
 
 type CommandExposure<Context> = boolean | ((context: Context) => boolean);
 

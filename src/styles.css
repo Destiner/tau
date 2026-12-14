@@ -14,11 +14,7 @@
   background: var(--canvas);
   color: var(--text);
   font-family:
-    'Inter Variable',
-    ui-sans-serif,
-    -apple-system,
-    'Segoe UI',
-    sans-serif;
+    'Inter Variable', ui-sans-serif, -apple-system, 'Segoe UI', sans-serif;
   font-size: var(--text-lg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizelegibility;

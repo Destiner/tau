@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- inferred test fixtures */
+/* oxlint-disable typescript/explicit-function-return-type -- inferred test fixtures */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRenderer, reactive, ref, ssrContextKey } from 'vue';
 

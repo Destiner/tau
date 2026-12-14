@@ -146,7 +146,8 @@ let feedbackRevision = 0;
 let mounted = true;
 let filePreviewPending = false;
 let pointerActivation:
-  { link: HTMLElement; x: number; y: number; moved: boolean } | undefined;
+  | { link: HTMLElement; x: number; y: number; moved: boolean }
+  | undefined;
 interface PathFeedback {
   text: string;
   kind: 'success' | 'error' | 'loading';

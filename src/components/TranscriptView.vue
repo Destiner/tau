@@ -421,7 +421,8 @@ const historySignature = computed(() =>
 );
 
 let pendingHistoryAnchor:
-  { messageId: string; viewportTop: number } | undefined;
+  | { messageId: string; viewportTop: number }
+  | undefined;
 
 let viewportObserver: ResizeObserver | undefined;
 

@@ -98,7 +98,8 @@ async function openWorkspace(page: Page, remote = false): Promise<void> {
                 if (
                   command === 'stop_pi' ||
                   (command === 'send_pi' &&
-                    (args?.request as { type: string }).type === 'prompt')
+                    (args?.request as { type: string } | undefined)?.type ===
+                      'prompt')
                 ) {
                   mock.runtimeChanges.push(command);
                 }
