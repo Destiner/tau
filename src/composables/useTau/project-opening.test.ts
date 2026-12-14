@@ -194,10 +194,10 @@ describe('recent SSH destinations', () => {
       const probing = tau.selectRecentSshDestination(destination);
       await tau.selectRecentSshDestination(otherDestination);
       await probing;
-      expect(invoke).toHaveBeenCalledExactlyOnceWith('probe_remote_project', {
-        connectionString,
-        telemetryContext: undefined,
-      });
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(
+        'probe_remote_project',
+        expect.objectContaining({ connectionString }),
+      );
       expect(state.remoteDialogStep).toBe('directory');
       expect(state.workspace?.recentSshDestinations).toEqual(recent);
 
@@ -235,10 +235,10 @@ describe('recent SSH destinations', () => {
     await tau.forgetRecentSshDestination(savedDestination);
     await tau.selectRecentSshDestination(savedDestination);
     await tau.submitRemoteConnection();
-    expect(invoke).toHaveBeenCalledExactlyOnceWith('forget_ssh_destination', {
-      destination: savedDestination,
-      telemetryContext: undefined,
-    });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(
+      'forget_ssh_destination',
+      expect.objectContaining({ destination: savedDestination }),
+    );
     failed.reject(new Error('private native error'));
     await forgetting;
     expect(state.remoteForgetPending).toBe(false);

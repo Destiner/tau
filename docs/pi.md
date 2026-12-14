@@ -94,7 +94,7 @@ Pi deliberately invalidates and recreates its extension runtime. Extension closu
 
 Command rejection restores the submitted text without replacing newer draft text. Extension errors remain visible even when Pi acknowledges the command as handled. A dispatch deadline (30 seconds) or resource-refresh deadline (10 seconds) means the outcome is **unknown**, not cancelled or rolled back. Supported extension input pauses that deadline. Tau keeps mutations blocked until late completion is reconciled or **Recover Pi Runtime** explicitly stops/reopens the runtime; recovery never replays the command. Read-refresh failures also require explicit recovery rather than retrying reload.
 
-Reload compatibility is exercised separately from the read-only canary with `bun run test:pi-reload-contract` (see [reproduction](reproduction.md)). The real-Pi reload check was verified on Pi 1.4.0; the older 0.84.x baseline and a real SSH host have not been empirically verified for this feature.
+Reload compatibility is exercised with `bun run test:pi-reload-contract` (see [reproduction](reproduction.md)). The real-Pi reload check was verified on Pi 1.4.0; the older 0.84.x baseline and a real SSH host have not been empirically verified for this feature.
 
 ### Desktop file attachments
 

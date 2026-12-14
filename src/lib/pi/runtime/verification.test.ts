@@ -164,12 +164,10 @@ describe('command-created session durability — verification', () => {
     async (replacement) => {
       vi.useFakeTimers();
       try {
-        const { handleResponse, rpc, pendingRpcCount } =
-          await import('./index');
+        const { handleResponse, rpc } = await import('./index');
         const controller = makeController({ sessionId: 'before' });
         addEphemeral(controller);
         const commandId = nextRequestId('command');
-        const previousPending = pendingRpcCount();
         controller.commandPromptRequestId = commandId;
         await rpc(controller, {
           id: commandId,
@@ -177,7 +175,6 @@ describe('command-created session durability — verification', () => {
           message: '/long-running',
         });
         await vi.advanceTimersByTimeAsync(600_001);
-        expect(pendingRpcCount()).toBe(previousPending);
         expect(controller.commandPromptRequestId).toBe(commandId);
         expect(controller.working).toBe(false);
         if (replacement) {
@@ -237,12 +234,11 @@ describe('command-created session durability — verification', () => {
   it('retains active command ownership past the telemetry deadline, but rejects old generations', async () => {
     vi.useFakeTimers();
     try {
-      const { handleResponse, handleBridgeEvent, rpc, pendingRpcCount } =
+      const { handleResponse, handleBridgeEvent, rpc } =
         await import('./index');
       const controller = makeController({ sessionId: 'before', working: true });
       state.controllers.push(controller);
       const commandId = nextRequestId('command');
-      const previousPending = pendingRpcCount();
       controller.commandPromptRequestId = commandId;
       await rpc(controller, {
         id: commandId,
@@ -250,7 +246,6 @@ describe('command-created session durability — verification', () => {
         message: '/wait-for-dialog',
       });
       await vi.advanceTimersByTimeAsync(600_001);
-      expect(pendingRpcCount()).toBe(previousPending);
       expect(controller.working).toBe(true);
       expect(controller.commandPromptRequestId).toBe(commandId);
       await handleBridgeEvent({

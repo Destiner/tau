@@ -659,7 +659,9 @@ fn remote_startup(f: &Fixture, connection: &SshConnection) -> Value {
         None,
         NONCE,
     ));
-    startup_identity(command, &f.project)
+    let identity = startup_identity(command, &f.project);
+    assert_eq!(identity["node"], f.node.to_str().unwrap());
+    identity
 }
 
 fn startup_identity(command: Command, cwd: &Path) -> Value {
@@ -681,6 +683,9 @@ fn remote_request(f: &Fixture, startup: &Value, operation: &str) -> String {
 }
 
 fn fake_ssh(f: &Fixture, extra: &str) -> SshConnection {
+    // Keep the login-shell boundary without sourcing the host's PATH-changing profiles.
+    let shell = f.root.join("fixture-shell");
+    executable(&shell, "#!/bin/sh\nexec /bin/sh -c \"$2\"\n");
     let ssh = f.root.join("ssh");
     executable(
         &ssh,
@@ -699,7 +704,7 @@ if [ "$mode" = config ]; then
     printf 'user dev\nhostname %s\nport 2222\nforwardagent %s\nforwardx11 no\n' "$host" "$forwardagent"
     exit 0
 fi
-export HOME={home} PI_CODING_AGENT_DIR={agent} PATH={bin}:/usr/bin:/bin SHELL=/bin/sh
+export HOME={home} PI_CODING_AGENT_DIR={agent} PATH={bin}:/usr/bin:/bin SHELL={shell}
 [ ! -e {peer_flag} ] || address=192.0.2.99
 export SSH_CONNECTION="192.0.2.50 54321 $address 2222"
 unset NODE_OPTIONS
@@ -711,7 +716,8 @@ exec /bin/sh -c "$last"
             forward_flag = shell_words::quote(f.root.join("forwarding-change").to_str().unwrap()),
             home = shell_words::quote(f.home.to_str().unwrap()),
             agent = shell_words::quote(f.agent.to_str().unwrap()),
-            bin = shell_words::quote(f.pi.parent().unwrap().to_str().unwrap())
+            bin = shell_words::quote(f.pi.parent().unwrap().to_str().unwrap()),
+            shell = shell_words::quote(shell.to_str().unwrap())
         ),
     );
     SshConnection::parse(&format!("{} a", shell_words::quote(ssh.to_str().unwrap()))).unwrap()

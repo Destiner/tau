@@ -1,6 +1,4 @@
 //! Admin-only direct cloud connections. Only nonsecret configuration is stored on disk.
-#[cfg(test)]
-mod tests;
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;

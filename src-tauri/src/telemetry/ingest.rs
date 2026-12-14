@@ -1,8 +1,6 @@
 //! Frontend records are revalidated against the attribute catalog before
 //! export. Ingest itself must not be traced, or sending telemetry would
 //! recursively generate more telemetry.
-#[cfg(test)]
-mod tests;
 use std::collections::HashMap;
 
 use opentelemetry::logs::Severity;

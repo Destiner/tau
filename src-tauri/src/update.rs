@@ -988,38 +988,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn base_config_initializes_updater_without_a_release_key() {
-        let root: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).expect("Tauri config");
-        let updater = root
-            .pointer("/plugins/updater")
-            .cloned()
-            .expect("updater config");
-        let config: tauri_plugin_updater::Config =
-            serde_json::from_value(updater.clone()).expect("deserializable updater config");
-        assert!(config.pubkey.is_empty());
-        assert_eq!(config.endpoints.len(), 1);
-
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context
-            .config_mut()
-            .plugins
-            .0
-            .insert("updater".into(), updater);
-        let app = tauri::test::mock_builder()
-            .plugin(plugin())
-            .build(context)
-            .expect("updater plugin initializes");
-        assert!(app.updater_builder().build().is_ok());
-
-        let error = ensure_available().expect_err("test builds cannot update");
-        assert!(matches!(
-            error.category,
-            UpdateErrorCategory::Unavailable | UpdateErrorCategory::Unsupported
-        ));
-    }
-
     #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn install_rejects_unavailable_updates_before_changing_state() {

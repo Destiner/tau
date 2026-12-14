@@ -45,15 +45,7 @@ For gate/event-driven tapes, set `test.use({ pausedClock: true })` before naviga
 - **Archive:** open `/?fixture=archive` in Vite for 2,500 synthetic sessions across three projects. Show Archived Sessions appends batches of 50; reopening resets the window. No real transcripts/metadata are used. Coverage lives in `archive-window.e2e.ts` and the isolated Chromium `archive-performance.e2e.ts`.
 - **File previews:** check token colors in both appearances for short source and files above 20,000 characters, including the last line near 512 KiB. Also check wide code, Markdown links, image/PDF/media, local and remote directories, scrolling, Escape/close focus return, missing-file feedback, and snapshot cleanup. Regular files use private read-only snapshots and revoke access on close/replacement; local directories open in the OS, while remote directories copy their path. SSH needs non-interactive connections with quiet stdout. Format limits live in `src/lib/file-preview.ts` and `src-tauri/src/file_preview.rs`; browser coverage is in `tests/e2e/file-preview-*.e2e.ts`, `transcript-preview.e2e.ts`, and `markdown-preview.e2e.ts`.
 
-## Real Pi compatibility canary
-
-```sh
-bun run test:pi-contract
-```
-
-Requires Pi on `PATH` or `TAU_PI_PATH`; reports the version and fails if missing/incompatible. It is excluded from default Bun, Playwright, and Cargo suites. It uses isolated temporary working/config/session directories in offline mode, disables tools and extension/resource loading, and passes no provider credentials.
-
-Only read-only RPCs are sent: `get_available_models`, `get_commands`, `get_state`, `get_available_thinking_levels`, and `get_messages`. No prompts, command execution, model/provider calls, SSH, or external services. Assertions cover JSONL/process usability, dynamic response IDs, and consumed fields—not catalogue contents, provider names, paths, optional fields, or ordering. See `scripts/pi-contract.ts` for the exact isolation and checks.
+## Pi helper compatibility
 
 ### Desktop settings
 
@@ -112,7 +104,7 @@ and removals, an explicitly appended context file, repeat helper availability,
 and unchanged identity/history. Context coverage uses `--append-system-prompt`,
 not AGENTS.md discovery. Process shutdown and forced cleanup are bounded.
 See `scripts/pi-reload-contract.ts` for the precise assertions. This is opt-in and
-is not part of the read-only canary or default test suites.
+is not part of default test suites.
 
 For native manual verification, use disposable projects and resources: add/remove
 an extension command, skill, prompt, and AGENTS.md, invoke `/reload` through the

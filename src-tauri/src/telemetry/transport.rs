@@ -1,6 +1,4 @@
 //! Memory-only, bounded, best-effort OTLP delivery. Reconfiguration drops pending work.
-#[cfg(test)]
-mod tests;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 

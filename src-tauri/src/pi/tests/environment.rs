@@ -1,39 +1,16 @@
 use super::*;
 
 #[test]
-fn dev_session_arguments_keep_new_and_resumed_sessions_in_the_profile() {
-    let profile = crate::profile::StorageProfile::ephemeral().unwrap();
-    let directory = profile.session_dir("/imported/project", Path::new("/real/pi"));
+fn session_arguments_keep_new_and_resumed_sessions() {
     let mut fresh = Command::new("pi");
-    configure_session_arguments(&mut fresh, Some(&directory), None);
-    assert_eq!(
-        fresh.get_args().collect::<Vec<_>>(),
-        vec![OsStr::new("--session-dir"), directory.as_os_str()]
-    );
-    let saved = directory.join("saved.jsonl");
+    configure_session_arguments(&mut fresh, None, None);
+    assert_eq!(fresh.get_args().count(), 0);
     let mut resumed = Command::new("pi");
-    configure_session_arguments(&mut resumed, Some(&directory), saved.to_str());
+    configure_session_arguments(&mut resumed, None, Some("/real/pi/saved.jsonl"));
     assert_eq!(
         resumed.get_args().collect::<Vec<_>>(),
-        vec![
-            OsStr::new("--session-dir"),
-            directory.as_os_str(),
-            OsStr::new("--session"),
-            saved.as_os_str()
-        ]
+        vec![OsStr::new("--session"), OsStr::new("/real/pi/saved.jsonl")]
     );
-
-    {
-        let mut fresh = Command::new("pi");
-        configure_session_arguments(&mut fresh, None, None);
-        assert_eq!(fresh.get_args().count(), 0);
-        let mut resumed = Command::new("pi");
-        configure_session_arguments(&mut resumed, None, Some("/real/pi/saved.jsonl"));
-        assert_eq!(
-            resumed.get_args().collect::<Vec<_>>(),
-            vec![OsStr::new("--session"), OsStr::new("/real/pi/saved.jsonl")]
-        );
-    }
 }
 
 #[test]

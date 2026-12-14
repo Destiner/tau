@@ -2,21 +2,25 @@
 
 ## Pull-request gates
 
-`.github/workflows/ci.yml` reports `check` as the aggregate gate for three parallel macOS lanes:
+`.github/workflows/ci.yml` runs on [Boat GitHub Actions runners](https://docs.boat.dev/ci) (`runs-on: boat`, fresh Ubuntu VMs). It reports `check` as the aggregate gate for three parallel lanes:
 
-- `frontend`: frozen Bun install, frontend lint, typecheck/build, Chromium install, and Vitest. The rendered transcript-search projection/range tests launch headless Chromium; local `bun run test` also requires `bun x playwright install chromium` once.
-- `browser`: frozen Bun install, Chromium/WebKit install, desktop functional tests in both browsers, and a focused iOS first-run test in Chromium.
-- `native`: frozen Bun install, stable Rust, formatting, Vite bundle, Clippy (all targets, warnings denied), and Cargo tests. Tauri's `generate_context!` needs real `dist` assets even during checks/tests; Bun also runs the Pi stdio adapter in native tests.
+- `frontend`: Node 24, frozen Bun install, frontend lint, typecheck/build, Chromium with Linux dependencies, and Vitest. The rendered transcript-search projection/range tests launch headless Chromium; local `bun run test` also requires `bun x playwright install chromium` once.
+- `browser`: Node 24, frozen Bun install, Chromium with Linux dependencies, and desktop functional tests.
+- `native`: Node 24, frozen Bun install, Linux Tauri build dependencies and SSH/shell test tools, stable Rust with rustfmt/Clippy, formatting, Vite bundle, Clippy (all targets, warnings denied), and Cargo tests. Tauri's `generate_context!` needs real `dist` assets even during checks/tests; Bun also runs the Pi stdio adapter in native tests.
+
+PR checks do not run WebKit, the iOS frontend variant, or macOS-only Rust branches. These tests remain available for explicit local validation. The signed/notarized release workflow remains on `macos-15`.
 
 `check` runs even if a lane fails or is skipped and succeeds only when all three succeed. PR concurrency cancels older runs for the same PR, not another PR. Installs remain frozen; Bun caches downloads by OS, architecture, and lockfile, not `node_modules`. Rust caches compiler/platform/dependency inputs; Playwright installs the locked browsers. The topology shortens the critical path to the longest lane plus the aggregate job, subject to runner and cache availability; it is not a hosted-CI speed guarantee.
 
-The PR workflow runs `bun run test:e2e:ci --retries=1`: its bounded WebKit preflight must succeed, then both desktop functional browser projects run. The next step runs the [iOS first-run regression](ios.md#build-without-signing-credentials) in Chromium with `TAURI_ENV_PLATFORM=ios` and one retry. It runs separately so Playwright rebuilds the shared e2e bundle for iOS after the desktop suite finishes. Two Chromium performance guards remain outside the PR functional gate. Run them only through `bun run test:e2e:performance`; that isolated command uses one worker, no tracing, and zero retries. The real-Pi contract canary is opt-in (see [reproduction](reproduction.md#real-pi-compatibility-canary)).
+The Boat CI GitHub App must have access to this repository and be linked to a paid Boat account. No Boat API key or sandbox environment is needed in the workflow. For public repositories, enable public CI and its allowed authors/actors in Boat; otherwise Boat refuses the jobs. Inspect setup or runner problems with `boat ci --repo Destiner/tau` and `boat ci repos`.
+
+The PR workflow runs `bun run test:e2e --retries=1` (Chromium only). Two Chromium performance guards remain outside the PR functional gate. Run them only through `bun run test:e2e:performance`; that isolated command uses one worker, no tracing, and zero retries.
 
 ## Browser execution
 
 Playwright uses `vite.e2e.config.ts` to build and preview a bundle at `node_modules/.cache/tau-e2e`. It enables only the existing development fixture routes; production `dist` and the normal Vite config remain separate. Interactive `bun run dev` and `bun run repro` are unchanged. Every automated browser invocation builds and owns a fresh preview server, including local runs. An occupied configured port fails rather than silently exercising an unrelated server; set `TAU_PLAYWRIGHT_PORT` to an unused port as the explicit escape hatch. The e2e bundle cache is shared within a worktree, so serialize browser runs there. Build time is included in timed e2e invocations.
 
-`bun run test:e2e` selects Chromium functional coverage only, even when `CI=1`; raw Playwright discovery and focused raw invocations have the same default. `bun run test:e2e:webkit` runs a bounded startup preflight before WebKit functional coverage, while `bun run test:e2e:ci` preflights then selects Chromium and WebKit functional coverage. Discovery with `--list` does not launch WebKit. The standard agent macOS VM is known to hang during WebKit startup, so routine local validation must use Chromium; use the explicit WebKit command only on a functioning desktop or for bounded diagnosis, and leave the required WebKit run to CI.
+`bun run test:e2e` selects Chromium functional coverage only, even when `CI=1`; raw Playwright discovery and focused raw invocations have the same default. `bun run test:e2e:webkit` runs a bounded startup preflight before WebKit functional coverage, while `bun run test:e2e:ci` preflights then selects Chromium and WebKit functional coverage. Both WebKit commands are opt-in and are not used by CI. Discovery with `--list` does not launch WebKit. The standard agent macOS VM is known to hang during WebKit startup, so routine local validation must use Chromium; use the explicit WebKit command only on a functioning desktop or for bounded diagnosis.
 
 Functional tests use two workers with `fullyParallel: true`, including across cases within a file. Each gets its own page/context; the shared fixture checks scenario completion and unexpected browser errors. Performance tests remain single-worker. In CI functional traces are recorded on the first retry, not every passing attempt; CI still has one retry, but no trace of the initial failure. Local functional runs retain failure traces. For a CI-only failure use `--trace=retain-on-failure`; the dedicated performance command already disables tracing and retries.
 

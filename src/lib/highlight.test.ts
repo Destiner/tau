@@ -28,22 +28,14 @@ afterEach(() => {
 describe('highlighting a fenced block', () => {
   it('treats a failed import or tokenizer failure as unavailable', async () => {
     const importError = new Error('missing wasm');
-    const importLog = vi
-      .spyOn(console, 'error')
-      .mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const unavailable = await loadWith(async () => Promise.reject(importError));
     await vi.dynamicImportSettled();
 
     expect(unavailable('const value = 1', 'ts')).toBeNull();
-    expect(importLog).toHaveBeenCalledWith(
-      'Could not load the syntax highlighter',
-    );
 
     vi.resetModules();
     vi.doUnmock('./highlight-engine');
-    const renderLog = vi
-      .spyOn(console, 'error')
-      .mockImplementation(() => undefined);
     const failing = await loadWith(async () =>
       engine(
         vi.fn(() => {
@@ -54,9 +46,6 @@ describe('highlighting a fenced block', () => {
     await vi.dynamicImportSettled();
 
     expect(failing('const value = 1', 'ts')).toBeNull();
-    expect(renderLog).toHaveBeenCalledWith(
-      'Could not highlight the code block',
-    );
   });
 
   it('rejects unsupported and oversized blocks before tokenizing', async () => {

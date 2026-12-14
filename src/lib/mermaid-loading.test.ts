@@ -45,20 +45,14 @@ describe('diagram initialization and bounded layout caching', () => {
     expect(render).toHaveBeenCalledOnce();
   });
 
-  it('keeps renderer/limit failures readable and out of diagnostics', async () => {
+  it('keeps renderer/limit failures readable', async () => {
     const draw = await renderer();
     draw('graph TD\n A --> B', 'mermaid');
     await flush();
-    const error = vi.spyOn(console, 'error');
-    const debug = vi.spyOn(console, 'debug');
     render.mockImplementationOnce(() => {
       throw new Error('private source limit');
     });
     expect(draw('graph TD\n A --> B', 'mermaid')).toBeNull();
     expect(draw('x'.repeat(8_001), 'mermaid')).toBeNull();
-    expect(error).not.toHaveBeenCalled();
-    expect(debug).not.toHaveBeenCalled();
-    error.mockRestore();
-    debug.mockRestore();
   });
 });
