@@ -1,5 +1,53 @@
 # Pi
 
+## Desktop settings
+
+Settings always addresses the account running Tau, including from Home and SSH
+workspaces. It never writes project or remote Pi configuration. `⌘,` / `Ctrl+,`,
+the application menu, palette and Settings buttons share one guarded action.
+iOS does not expose this local-process surface.
+
+The private bundled `agent-settings.mjs` helper runs in a neutral temporary
+working directory against the SDK belonging to the resolved Pi launcher. It
+uses the same Node/PATH and `PI_CODING_AGENT_DIR` resolution as local launches,
+with project trust disabled. The helper validates the manifest's CLI/export,
+installation identity, capabilities and configuration revision before writes.
+Direct Node launchers and symlinks to them are supported. Ambiguous shell
+wrappers are rejected rather than guessed; set `TAU_PI_PATH` to the installation's
+direct Pi CLI. `NODE_OPTIONS` preloads are rejected for this boundary. An older
+SDK can leave individual pages unavailable without blocking other capabilities.
+
+The catalogue includes built-in providers/models and global `models.json`
+entries, not session-only extension registrations. Browsing uses credential
+metadata without executing command-backed keys. API Key, Account and External
+are configuration states, not proof of live provider access. Pi owns credentials;
+Tau passes interactive answers privately over helper stdin, never RPC transcripts,
+arguments, telemetry or persistent Tau storage. OAuth links open externally.
+
+Model shortlists autosave ordered canonical IDs without changing the current
+conversation model. Existing patterns, thinking suffixes and unavailable entries
+are retained unless explicitly replaced through the legacy-scope confirmation.
+Confirmed scope changes fence stale reads and update both local pickers. Auth and
+resource changes invalidate inheritance into fresh local sessions, not warm
+runtimes, SSH sessions, retained drafts or existing commands. Use a fresh session
+or an intentional existing `/reload` when loaded resources need refreshing.
+
+MCP browsing projects safe global metadata; it never runs `pi mcp list` or starts
+servers. Eligible HTTP OAuth uses Pi's matching MCP manager callbacks; stdio,
+fixed headers and provider-managed servers do not get fictitious sign-in actions.
+Package browsing never installs missing sources or executes extensions. Updates,
+removal and individual extension toggles use Pi's global package/resource semantics;
+skills, prompts, themes and sibling filters are preserved. Standalone global
+extensions appear in their own disclosure without package update/removal.
+Installation, server-definition editing and project/SSH settings are out of scope.
+Legacy global npm lookup is disabled rather than running an unbounded lookup.
+
+The installed Pi **1.10.0** isolated settings contract is verified by
+`bun run test:pi-settings-contract`; see [reproduction](reproduction.md). It does
+not verify live accounts, remote providers, browser callbacks or every Pi release.
+Reads, authentication and package work have separate bounded lifetimes. Closing
+an owner cancels private work; uncertain writes require readback, not blind replay.
+
 ## Extensions
 
 Tau delegates extension discovery and execution to Pi rather than implementing a separate extension runtime. Tau drives that runtime over Pi's RPC protocol.

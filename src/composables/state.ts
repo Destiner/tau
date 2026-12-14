@@ -33,6 +33,12 @@ import {
   projectTrustRevision,
   type ProjectTrustRuntime,
 } from '../lib/pi/runtime/project-trust';
+import {
+  confirmLocalModelScope,
+  invalidateLocalSettingsResources,
+  localSettingsResourceRevision,
+  savedLocalModelScope,
+} from '../lib/pi/settings-invalidation';
 import type {
   HistoryLayer,
   LocalError,
@@ -281,6 +287,8 @@ interface SessionController {
   pendingEffort: ThinkingLevel | '';
   pendingSettingRequestId: string;
   models: ModelOption[];
+  // Captured at launch; later snapshot reads cannot refresh Pi's loaded auth/resources.
+  localSettingsResourceRevision?: number;
   modelScope: string[];
   efforts: ThinkingLevel[];
   commands: CommandOption[];
@@ -1110,12 +1118,36 @@ function ensureController(
   return controller;
 }
 
+function controllerConnection(
+  controller: SessionController,
+): string | undefined {
+  return state.workspace?.projects.find(
+    (project) => project.path === controller.projectPath,
+  )?.connectionString;
+}
+
+// Call only after a confirmed local scope save. Both model surfaces use `models`.
+function applyLocalModelScope(scope: string[]): void {
+  confirmLocalModelScope(scope);
+  for (const controller of state.controllers) {
+    if (!controllerConnection(controller)) controller.modelScope = [...scope];
+  }
+}
+
 function inheritControllerSettings(
   controller: SessionController,
   preferred: SessionController | undefined,
 ): void {
+  const connection = controllerConnection(controller);
+  const canInherit = (candidate: SessionController): boolean =>
+    !candidate.disposed &&
+    controllerConnection(candidate) === connection &&
+    (Boolean(connection) ||
+      (candidate.localSettingsResourceRevision ?? 0) ===
+        localSettingsResourceRevision());
   const source =
     preferred &&
+    canInherit(preferred) &&
     (preferred.models.length > 0 ||
       preferred.efforts.length > 0 ||
       preferred.currentModelId)
@@ -1125,6 +1157,7 @@ function inheritControllerSettings(
           .find(
             (candidate) =>
               candidate.key !== controller.key &&
+              canInherit(candidate) &&
               (candidate.models.length > 0 ||
                 candidate.efforts.length > 0 ||
                 candidate.currentModelId),
@@ -1134,7 +1167,11 @@ function inheritControllerSettings(
     // The scope belongs to the catalogue it narrows. A session that inherits
     // one without the other never starts a runtime to read the scope back, and
     // would offer every model Pi knows.
-    controller.modelScope = [...source.modelScope];
+    controller.modelScope = connection
+      ? [...source.modelScope]
+      : (savedLocalModelScope() ?? [...source.modelScope]);
+    controller.localSettingsResourceRevision =
+      source.localSettingsResourceRevision;
     controller.efforts = [...source.efforts];
     controller.currentModelProvider = source.currentModelProvider;
     controller.currentModelId = source.currentModelId;
@@ -1149,6 +1186,7 @@ function inheritControllerSettings(
       (candidate) =>
         candidate.key !== controller.key &&
         candidate.projectPath === controller.projectPath &&
+        canInherit(candidate) &&
         candidate.commandsLoaded &&
         candidate.commandCatalogueTrustRevision === trustRevision,
     );
@@ -1220,7 +1258,8 @@ function createController(
     pendingEffort: '',
     pendingSettingRequestId: '',
     models: [],
-    modelScope: [],
+    localSettingsResourceRevision: localSettingsResourceRevision(),
+    modelScope: project.connectionString ? [] : (savedLocalModelScope() ?? []),
     efforts: [],
     commands: [],
     commandsLoaded: false,
@@ -1865,6 +1904,8 @@ export {
   ensureController,
   stashInterruptedQueueDrafts,
   inheritControllerSettings,
+  applyLocalModelScope,
+  invalidateLocalSettingsResources,
   createController,
   controllerForSession,
   claimSessionOwnership,

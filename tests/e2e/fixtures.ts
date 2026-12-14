@@ -7,6 +7,7 @@
  */
 import { test as base, expect, type Page } from '@playwright/test';
 
+import installAgentSettingsMock from './agent-settings-fixture';
 import formatScenarioMismatch from './scenario-mismatch';
 
 /** WebKit reports the browser's own benign `ResizeObserver loop limit
@@ -31,8 +32,12 @@ async function pauseClock(page: Page): Promise<void> {
   await page.clock.setSystemTime(time);
 }
 
-const test = base.extend<{ pausedClock: boolean }>({
+const test = base.extend<{ pausedClock: boolean; agentSettings: void }>({
   pausedClock: [false, { option: true }],
+  agentSettings: async ({ page }, use) => {
+    await installAgentSettingsMock(page);
+    await use();
+  },
   page: async ({ page, pausedClock }, use) => {
     if (pausedClock) await pauseClock(page);
     const pageErrors: Error[] = [];

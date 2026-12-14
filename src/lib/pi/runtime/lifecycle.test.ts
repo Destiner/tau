@@ -984,6 +984,112 @@ describe('runtime failures and recovery', () => {
     expect(state.remoteDialogOpen).toBe(false);
   });
 
+  it.each(['resolve', 'reject'] as const)(
+    'fences a stale local scope read that later %ss after a confirmed save',
+    async (settlement) => {
+      const { startController } = await import('./index');
+      const {
+        applyLocalModelScope,
+        invalidateLocalSettingsResources,
+        inheritControllerSettings,
+      } = await import('../../../composables/state');
+      const { localSettingsResourceRevision } =
+        await import('../settings-invalidation');
+      const telemetry = await import('../../telemetry');
+      let resolve!: (scope: string[]) => void;
+      let reject!: () => void;
+      const scopeRead = new Promise<string[]>((yes, no) => {
+        resolve = yes;
+        reject = (): void => no(new Error('fixture'));
+      });
+      const controller = makeController({
+        generation: 0,
+        ready: false,
+        draft: 'Do not send',
+        currentModelId: 'live',
+      });
+      const project = {
+        path: controller.projectPath,
+        name: 'Local',
+        workingDirectory: controller.projectPath,
+        collapsed: false,
+        selected: true,
+        sessions: [],
+      };
+      state.workspace = {
+        activeProjectPath: project.path,
+        piPath: null,
+        projects: [project],
+      };
+      state.controllers.push(controller);
+      let finishLaunch!: (generation: number) => void;
+      const launch = new Promise<number>((resolve) => {
+        finishLaunch = resolve;
+      });
+      vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) => {
+        if (command === 'read_model_scope') return await scopeRead;
+        if (command === 'start_pi') return await launch;
+        return undefined;
+      });
+      const revisionAtLaunch = localSettingsResourceRevision();
+      const starting = startController(state.controllers[0]!, project);
+      applyLocalModelScope(['fixture/beta', 'legacy/*:high']);
+      invalidateLocalSettingsResources();
+      finishLaunch(2);
+      await starting;
+      if (settlement === 'resolve') resolve(['fixture/alpha']);
+      else reject();
+      await scopeRead.catch(() => undefined);
+      await Promise.resolve();
+      expect(controller.modelScope).toEqual(['fixture/beta', 'legacy/*:high']);
+      expect(controller.localSettingsResourceRevision).toBe(revisionAtLaunch);
+      expect(controller).toMatchObject({
+        draft: 'Do not send',
+        currentModelId: 'live',
+        generation: 2,
+      });
+      expect(
+        mockInvoke.mock.calls
+          .filter(([command]) => command === 'send_pi')
+          .map(
+            ([, args]) => (args as { request: { type: string } }).request.type,
+          ),
+      ).toEqual(['get_available_models', 'get_commands', 'get_state']);
+      controller.models = [
+        { provider: 'fixture', id: 'alpha', name: 'Alpha', reasoning: false },
+      ];
+      const fresh = makeController({
+        key: 'fresh',
+        models: [],
+        currentModelId: '',
+      });
+      inheritControllerSettings(fresh, controller);
+      expect(fresh.models).toEqual([]);
+    },
+  );
+
+  it('does not fence an SSH scope read when local settings are saved', async () => {
+    const { startController } = await import('./index');
+    const { applyLocalModelScope } = await import('../../../composables/state');
+    const telemetry = await import('../../telemetry');
+    const { controller, project } = selectRemoteController();
+    let resolve!: (scope: string[]) => void;
+    const scopeRead = new Promise<string[]>((yes) => {
+      resolve = yes;
+    });
+    vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) => {
+      if (command === 'read_remote_model_scope') return await scopeRead;
+      if (command === 'start_pi_remote') return 2;
+      return undefined;
+    });
+    await startController(controller, project);
+    applyLocalModelScope(['local/*']);
+    resolve(['remote/*:high']);
+    await scopeRead;
+    await Promise.resolve();
+    expect(controller.modelScope).toEqual(['remote/*:high']);
+  });
+
   it('keeps the runtime state intact when process termination fails', async () => {
     const telemetry = await import('../../telemetry');
     const { stopControllerProcess } = await import('./index');

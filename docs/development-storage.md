@@ -38,6 +38,13 @@ current profile, including ordinary new-session/fork workflows. Seed transcripts
 are Pi v3 JSONL and load through the normal workspace and RPC paths. They do not
 pin a model; Pi chooses from the developer's configuration.
 
+Desktop **Settings edits this real global Pi configuration too**, even in a
+`tau-dev-*` profile or while viewing an SSH workspace. It does not use the
+workspace seed or a project-local Pi installation. To exercise native settings
+safely, explicitly launch with a disposable `PI_CODING_AGENT_DIR` and a supported
+`TAU_PI_PATH`; ordinary native development is not sufficient isolation. Browser
+settings regressions use private-data-free native mocks instead.
+
 This is **state isolation, not a tool or filesystem sandbox**. Pi can modify real
 files in projects you import. Pi configuration/auth, extension-owned storage, and
 remote SSH sessions retain their normal behavior. An extension explicitly opening

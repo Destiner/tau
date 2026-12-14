@@ -177,6 +177,11 @@ pub const TAURI_INVOKE_COMMANDS: &[&str] = &[
     "stop_pi",
     "read_pi_frontend_revision",
     "claim_pi_frontend",
+    "agent_settings_request",
+    "agent_settings_auth_poll",
+    "agent_settings_auth_reply",
+    "agent_settings_cancel",
+    "agent_settings_close",
 ];
 
 pub const TAURI_INVOKE_OUTCOMES: &[&str] = &["success", "error"];

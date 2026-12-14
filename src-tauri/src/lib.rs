@@ -57,6 +57,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init());
     #[cfg(desktop)]
     let builder = builder
+        .manage(pi::agent_settings::AgentSettingsState::default())
         .manage(quit::QuitState::default())
         .manage(update::UpdateState::default())
         .plugin(tauri_plugin_dialog::init())
@@ -86,6 +87,8 @@ pub fn run() {
         .on_menu_event(|app, event| {
             if event.id() == NEW_SESSION_MENU_ID {
                 let _ = app.emit(NEW_SESSION_EVENT, ());
+            } else if event.id() == SETTINGS_MENU_ID {
+                let _ = app.emit(SETTINGS_EVENT, ());
             } else if event.id() == update::CHECK_FOR_UPDATES_MENU_ID {
                 let _ = app.emit(update::CHECK_FOR_UPDATES_EVENT, ());
             } else if event.id() == quit::QUIT_MENU_ID {
@@ -126,6 +129,16 @@ pub fn run() {
             file_preview::prepare_file_preview,
             file_preview::release_file_preview,
             pi::claim_pi_frontend,
+            #[cfg(desktop)]
+            pi::agent_settings::agent_settings_request,
+            #[cfg(desktop)]
+            pi::agent_settings::agent_settings_auth_poll,
+            #[cfg(desktop)]
+            pi::agent_settings::agent_settings_auth_reply,
+            #[cfg(desktop)]
+            pi::agent_settings::agent_settings_cancel,
+            #[cfg(desktop)]
+            pi::agent_settings::agent_settings_close,
             pi::project_trust::inspect_project_trust,
             pi::project_trust::grant_project_trust,
             pi::read_pi_frontend_revision,
@@ -190,6 +203,10 @@ pub fn run() {
         // to happen implicitly when the managed `Telemetry` goes out of scope.
         if let tauri::RunEvent::Exit = event {
             file_preview::cleanup(app_handle);
+            #[cfg(desktop)]
+            app_handle
+                .state::<pi::agent_settings::AgentSettingsState>()
+                .shutdown();
             app_handle.state::<pi::PiState>().shutdown();
             let telemetry = app_handle.state::<telemetry::Telemetry>();
             telemetry.record_app_exited();
@@ -203,6 +220,10 @@ pub fn run() {
 const NEW_SESSION_MENU_ID: &str = "tau-new-session";
 #[cfg(desktop)]
 const NEW_SESSION_EVENT: &str = "tau://new-session";
+#[cfg(desktop)]
+const SETTINGS_MENU_ID: &str = "tau-settings";
+#[cfg(desktop)]
+const SETTINGS_EVENT: &str = "tau://settings";
 
 /// The frontend shows the window once it has something to draw. One that never
 /// gets that far would otherwise leave Tau running with no window at all, so the
@@ -257,6 +278,14 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                     &PredefinedMenuItem::separator(app)?,
                     &MenuItem::with_id(
                         app,
+                        SETTINGS_MENU_ID,
+                        "Settings…",
+                        true,
+                        Some("CmdOrCtrl+,"),
+                    )?,
+                    &PredefinedMenuItem::separator(app)?,
+                    &MenuItem::with_id(
+                        app,
                         update::CHECK_FOR_UPDATES_MENU_ID,
                         "Check for Updates…",
                         false,
@@ -290,6 +319,14 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                         Some("CmdOrCtrl+N"),
                     )?,
                     &PredefinedMenuItem::separator(app)?,
+                    #[cfg(not(target_os = "macos"))]
+                    &MenuItem::with_id(
+                        app,
+                        SETTINGS_MENU_ID,
+                        "Settings…",
+                        true,
+                        Some("CmdOrCtrl+,"),
+                    )?,
                     &PredefinedMenuItem::close_window(app, None)?,
                     #[cfg(not(target_os = "macos"))]
                     &PredefinedMenuItem::quit(app, None)?,

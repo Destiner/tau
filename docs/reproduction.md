@@ -47,6 +47,28 @@ For gate/event-driven tapes, set `test.use({ pausedClock: true })` before naviga
 
 ## Pi helper compatibility
 
+### Desktop settings
+
+`bun run test` includes deterministic settings-helper tests with isolated fake
+SDK/CLI homes. `bun run test:e2e tests/e2e/agent-settings.e2e.ts` exercises the
+production modal with a safe native mock: Home/workspace/SSH entry, private auth
+prompts, cancellation, ordered autosave, stale read/reopen fencing, package
+recovery and prompt/focus preservation. No real global files or accounts are used.
+
+`bun run test:pi-settings-contract` is opt-in. It requires a manifest-bound direct
+Pi Node launcher, accepting `--pi <direct CLI>` or `TAU_PI_PATH`. It creates a
+disposable agent directory and local package, runs no provider requests, passes
+no real credentials and removes its temporary files. It checks Pi 1.10.0 global
+catalogue/configuration, scope writes/readback, and package/resource sibling
+preservation. Unknown wrappers (including the Boat ASCII harness shim) fail
+safely; selecting the direct CLI tests the installed SDK, not the wrapper.
+
+A desktop browser/account smoke test is optional and user-controlled. Before
+native experiments, explicitly isolate `PI_CODING_AGENT_DIR`; `bun tauri dev`
+otherwise keeps real global Pi configuration. Check existing local and SSH
+sessions, retained drafts, prompts and selected models before/after settings;
+settings must never submit, reload or restart them automatically.
+
 ### Desktop attachments
 
 Run `bun run test:e2e tests/e2e/attachments.e2e.ts` for deterministic local and
