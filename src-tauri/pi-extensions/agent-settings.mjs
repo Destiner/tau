@@ -833,15 +833,8 @@ export async function createBoundary({
       join(canonical, 'models.json'),
       internal.stripJsonComments,
     );
-    // Availability synchronization resolves auth. Refuse executable expressions,
-    // including a pasted key, rather than accidentally running a shell command.
-    if (
-      expression(models.providers?.[request.provider]) ||
-      expression(raw[request.provider])
-    )
-      throw 'unsupported';
-    // Synchronization checks every provider; reject executable config anywhere,
-    // not merely on the selected account.
+    // Availability synchronization resolves every provider's auth; reject
+    // executable config anywhere rather than accidentally running a shell command.
     if (expression(models) || expression(raw)) throw 'unsupported';
     const runtime = await sdk.ModelRuntime.create({
       credentials: credentialStore(),

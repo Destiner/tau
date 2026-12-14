@@ -382,15 +382,14 @@ async function confirmUpdate(): Promise<void> {
   close();
   await updateAll(ids);
 }
-async function updateAll(confirmedIds?: string[]): Promise<void> {
+async function updateAll(confirmedIds: string[]): Promise<void> {
   if (!mounted || updatingAll.value || confirmation.value || unavailable.value)
     return;
   const epoch = generation;
-  const ids = confirmedIds ?? eligible.value.map((item) => item.id);
   updatingAll.value = true;
   try {
     // Each package owns its result, so retries cannot replay completed updates.
-    for (const id of ids) {
+    for (const id of confirmedIds) {
       // A closed owner must never submit the remaining batch to a new owner.
       if (!mounted || epoch !== generation) break;
       await run(id, { kind: 'updatePackages', packages: [id] });

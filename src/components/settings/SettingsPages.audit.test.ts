@@ -97,7 +97,8 @@ function deferred() {
   return { promise, resolve };
 }
 interface PackageApi {
-  updateAll(): Promise<void>;
+  askUpdateAll(): void;
+  confirmUpdate(): Promise<void>;
   run(id: string, request: SettingsMutation): Promise<boolean>;
   isStandalone(
     item: NonNullable<SettingsSnapshot['packages'][number]>,
@@ -125,7 +126,8 @@ describe('settings page audit', () => {
       const first = deferred();
       mutate.mockReturnValueOnce(first.promise);
       const { api, unmount } = mount<PackageApi>(PackagesPage, store);
-      const pending = api.updateAll();
+      api.askUpdateAll();
+      const pending = api.confirmUpdate();
       expect(mutate).toHaveBeenCalledTimes(1);
       if (event === 'unmount') unmount();
       else {
@@ -146,7 +148,8 @@ describe('settings page audit', () => {
       return true;
     });
     const { api } = mount<PackageApi>(PackagesPage, store);
-    await api.updateAll();
+    api.askUpdateAll();
+    await api.confirmUpdate();
     expect(mutate).toHaveBeenCalledTimes(2);
   });
 
@@ -166,7 +169,8 @@ describe('settings page audit', () => {
     expect(api.isStandalone(item)).toBe(true);
     expect(api.isStandalone({ ...item, source: '/local/package' })).toBe(false);
     await api.run(item.id, { kind: 'removePackage', package: item.id });
-    await api.updateAll();
+    api.askUpdateAll();
+    await api.confirmUpdate();
     expect(mutate).not.toHaveBeenCalled();
     await api.run(item.id, {
       kind: 'setExtension',

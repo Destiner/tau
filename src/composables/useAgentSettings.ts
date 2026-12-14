@@ -98,18 +98,7 @@ function useAgentSettings(
   let reconcileReply = false;
   let pollSequence = 0;
   let reconcileAfter = 0;
-  const unconfirmed = new Map<
-    string,
-    { kind: SettingsMutation['kind']; models?: string[] }
-  >();
-  function rememberUnconfirmed(key: string, request: SettingsMutation): void {
-    unconfirmed.set(
-      key,
-      request.kind === 'setModels'
-        ? { kind: request.kind, models: [...request.models] }
-        : { kind: request.kind },
-    );
-  }
+  const unconfirmed = new Map<string, SettingsMutation['kind']>();
   const operationRuns = new WeakMap<SettingsOperation, symbol>();
   let authEpoch = 0;
   const valid = (id: string, epoch: number): boolean =>
@@ -169,9 +158,9 @@ function useAgentSettings(
                   : 'packages'
             ],
           );
-    for (const [key, request] of unconfirmed) {
+    for (const [key, kind] of unconfirmed) {
       if (operations[key]?.pending || capabilityFailed(key)) continue;
-      if (request.kind === 'setModels') {
+      if (kind === 'setModels') {
         events.scopeSaved?.([...next.enabledModels]);
       } else {
         events.resourcesChanged?.();
@@ -271,7 +260,7 @@ function useAgentSettings(
       writes++;
       readSequence++;
       loading.value = false;
-      rememberUnconfirmed(key, request);
+      unconfirmed.set(key, request.kind);
       const reply = await bounded(
         service.request(id, {
           ...request,
@@ -395,7 +384,7 @@ function useAgentSettings(
       ) {
         operation.uncertain = true;
         operation.error = copy(key, { code: 'unconfirmed' });
-        rememberUnconfirmed(key, request);
+        unconfirmed.set(key, request.kind);
         return false;
       }
       unconfirmed.delete(key);
@@ -418,7 +407,7 @@ function useAgentSettings(
       if (valid(id, epoch)) {
         operation.uncertain = true;
         operation.error = copy(key, { code: 'unconfirmed' });
-        rememberUnconfirmed(key, request);
+        unconfirmed.set(key, request.kind);
         const active = auth.value;
         authEpoch++;
         auth.value = null;
