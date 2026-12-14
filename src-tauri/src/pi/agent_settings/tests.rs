@@ -3,6 +3,8 @@ use serde_json::json;
 
 const OWNER: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+const SETTINGS: &str = "33333333-3333-4333-8333-333333333333";
+const REOPENED: &str = "44444444-4444-4444-8444-444444444444";
 fn mutation() -> SettingsRequest {
     serde_json::from_value(json!({"kind":"providerLogin", "targetId":"target", "revision":"rev", "provider":"example", "method":"oauth"})).unwrap()
 }
@@ -107,12 +109,15 @@ fn public_https_only_and_prompt_schema() {
 fn operations_serialize_mutations_and_bind_owners_prompts_and_generations() {
     let state = AgentSettingsState::default();
     let (first, receiver) = state
-        .start(OWNER.into(), 0, &mutation())
+        .start(OWNER.into(), SETTINGS.into(), 0, &mutation())
         .unwrap_or_else(|_| panic!("start"));
-    assert_error(state.start(OTHER.into(), 0, &mutation()), "conflict");
-    assert_error(state.get(OTHER, &first.id), "conflict");
-    assert_error(state.get(OWNER, OTHER), "conflict");
-    assert_error(state.get("not-uuid", &first.id), "conflict");
+    assert_error(
+        state.start(OTHER.into(), REOPENED.into(), 0, &mutation()),
+        "conflict",
+    );
+    assert_error(state.get(OTHER, SETTINGS, &first.id), "conflict");
+    assert_error(state.get(OWNER, SETTINGS, OTHER), "conflict");
+    assert_error(state.get("not-uuid", SETTINGS, &first.id), "conflict");
     *first.state.lock().unwrap() = SettingsAuthState::Waiting {
         interaction: serde_json::from_value(
             json!({"id":"prompt1","kind":"input","label":"Key","secret":true}),
@@ -135,14 +140,14 @@ fn operations_serialize_mutations_and_bind_owners_prompts_and_generations() {
     );
     first.finish(Err(SettingsError::cancelled()));
     let (second, _) = state
-        .start(OWNER.into(), 0, &SettingsRequest::Read {})
+        .start(OWNER.into(), SETTINGS.into(), 0, &SettingsRequest::Read {})
         .unwrap_or_else(|_| panic!("restart"));
     assert_ne!(first.id, second.id);
-    assert_error(state.get(OWNER, &first.id), "conflict");
+    assert_error(state.get(OWNER, SETTINGS, &first.id), "conflict");
     second.finish(Err(SettingsError::cancelled()));
     state.shutdown();
     assert_error(
-        state.start(OWNER.into(), 0, &SettingsRequest::Read {}),
+        state.start(OWNER.into(), SETTINGS.into(), 0, &SettingsRequest::Read {}),
         "cancelled",
     );
 }
@@ -158,13 +163,141 @@ fn an_owner_cannot_recover_private_results_from_an_older_ownership_revision() {
     }
     let state = AgentSettingsState::default();
     let (op, _) = state
-        .start(OWNER.into(), 1, &mutation())
+        .start(OWNER.into(), SETTINGS.into(), 1, &mutation())
         .unwrap_or_else(|_| panic!("start"));
-    assert!(owned_operation(&state, &pi, OWNER, &op.id).is_ok());
-    assert_error(owned_operation(&state, &pi, OTHER, &op.id), "conflict");
+    assert!(owned_operation(&state, &pi, OWNER, SETTINGS, &op.id).is_ok());
+    assert_error(
+        owned_operation(&state, &pi, OTHER, SETTINGS, &op.id),
+        "conflict",
+    );
     op.finish(Ok(serde_json::from_value(snapshot()).unwrap()));
     pi.inner.lock().unwrap().ownership_revision = 3;
-    assert_error(owned_operation(&state, &pi, OWNER, &op.id), "cancelled");
+    assert_error(
+        owned_operation(&state, &pi, OWNER, SETTINGS, &op.id),
+        "cancelled",
+    );
+    assert_error(closing_operation(&state, &pi, OWNER, SETTINGS), "conflict");
+    assert_error(
+        state.start(OWNER.into(), SETTINGS.into(), 3, &SettingsRequest::Read {}),
+        "conflict",
+    );
+}
+
+#[test]
+fn reopening_settings_preserves_the_claimed_pi_owner_without_reclaiming() {
+    let pi = PiState::default();
+    {
+        let mut manager = pi.inner.lock().unwrap();
+        manager.ownership_revision = 7;
+        manager.ownership = super::super::ownership::PiOwnership::Active {
+            owner_id: OWNER.into(),
+        };
+    }
+    let state = AgentSettingsState::default();
+    for settings in [SETTINGS, REOPENED] {
+        let revision = owner_revision(&pi, OWNER).unwrap_or_else(|_| panic!("owner"));
+        let (op, _) = state
+            .start(OWNER.into(), settings.into(), revision, &mutation())
+            .unwrap_or_else(|_| panic!("open"));
+        assert!(owned_operation(&state, &pi, OWNER, settings, &op.id).is_ok());
+        let wrong_settings = if settings == SETTINGS {
+            REOPENED
+        } else {
+            SETTINGS
+        };
+        assert_error(
+            owned_operation(&state, &pi, OWNER, wrong_settings, &op.id),
+            "conflict",
+        );
+        assert_error(closing_operation(&state, &pi, OTHER, settings), "conflict");
+        op.finish(Ok(serde_json::from_value(snapshot()).unwrap()));
+        assert!(closing_operation(&state, &pi, OWNER, settings).is_ok());
+        assert_eq!(owner_revision(&pi, OWNER).unwrap_or_default(), 7);
+    }
+}
+
+#[test]
+fn replacement_fences_poll_reply_cancel_close_and_requests_from_stale_owners() {
+    let pi = PiState::default();
+    {
+        let mut manager = pi.inner.lock().unwrap();
+        manager.ownership_revision = 1;
+        manager.ownership = super::super::ownership::PiOwnership::Active {
+            owner_id: OWNER.into(),
+        };
+    }
+    let state = AgentSettingsState::default();
+    let (op, receiver) = state
+        .start(OWNER.into(), SETTINGS.into(), 1, &mutation())
+        .unwrap_or_else(|_| panic!("start"));
+    *op.state.lock().unwrap() = SettingsAuthState::Waiting {
+        interaction: serde_json::from_value(json!({"id":"prompt", "kind":"input", "label":"Code"}))
+            .unwrap(),
+    };
+    {
+        let mut manager = pi.inner.lock().unwrap();
+        manager.ownership_revision = 2;
+        manager.ownership = super::super::ownership::PiOwnership::Active {
+            owner_id: OTHER.into(),
+        };
+    }
+    // Poll, reply, and cancel all use this gate before accessing the operation.
+    assert_error(
+        owned_operation(&state, &pi, OWNER, SETTINGS, &op.id),
+        "conflict",
+    );
+    assert_error(
+        owned_operation(&state, &pi, OTHER, SETTINGS, &op.id),
+        "conflict",
+    );
+    assert_error(closing_operation(&state, &pi, OWNER, SETTINGS), "conflict");
+    assert_error(closing_operation(&state, &pi, OTHER, SETTINGS), "conflict");
+    assert_error(owner_revision(&pi, OWNER), "conflict");
+    assert!(!op.cancel.load(Ordering::Acquire));
+    assert!(receiver.try_recv().is_err());
+    op.finish(Err(SettingsError::cancelled()));
+    assert_error(
+        state.start(OTHER.into(), SETTINGS.into(), 2, &SettingsRequest::Read {}),
+        "conflict",
+    );
+    let (replacement, _) = state
+        .start(OTHER.into(), REOPENED.into(), 2, &SettingsRequest::Read {})
+        .unwrap_or_else(|_| panic!("replacement"));
+    assert!(owned_operation(&state, &pi, OTHER, REOPENED, &replacement.id).is_ok());
+    replacement.finish(Err(SettingsError::cancelled()));
+}
+
+#[test]
+fn both_settings_and_owner_identities_are_validated() {
+    let state = AgentSettingsState::default();
+    for (owner, settings) in [("invalid", SETTINGS), (OWNER, "invalid")] {
+        assert_error(
+            state.start(owner.into(), settings.into(), 0, &SettingsRequest::Read {}),
+            "conflict",
+        );
+        assert_error(state.get(owner, settings, OTHER), "conflict");
+    }
+}
+
+#[test]
+fn cancellation_does_not_claim_a_completed_or_terminal_mutation_did_not_write() {
+    for completed in [false, true] {
+        let state = AgentSettingsState::default();
+        let (op, _) = state
+            .start(OWNER.into(), SETTINGS.into(), 0, &mutation())
+            .unwrap_or_else(|_| panic!("start"));
+        op.terminal_received.store(true, Ordering::Release);
+        if completed {
+            op.finish(Ok(serde_json::from_value(snapshot()).unwrap()));
+        }
+        op.cancel();
+        assert_error(cancellation_result(&op), "unconfirmed");
+        if !completed {
+            op.finish(Err(SettingsError::cancelled()));
+        }
+        op.wait();
+        assert_error(cancellation_result(&op), "unconfirmed");
+    }
 }
 
 #[test]
@@ -176,7 +309,7 @@ fn terminal_frames_fence_callback_prompts_before_worker_teardown() {
     ] {
         let state = AgentSettingsState::default();
         let (op, receiver) = state
-            .start(OWNER.into(), 0, &mutation())
+            .start(OWNER.into(), SETTINGS.into(), 0, &mutation())
             .unwrap_or_else(|_| panic!("start"));
         *op.state.lock().unwrap() = SettingsAuthState::Waiting {
             interaction: serde_json::from_value(
@@ -210,7 +343,7 @@ fn terminal_frames_fence_callback_prompts_before_worker_teardown() {
 fn notifications_cannot_accept_answers_and_dropped_waits_cancel() {
     let state = AgentSettingsState::default();
     let (op, receiver) = state
-        .start(OWNER.into(), 0, &mutation())
+        .start(OWNER.into(), SETTINGS.into(), 0, &mutation())
         .unwrap_or_else(|_| panic!("start"));
     for kind in ["browser", "message"] {
         *op.state.lock().unwrap() = SettingsAuthState::Waiting {
@@ -276,7 +409,7 @@ fn fake_helper_timeout_cancellation_and_owner_replacement_reap_children() {
     for mode in ["timeout", "cancel", "replace"] {
         let state = AgentSettingsState::default();
         let (op, receiver) = state
-            .start(OWNER.into(), 0, &SettingsRequest::Read {})
+            .start(OWNER.into(), SETTINGS.into(), 0, &SettingsRequest::Read {})
             .unwrap_or_else(|_| panic!("start"));
         let temp = tempfile::tempdir().unwrap();
         let pid_file = temp.path().join("pid");
@@ -338,7 +471,7 @@ fn fake_helper_timeout_cancellation_and_owner_replacement_reap_children() {
 fn fake_auth_helper_has_private_interaction_and_terminal_snapshot_only() {
     let state = AgentSettingsState::default();
     let (op, receiver) = state
-        .start(OWNER.into(), 0, &mutation())
+        .start(OWNER.into(), SETTINGS.into(), 0, &mutation())
         .unwrap_or_else(|_| panic!("start"));
     let terminal = json!({"kind":"snapshot", "snapshot":snapshot()}).to_string();
     let browser = json!({"kind":"interaction", "interaction":{"id":"browser1", "kind":"browser", "label":"Continue", "url":"https://accounts.vendor.com/oauth"}}).to_string();
@@ -385,7 +518,7 @@ fn fake_auth_helper_has_private_interaction_and_terminal_snapshot_only() {
 fn shutdown_reaps_live_workers_and_clears_private_interactions() {
     let state = AgentSettingsState::default();
     let (op, receiver) = state
-        .start(OWNER.into(), 0, &mutation())
+        .start(OWNER.into(), SETTINGS.into(), 0, &mutation())
         .unwrap_or_else(|_| panic!("start"));
     let worker_op = op.clone();
     let worker = thread::spawn(move || {
@@ -423,7 +556,7 @@ fn private_pipe_workers_stop_even_when_another_process_retains_the_peer() {
     for writing in [false, true] {
         let state = AgentSettingsState::default();
         let (op, _) = state
-            .start(OWNER.into(), 0, &SettingsRequest::Read {})
+            .start(OWNER.into(), SETTINGS.into(), 0, &SettingsRequest::Read {})
             .unwrap_or_else(|_| panic!("start"));
         let (mut pipe, peer) = UnixStream::pair().unwrap();
         nonblocking(&pipe).unwrap_or_else(|_| panic!("nonblocking"));
@@ -466,7 +599,7 @@ fn private_pipe_workers_stop_even_when_another_process_retains_the_peer() {
 fn read_request_rejects_unexpected_prompt_without_waiting_for_auth_deadline() {
     let state = AgentSettingsState::default();
     let (op, receiver) = state
-        .start(OWNER.into(), 0, &SettingsRequest::Read {})
+        .start(OWNER.into(), SETTINGS.into(), 0, &SettingsRequest::Read {})
         .unwrap_or_else(|_| panic!("start"));
     let started = Instant::now();
     let result = run_child(fake("read -r request; printf '%s\\n' '{\"kind\":\"interaction\",\"interaction\":{\"id\":\"prompt\",\"kind\":\"input\",\"label\":\"Key\"}}'; sleep 30"), b"{}\n".to_vec(), receiver, &op, Instant::now() + Duration::from_secs(3), false, || true);
@@ -480,7 +613,7 @@ fn read_request_rejects_unexpected_prompt_without_waiting_for_auth_deadline() {
 fn fake_helper_oversized_output_and_snapshot_schema_fail_safely() {
     for script in ["read -r request; head -c 8388609 /dev/zero; sleep 30", "read -r request; printf '%s\\n' '{\"kind\":\"snapshot\",\"snapshot\":{\"secret\":\"private-sentinel\"}}'; sleep 30"] {
         let state = AgentSettingsState::default();
-        let (op, receiver) = state.start(OWNER.into(), 0, &SettingsRequest::Read {}).unwrap_or_else(|_| panic!("start"));
+        let (op, receiver) = state.start(OWNER.into(), SETTINGS.into(), 0, &SettingsRequest::Read {}).unwrap_or_else(|_| panic!("start"));
         let result = run_child(fake(script), b"{}\n".to_vec(), receiver, &op, Instant::now() + Duration::from_secs(3), false, || true);
         assert_error(result, "failed");
         op.finish(Err(SettingsError::failed()));

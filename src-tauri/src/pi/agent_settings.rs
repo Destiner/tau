@@ -399,6 +399,7 @@ impl SettingsInteraction {
 
 struct Operation {
     id: String,
+    owner_id: String,
     cancel: AtomicBool,
     io_stop: AtomicBool,
     terminal_received: AtomicBool,
@@ -476,47 +477,53 @@ impl AgentSettingsState {
             op.wait();
         }
     }
-    fn get(&self, owner: &str, id: &str) -> SettingsResult<Arc<Operation>> {
-        if !operation_id(owner) || !operation_id(id) {
+    fn get(&self, owner: &str, settings: &str, id: &str) -> SettingsResult<Arc<Operation>> {
+        if !operation_id(owner) || !operation_id(settings) || !operation_id(id) {
             return Err(SettingsError::conflict());
         }
         self.inner
             .lock()
             .map_err(|_| SettingsError::failed())?
             .operations
-            .get(owner)
-            .filter(|op| op.id == id)
+            .get(settings)
+            .filter(|op| op.owner_id == owner && op.id == id)
             .cloned()
             .ok_or_else(SettingsError::conflict)
     }
     fn start(
         &self,
         owner: String,
+        settings: String,
         ownership_revision: u64,
         request: &SettingsRequest,
     ) -> SettingsResult<(Arc<Operation>, mpsc::Receiver<Vec<u8>>)> {
+        if !operation_id(&owner) || !operation_id(&settings) {
+            return Err(SettingsError::conflict());
+        }
         let mut manager = self.inner.lock().map_err(|_| SettingsError::failed())?;
         if manager.shutdown {
             return Err(SettingsError::cancelled());
         }
-        if manager.operations.get(&owner).is_some_and(|op| !op.done())
-            || (request.mutation()
-                && manager
-                    .operations
-                    .values()
-                    .any(|op| op.mutation && !op.done()))
+        if manager.operations.get(&settings).is_some_and(|op| {
+            !op.done() || op.owner_id != owner || op.ownership_revision != ownership_revision
+        }) || (request.mutation()
+            && manager
+                .operations
+                .values()
+                .any(|op| op.mutation && !op.done()))
         {
             return Err(SettingsError::conflict());
         }
         manager
             .operations
-            .retain(|id, op| id == &owner || !op.done());
-        if !manager.operations.contains_key(&owner) && manager.operations.len() >= 8 {
+            .retain(|id, op| id == &settings || !op.done());
+        if !manager.operations.contains_key(&settings) && manager.operations.len() >= 8 {
             return Err(SettingsError::conflict());
         }
         let (replies, receiver) = mpsc::sync_channel(1);
         let op = Arc::new(Operation {
             id: uuid::Uuid::new_v4().to_string(),
+            owner_id: owner,
             cancel: AtomicBool::new(false),
             io_stop: AtomicBool::new(false),
             terminal_received: AtomicBool::new(false),
@@ -527,7 +534,7 @@ impl AgentSettingsState {
             ownership_revision,
             deadline: Instant::now() + request.timeout(),
         });
-        manager.operations.insert(owner, op.clone());
+        manager.operations.insert(settings, op.clone());
         Ok((op, receiver))
     }
 }
@@ -551,10 +558,11 @@ fn owned_operation(
     state: &AgentSettingsState,
     pi: &PiState,
     owner: &str,
+    settings: &str,
     id: &str,
 ) -> SettingsResult<Arc<Operation>> {
     let revision = owner_revision(pi, owner)?;
-    let op = state.get(owner, id)?;
+    let op = state.get(owner, settings, id)?;
     if op.ownership_revision != revision || op.cancel.load(Ordering::Acquire) {
         return Err(SettingsError::cancelled());
     }
@@ -876,6 +884,7 @@ pub async fn agent_settings_request(
     telemetry: State<'_, Telemetry>,
     telemetry_context: Option<TraceContext>,
     owner_id: String,
+    settings_id: String,
     request: SettingsRequest,
 ) -> SettingsResult<SettingsReply> {
     Ok(async {
@@ -889,7 +898,8 @@ pub async fn agent_settings_request(
                 return Err(SettingsError::failed());
             }
             bytes.push(b'\n');
-            let (op, receiver) = state.start(owner_id.clone(), revision, &request)?;
+            let (op, receiver) =
+                state.start(owner_id.clone(), settings_id.clone(), revision, &request)?;
             let worker_op = op.clone();
             let manager = pi.inner.clone();
             let login = request.login();
@@ -937,7 +947,7 @@ pub async fn agent_settings_request(
                 error: SettingsError::failed(),
             };
         }
-        if owned_operation(&state, &pi, &owner_id, &op.id).is_err() {
+        if owned_operation(&state, &pi, &owner_id, &settings_id, &op.id).is_err() {
             return SettingsReply::Error {
                 error: SettingsError::cancelled(),
             };
@@ -966,13 +976,14 @@ pub fn agent_settings_auth_poll(
     telemetry: State<'_, Telemetry>,
     telemetry_context: Option<TraceContext>,
     owner_id: String,
+    settings_id: String,
     operation_id: String,
 ) -> SettingsAuthState {
     let _span = telemetry_context
         .as_ref()
         .and_then(|c| telemetry.start_command_span(c, "agent_settings_auth_poll"));
     let result = (|| {
-        let op = owned_operation(&state, &pi, &owner_id, &operation_id)?;
+        let op = owned_operation(&state, &pi, &owner_id, &settings_id, &operation_id)?;
         let value = op
             .state
             .lock()
@@ -990,6 +1001,7 @@ pub fn agent_settings_auth_reply(
     telemetry: State<'_, Telemetry>,
     telemetry_context: Option<TraceContext>,
     owner_id: String,
+    settings_id: String,
     operation_id: String,
     prompt_id: String,
     value: String,
@@ -997,7 +1009,7 @@ pub fn agent_settings_auth_reply(
     let _span = telemetry_context
         .as_ref()
         .and_then(|c| telemetry.start_command_span(c, "agent_settings_auth_reply"));
-    let op = owned_operation(&state, &pi, &owner_id, &operation_id)?;
+    let op = owned_operation(&state, &pi, &owner_id, &settings_id, &operation_id)?;
     submit_reply(&op, &prompt_id, value)
 }
 
@@ -1039,18 +1051,48 @@ pub async fn agent_settings_cancel(
     telemetry: State<'_, Telemetry>,
     telemetry_context: Option<TraceContext>,
     owner_id: String,
+    settings_id: String,
     operation_id: String,
 ) -> SettingsResult<()> {
     let _span = telemetry_context
         .as_ref()
         .and_then(|c| telemetry.start_command_span(c, "agent_settings_cancel"));
-    let op = owned_operation(&state, &pi, &owner_id, &operation_id)?;
+    let op = owned_operation(&state, &pi, &owner_id, &settings_id, &operation_id)?;
     op.cancel();
-    tauri::async_runtime::spawn_blocking(move || op.wait())
+    let waiting = op.clone();
+    tauri::async_runtime::spawn_blocking(move || waiting.wait())
         .await
         .map_err(|_| SettingsError::failed())?;
+    cancellation_result(&op)
+}
+fn cancellation_result(op: &Operation) -> SettingsResult<()> {
+    // Stopping the helper cannot prove that a mutation did not already write.
+    if op.mutation || !op.done() {
+        return Err(SettingsError {
+            code: ErrorCode::Unconfirmed,
+        });
+    }
     Ok(())
 }
+
+fn closing_operation(
+    state: &AgentSettingsState,
+    pi: &PiState,
+    owner: &str,
+    settings: &str,
+) -> SettingsResult<Option<Arc<Operation>>> {
+    let revision = owner_revision(pi, owner)?;
+    if !operation_id(settings) {
+        return Err(SettingsError::conflict());
+    }
+    let manager = state.inner.lock().map_err(|_| SettingsError::failed())?;
+    let op = manager.operations.get(settings);
+    if op.is_some_and(|op| op.owner_id != owner || op.ownership_revision != revision) {
+        return Err(SettingsError::conflict());
+    }
+    Ok(op.cloned())
+}
+
 #[tauri::command]
 pub async fn agent_settings_close(
     state: State<'_, AgentSettingsState>,
@@ -1058,18 +1100,12 @@ pub async fn agent_settings_close(
     telemetry: State<'_, Telemetry>,
     telemetry_context: Option<TraceContext>,
     owner_id: String,
+    settings_id: String,
 ) -> SettingsResult<()> {
     let _span = telemetry_context
         .as_ref()
         .and_then(|c| telemetry.start_command_span(c, "agent_settings_close"));
-    owner_revision(&pi, &owner_id)?;
-    let op = state
-        .inner
-        .lock()
-        .map_err(|_| SettingsError::failed())?
-        .operations
-        .get(&owner_id)
-        .cloned();
+    let op = closing_operation(&state, &pi, &owner_id, &settings_id)?;
     if let Some(op) = op {
         op.cancel();
         let waiting = op.clone();
@@ -1079,10 +1115,10 @@ pub async fn agent_settings_close(
         let mut manager = state.inner.lock().map_err(|_| SettingsError::failed())?;
         if manager
             .operations
-            .get(&owner_id)
+            .get(&settings_id)
             .is_some_and(|current| current.id == op.id && current.done())
         {
-            manager.operations.remove(&owner_id);
+            manager.operations.remove(&settings_id);
         }
     }
     Ok(())
