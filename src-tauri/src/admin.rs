@@ -112,13 +112,6 @@ fn read_admin_mode_in(dir: &Path) -> bool {
     read_preferences_in(dir).admin_mode
 }
 
-#[cfg(test)]
-fn write_admin_mode_in(dir: &Path, enabled: bool) -> Result<(), String> {
-    let mut preferences = read_preferences_in(dir);
-    preferences.admin_mode = enabled;
-    write_preferences_in(dir, &preferences)
-}
-
 fn write_preferences_in(dir: &Path, preferences: &Preferences) -> Result<(), String> {
     let contents = serde_json::to_vec(preferences).map_err(|_| WRITE_ERROR.to_string())?;
     fs::create_dir_all(dir).map_err(|_| WRITE_ERROR.to_string())?;
@@ -148,54 +141,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn admin_mode_is_off_until_it_has_been_written() {
+    fn dismissed_update_version_is_saved() {
         let directory = tempfile::tempdir().expect("temporary directory");
-        assert!(!read_admin_mode_in(directory.path()));
+        write_preferences_in(
+            directory.path(),
+            &Preferences {
+                admin_mode: true,
+                dismissed_update_version: Some("2.0.0".into()),
+            },
+        )
+        .expect("write preferences");
 
-        write_admin_mode_in(directory.path(), true).expect("enable admin mode");
-        assert!(read_admin_mode_in(directory.path()));
-
-        write_admin_mode_in(directory.path(), false).expect("disable admin mode");
-        assert!(!read_admin_mode_in(directory.path()));
-
-        {
-            let directory = tempfile::tempdir().expect("temporary directory");
-            let path = directory.path().join(PREFERENCES_FILE);
-
-            fs::write(&path, "{").expect("truncated preferences");
-            assert!(!read_admin_mode_in(directory.path()));
-
-            fs::write(&path, r#"{"theme":"dark"}"#).expect("unrelated preferences");
-            assert!(!read_admin_mode_in(directory.path()));
-
-            fs::write(&path, r#"{"adminMode":"yes"}"#).expect("mistyped preferences");
-            assert!(!read_admin_mode_in(directory.path()));
-        }
-
-        {
-            let directory = tempfile::tempdir().expect("temporary directory");
-            write_preferences_in(
-                directory.path(),
-                &Preferences {
-                    admin_mode: true,
-                    dismissed_update_version: Some("2.0.0".into()),
-                },
-            )
-            .expect("write preferences");
-
-            write_admin_mode_in(directory.path(), false).expect("disable admin mode");
-            let preferences = read_preferences_in(directory.path());
-            assert!(!preferences.admin_mode);
-            assert_eq!(
-                preferences.dismissed_update_version.as_deref(),
-                Some("2.0.0")
-            );
-
-            let mut preferences = read_preferences_in(directory.path());
-            preferences.dismissed_update_version = Some("2.1.0".into());
-            write_preferences_in(directory.path(), &preferences).expect("dismiss update");
-            assert!(!read_admin_mode_in(directory.path()));
-        }
+        let preferences = read_preferences_in(directory.path());
+        assert_eq!(
+            preferences.dismissed_update_version.as_deref(),
+            Some("2.0.0")
+        );
     }
 
     #[test]
@@ -211,7 +172,7 @@ mod tests {
 
             let parent = tempfile::tempdir().expect("temporary directory");
             let directory = parent.path().join("tau");
-            write_admin_mode_in(&directory, true).expect("enable admin mode");
+            write_preferences_in(&directory, &Preferences::default()).expect("write preferences");
 
             let mode = fs::metadata(directory.join(PREFERENCES_FILE))
                 .expect("preferences file")

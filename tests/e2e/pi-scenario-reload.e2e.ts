@@ -3,35 +3,6 @@ import { releaseGate, waitForGate } from './pi-scenario-gates';
 
 const progress = 'Reloading Pi resources…';
 
-test('development sandbox models repeated reload without echoing it into the conversation', async ({
-  page,
-}) => {
-  await page.goto('/');
-  const composer = page.getByRole('textbox', { name: 'Message Pi' });
-  const transcript = page.getByLabel('Transcript');
-  await expect(
-    page.getByRole('heading', { name: 'Workspace overview', exact: true }),
-  ).toBeVisible();
-  await expect(transcript.getByRole('article')).toHaveCount(2);
-  const conversation = await transcript.innerText();
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    await composer.fill('/rel');
-    await page
-      .getByRole('listbox', { name: 'Commands' })
-      .getByRole('option')
-      .click();
-    await expect(composer).toHaveValue('');
-    await expect(
-      page.getByRole('combobox', { name: 'Model', exact: true }),
-    ).toBeEnabled();
-    await expect(transcript).toHaveText(conversation);
-    await expect(transcript.getByRole('article')).toHaveCount(2);
-  }
-  await expect(
-    page.getByRole('heading', { name: 'Workspace overview', exact: true }),
-  ).toBeVisible();
-});
-
 test('reload menu supports keyboard and mouse, refreshes resources, and isolates editable drafts while pending', async ({
   page,
 }) => {

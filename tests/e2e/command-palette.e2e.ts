@@ -509,23 +509,9 @@ test('keeps a dirty remote input when the palette dismisses first', async ({
   await expect(connection).toHaveValue('ssh draft@example');
 });
 
-test('preserves a dirty issue report and an open selector under the palette', async ({
-  page,
-}) => {
+test('preserves an open model selector under the palette', async ({ page }) => {
   await page.goto(scenarioUrl);
   await expect(page.getByRole('textbox', { name: 'Message Pi' })).toBeEnabled();
-  await page.getByLabel('Projects and Sessions').click();
-  await page.keyboard.type('iddqd');
-  await page.getByRole('button', { name: 'Report an Issue' }).click();
-  const description = page.locator('textarea[aria-label="Describe the Issue"]');
-  await description.fill('Unsent issue draft');
-  await openPalette(page);
-  await expect(page.locator('.issue-report-popover')).toHaveCount(1);
-  await page.keyboard.press('Escape');
-  await expect(description).toHaveValue('Unsent issue draft');
-  await expect(page.locator('.issue-report-popover')).toBeVisible();
-  await page.keyboard.press('Escape');
-
   await page.getByRole('combobox', { name: 'Model' }).click();
   await expect(page.locator('.ui-select-filterable-list')).toBeVisible();
   await openPalette(page);

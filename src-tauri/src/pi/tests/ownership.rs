@@ -82,10 +82,7 @@ fn frontend_takeover_stops_stale_runtime_before_replacement_starts() {
     let old_child =
         Arc::clone(state.inner.lock().expect("Pi manager").processes["runtime-a"].child());
 
-    let outcome =
-        claim_pi_frontend_inner(&state.inner, "owner-b".into(), 1).expect("replace frontend owner");
-    record_ownership_cleanup(&telemetry, None, &outcome.stopped);
-    telemetry.record_ownership_event("replacement", "success", outcome.stopped.len(), None);
+    claim_pi_frontend_inner(&state.inner, "owner-b".into(), 1).expect("replace frontend owner");
     assert!(old_child
         .lock()
         .expect("old child")
