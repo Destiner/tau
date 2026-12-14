@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import {
   access,
@@ -13,8 +13,9 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 import type {
   SettingsReply,
@@ -27,6 +28,60 @@ const helper = fileURLToPath(
 );
 const timeoutMs = 20_000;
 const maxOutput = 1_000_000;
+const execFileAsync = promisify(execFile);
+const nonExtensionTypes = ['skills', 'prompts', 'themes'] as const;
+
+async function installedSdk(pi: string): Promise<string> {
+  for (let dir = dirname(pi); ; dir = dirname(dir)) {
+    let manifest;
+    try {
+      manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+    } catch {
+      /* The direct CLI may live below the package root. */
+    }
+    if (manifest?.name === '@earendil-works/pi-coding-agent') {
+      assert.equal(manifest.version, '1.10.0');
+      assert.equal(await realpath(resolve(dir, manifest.bin.pi)), pi);
+      const entry = manifest.exports['.'].import;
+      assert.ok(typeof entry === 'string' && entry.startsWith('./'));
+      return pathToFileURL(await realpath(resolve(dir, entry))).href;
+    }
+    if (dirname(dir) === dir)
+      throw new Error('Cannot verify installed Pi SDK.');
+  }
+}
+
+async function effectiveResources(
+  node: string,
+  sdk: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<Record<(typeof nonExtensionTypes)[number], string[]>> {
+  // Use a fresh installed SDK process, not the helper's resource projection.
+  const { stdout } = await execFileAsync(
+    node,
+    [
+      '--input-type=module',
+      '-e',
+      `
+        const { SettingsManager, DefaultPackageManager } = await import(process.argv[1]);
+        const cwd = process.cwd();
+        const agentDir = process.env.PI_CODING_AGENT_DIR;
+        const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+        const manager = new DefaultPackageManager({ cwd, agentDir, settingsManager, commandOutput: 'capture' });
+        manager.getLegacyGlobalNpmInstallPath = () => undefined;
+        const resources = await manager.resolve(() => 'error');
+        if (resources.installFailures.length) throw new Error('Unexpected install failure');
+        console.log(JSON.stringify(Object.fromEntries(['skills', 'prompts', 'themes'].map(type => [
+          type, resources[type].filter(resource => resource.enabled).map(resource => resource.path).sort(),
+        ]))));
+      `,
+      sdk,
+    ],
+    { cwd, env, timeout: timeoutMs, maxBuffer: maxOutput },
+  );
+  return JSON.parse(stdout);
+}
 
 async function executable(name: string): Promise<string> {
   const candidates =
@@ -189,6 +244,7 @@ async function main(): Promise<void> {
     process.env.TAU_NODE_PATH?.trim() ||
       (process.versions.bun ? 'node' : process.execPath),
   );
+  const sdk = await installedSdk(pi);
   const root = await mkdtemp(join(tmpdir(), 'tau-settings-contract-'));
   try {
     const config = join(root, 'config');
@@ -315,6 +371,110 @@ async function main(): Promise<void> {
         join(packageRoot, 'extensions', `${name}.js`),
         'throw new Error("Settings must not execute extensions");\n',
       );
+    // R06: strings honor global filters for resources absent from the manifest;
+    // an object with only an extension filter instead autoloads those directories.
+    for (const name of ['a', 'b']) {
+      await mkdir(join(packageRoot, 'skills', name), { recursive: true });
+      await writeFile(
+        join(packageRoot, 'skills', name, 'SKILL.md'),
+        `---\nname: fixture-${name}\ndescription: Inert contract skill\n---\nFixture\n`,
+      );
+      await mkdir(join(packageRoot, 'prompts'), { recursive: true });
+      await writeFile(join(packageRoot, 'prompts', `${name}.md`), 'Fixture\n');
+      await mkdir(join(packageRoot, 'themes'), { recursive: true });
+      await writeFile(
+        join(packageRoot, 'themes', `${name}.json`),
+        JSON.stringify({ name: `fixture-${name}`, vars: {}, colors: {} }),
+      );
+    }
+    const globalFilters = {
+      skills: [
+        join(packageRoot, 'skills'),
+        `!${join(packageRoot, 'skills/b/**')}`,
+      ],
+      prompts: [
+        join(packageRoot, 'prompts'),
+        `!${join(packageRoot, 'prompts/b.md')}`,
+      ],
+      themes: [
+        join(packageRoot, 'themes'),
+        `!${join(packageRoot, 'themes/b.json')}`,
+      ],
+    };
+    const existingFilters = {
+      source: packageRoot,
+      extensions: ['extensions/*.js'],
+      skills: ['skills/a/SKILL.md'],
+      prompts: [],
+      themes: ['themes/*.json', '!themes/b.json'],
+    };
+    for (const entry of [packageRoot, existingFilters]) {
+      const label =
+        typeof entry === 'string'
+          ? 'string conversion'
+          : 'existing object filters';
+      await writeFile(
+        settingsPath,
+        JSON.stringify({ ...saved, ...globalFilters, packages: [entry] }),
+      );
+      const before = await effectiveResources(node, sdk, cwd, env);
+      assert.deepEqual(
+        before,
+        {
+          skills: [join(packageRoot, 'skills/a/SKILL.md')],
+          prompts:
+            typeof entry === 'string'
+              ? [join(packageRoot, 'prompts/a.md')]
+              : [],
+          themes: [join(packageRoot, 'themes/a.json')],
+        },
+        `R06 ${label}: fixture must exercise effective exclusions.`,
+      );
+      let current = snapshot(await invoke({ kind: 'read' }));
+      const pkg = current.packages.find((p) => p.source === packageRoot)!;
+      assert.equal(pkg.extensions.length, 2);
+      const extension = pkg.extensions[0]!;
+      assert.ok(pkg.extensions.every((e) => e.enabled));
+      for (const enabled of [false, true]) {
+        current = snapshot(
+          await invoke({
+            kind: 'setExtension',
+            targetId: current.targetId,
+            revision: current.revision,
+            package: pkg.id,
+            extension: extension.id,
+            enabled,
+          }),
+        );
+        const extensions = current.packages.find(
+          (p) => p.id === pkg.id,
+        )!.extensions;
+        assert.equal(
+          extensions.find((e) => e.id === extension.id)!.enabled,
+          enabled,
+        );
+        assert.ok(
+          extensions
+            .filter((e) => e.id !== extension.id)
+            .every((e) => e.enabled),
+        );
+        assert.deepEqual(
+          await effectiveResources(node, sdk, cwd, env),
+          before,
+          `R06 ${label}: extension toggle must preserve effective skills, prompts and themes.`,
+        );
+        const persisted = JSON.parse(await readFile(settingsPath, 'utf8'));
+        for (const type of nonExtensionTypes) {
+          assert.deepEqual(persisted[type], globalFilters[type]);
+          if (typeof entry !== 'string')
+            assert.deepEqual(
+              persisted.packages[0][type],
+              entry[type],
+              `R06: existing ${type} filters must remain verbatim.`,
+            );
+        }
+      }
+    }
     const packageEntry = {
       source: packageRoot,
       extensions: [],
@@ -415,13 +575,67 @@ async function main(): Promise<void> {
       }),
     );
     assert.equal(removed.packages.length, 1);
-    const finalSettings = JSON.parse(await readFile(settingsPath, 'utf8'));
+    const finalSettingsText = await readFile(settingsPath, 'utf8');
+    const finalSettings = JSON.parse(finalSettingsText);
     assert.deepEqual(finalSettings.skills, ['preserve.md']);
     assert.ok(finalSettings.extensions.includes('!extensions/*'));
     await assert.rejects(access(sentinel));
     await access(join(packageRoot, 'extensions/a.js'));
+    // R09: first read must initialize an absent override without changing identity
+    // when settings.json is subsequently created by a model write.
+    const freshConfig = join(root, 'absent', 'agent');
+    const freshEnv = { ...env, PI_CODING_AGENT_DIR: freshConfig };
+    await assert.rejects(access(freshConfig));
+    const freshInvoke = (request: SettingsRequest): Promise<SettingsReply> =>
+      run(node, pi, cwd, request, freshEnv);
+    const fresh = snapshot(await freshInvoke({ kind: 'read' }));
+    assert.deepEqual(
+      fresh.errors,
+      {},
+      'R09: absent agent directory must be readable.',
+    );
+    assert.deepEqual(fresh.enabledModels, []);
+    await access(freshConfig);
+    const freshRead = snapshot(await freshInvoke({ kind: 'read' }));
+    assert.equal(
+      freshRead.targetId,
+      fresh.targetId,
+      'R09: first-read target must be stable.',
+    );
+    assert.equal(freshRead.revision, fresh.revision);
+    assert.ok(fresh.models.length > 0);
+    const freshModels = [fresh.models[0]!.key];
+    const freshWrite = snapshot(
+      await freshInvoke({
+        kind: 'setModels',
+        targetId: fresh.targetId,
+        revision: fresh.revision,
+        models: freshModels,
+      }),
+    );
+    assert.equal(
+      freshWrite.targetId,
+      fresh.targetId,
+      'R09: creating settings must not change target.',
+    );
+    assert.deepEqual(freshWrite.enabledModels, freshModels);
+    assert.notEqual(freshWrite.revision, fresh.revision);
+    const freshReadback = snapshot(await freshInvoke({ kind: 'read' }));
+    assert.equal(freshReadback.targetId, fresh.targetId);
+    assert.equal(freshReadback.revision, freshWrite.revision);
+    assert.deepEqual(freshReadback.enabledModels, freshModels);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(freshConfig, 'settings.json'), 'utf8'))
+        .enabledModels,
+      freshModels,
+    );
+    assert.equal(
+      await readFile(settingsPath, 'utf8'),
+      finalSettingsText,
+      'R09: isolated override must not write the other agent directory.',
+    );
     console.log(
-      'Pi settings contract passed: isolated builtin/custom catalogue without command execution, scope preservation/conflicts, readback, package/global extension filters, sibling-safe toggles, and user-owned source removal.',
+      'Pi settings contract passed: isolated builtin/custom catalogue without command execution, scope preservation/conflicts, readback, package/global extension filters, R06 effective mixed-resource preservation, R09 absent-directory stable targets, sibling-safe toggles, and user-owned source removal.',
     );
   } finally {
     await rm(root, { recursive: true, force: true });

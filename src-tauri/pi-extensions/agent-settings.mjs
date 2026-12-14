@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  accessSync,
+  constants,
   existsSync,
+  lstatSync,
+  mkdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -310,6 +314,45 @@ export function preserveScope(previous, requested, models) {
   return requested;
 }
 
+// Create only genuinely absent components, anchored to a checked physical parent.
+function initializeAgentDirectory(path) {
+  try {
+    const physical = realpathSync(path);
+    if (!statSync(physical).isDirectory()) throw 'conflict';
+    accessSync(physical, constants.R_OK | constants.X_OK);
+    return physical;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw 'conflict';
+  }
+  try {
+    lstatSync(path); // A dangling symlink is not a missing directory.
+    throw 'conflict';
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw 'conflict';
+  }
+  const parent = initializeAgentDirectory(dirname(path));
+  const before = statSync(parent);
+  const verifyParent = () => {
+    const current = statSync(parent);
+    if (
+      realpathSync(dirname(path)) !== parent ||
+      current.dev !== before.dev ||
+      current.ino !== before.ino
+    )
+      throw 'conflict';
+  };
+  try {
+    verifyParent();
+    const physical = join(parent, basename(path));
+    mkdirSync(physical);
+    verifyParent();
+    if (realpathSync(path) !== physical) throw 'conflict';
+    return physical;
+  } catch {
+    throw 'conflict';
+  }
+}
+
 export async function createBoundary({
   launcher,
   node,
@@ -326,18 +369,23 @@ export async function createBoundary({
 }) {
   const install = installation ?? installationFor(launcher, node);
   if (!isAbsolute(agentDir) || !isAbsolute(cwd)) throw 'unsupported';
-  const canonical = realpathSync(agentDir);
+  if (install.identity() !== install.fingerprint) throw 'conflict';
+  const canonical = initializeAgentDirectory(agentDir);
   const stat = statSync(canonical);
   const targetId = id(install.fingerprint, canonical, stat.dev, stat.ino);
   const verifyTarget = () => {
-    const current = statSync(realpathSync(agentDir));
-    if (
-      install.identity() !== install.fingerprint ||
-      realpathSync(agentDir) !== canonical ||
-      current.dev !== stat.dev ||
-      current.ino !== stat.ino
-    )
+    try {
+      const current = statSync(realpathSync(agentDir));
+      if (
+        install.identity() !== install.fingerprint ||
+        realpathSync(agentDir) !== canonical ||
+        current.dev !== stat.dev ||
+        current.ino !== stat.ino
+      )
+        throw 'conflict';
+    } catch {
       throw 'conflict';
+    }
   };
   const sdk = injected ?? (await import(pathToFileURL(install.sdk).href));
   if (
@@ -404,13 +452,17 @@ export async function createBoundary({
   );
   // SDK 1.10 can fall back to `npm root -g` during listing. Disable that command-only
   // legacy lookup; managed installs and local/git paths still use Pi's resolver.
-  const manager = new sdk.DefaultPackageManager({
-    cwd,
-    agentDir: canonical,
-    settingsManager: settings,
-    commandOutput: 'capture',
-  });
-  manager.getLegacyGlobalNpmInstallPath = () => undefined;
+  const packageManager = (settingsManager) => {
+    const instance = new sdk.DefaultPackageManager({
+      cwd,
+      agentDir: canonical,
+      settingsManager,
+      commandOutput: 'capture',
+    });
+    instance.getLegacyGlobalNpmInstallPath = () => undefined;
+    return instance;
+  };
+  const manager = packageManager(settings);
   const flush = async () => {
     let failed = false;
     try {
@@ -556,7 +608,14 @@ export async function createBoundary({
     return { providers, models };
   }
   let resources = [];
+  let resolvedResources;
   let configured = [];
+  const nonExtensionTypes = ['skills', 'prompts', 'themes'];
+  const effectiveResources = (resolved, type) =>
+    (resolved[type] ?? [])
+      .filter((r) => r.enabled)
+      .map((r) => r.path)
+      .sort();
   async function packages() {
     resources = [];
     const global = json(join(canonical, 'settings.json'));
@@ -570,7 +629,8 @@ export async function createBoundary({
         : p.source,
     );
     if (new Set(identities).size !== identities.length) throw 'unsupported';
-    resources = (await manager.resolve(async () => 'skip')).extensions.filter(
+    resolvedResources = await manager.resolve(async () => 'skip');
+    resources = resolvedResources.extensions.filter(
       (r) => r.metadata.scope === 'user',
     );
     const entries = configured.map((p) => {
@@ -1137,6 +1197,24 @@ export async function createBoundary({
         if ((typeof p === 'string' ? p : p.source) !== selected.source)
           return p;
         const object = typeof p === 'string' ? { source: p } : { ...p };
+        if (typeof p === 'string') {
+          // String packages obey manifest-wide resource selection. Object entries
+          // fall back to convention directories for omitted types in SDK 1.10.
+          for (const type of nonExtensionTypes) {
+            if (!Array.isArray(resolvedResources[type])) throw 'unsupported';
+            object[type] = resolvedResources[type]
+              .filter(
+                (r) =>
+                  r.enabled && inside(resource.metadata.packageRoot, r.path),
+              )
+              .map((r) => {
+                const rel = relative(resource.metadata.packageRoot, r.path);
+                if (!inside(resource.metadata.packageRoot, r.path))
+                  throw 'unsupported';
+                return rel.split(sep).join('/');
+              });
+          }
+        }
         const rel = relative(resource.metadata.packageRoot, resource.path)
           .split(sep)
           .join('/');
@@ -1161,6 +1239,27 @@ export async function createBoundary({
             : [...clean, `${request.enabled ? '+' : '-'}${rel}`];
         return object;
       });
+      const candidateSettings = new Proxy(settings, {
+        get(target, key) {
+          if (key === 'getGlobalSettings')
+            return () => ({
+              ...settings.getGlobalSettings(),
+              packages: updated,
+            });
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      const candidate = await packageManager(candidateSettings).resolve(
+        async () => 'skip',
+      );
+      for (const type of nonExtensionTypes)
+        if (
+          JSON.stringify(effectiveResources(candidate, type)) !==
+          JSON.stringify(effectiveResources(resolvedResources, type))
+        )
+          throw 'unsupported';
+      guard();
       settings.setPackages(updated);
       await flush();
       const after = await packages();
@@ -1353,6 +1452,6 @@ export async function runCli() {
 }
 if (
   process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
 )
   await runCli();

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
+  renameSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -74,7 +77,8 @@ async function fixture(t, options = {}) {
   const root = temporary(t);
   const agentDir = join(root, 'agent');
   const cwd = join(root, 'project');
-  mkdirSync(agentDir);
+  if (!options.missingAgentDir) mkdirSync(agentDir);
+  if (options.initializeAgent) options.initializeAgent(agentDir);
   mkdirSync(cwd);
   const path = (name) => join(agentDir, name);
   for (const [name, value] of Object.entries(options.files ?? {}))
@@ -148,6 +152,7 @@ async function fixture(t, options = {}) {
       assert.equal(config.cwd, cwd);
       assert.equal(config.agentDir, agentDir);
       assert.equal(config.commandOutput, 'capture');
+      this.settingsManager = config.settingsManager;
     }
     listConfiguredPackages() {
       return options.packages ?? [];
@@ -174,9 +179,9 @@ async function fixture(t, options = {}) {
           }
           return { ...resource, enabled };
         }
-        const entry = (getSettings().packages ?? []).find(
-          (p) => p.source === resource.metadata.source,
-        );
+        const entry = (
+          this.settingsManager.getGlobalSettings().packages ?? []
+        ).find((p) => p.source === resource.metadata.source);
         if (!entry || !Array.isArray(entry.extensions)) return { ...resource };
         const rel = relative(
           resource.metadata.packageRoot,
@@ -195,7 +200,20 @@ async function fixture(t, options = {}) {
         }
         return { ...resource, enabled };
       });
-      return { extensions };
+      return {
+        extensions,
+        ...Object.fromEntries(
+          ['skills', 'prompts', 'themes'].map((type) => [
+            type,
+            options.resolveOther
+              ? options.resolveOther(
+                  type,
+                  this.settingsManager.getGlobalSettings(),
+                )
+              : [],
+          ]),
+        ),
+      };
     }
     async update(source) {
       calls.update.push(source);
@@ -803,6 +821,55 @@ test('extension toggles preserve sibling filters and never execute plugin files'
   }
 });
 
+test('string conversion preserves effective resources and rejects unsafe SDK resolution before writing', async (t) => {
+  for (const unsafe of [false, true]) {
+    const packageRoot = temporary(t);
+    const source = 'npm:mixed';
+    put(join(packageRoot, 'package.json'), { version: '1.0.0' });
+    for (const name of ['a.js', 'b.js'])
+      put(join(packageRoot, name), '// inert');
+    const original = { packages: [source] };
+    const metadata = { scope: 'user', origin: 'package', source, packageRoot };
+    const f = await fixture(t, {
+      files: { 'settings.json': original },
+      packages: [{ source, scope: 'user', installedPath: packageRoot }],
+      resources: ['a.js', 'b.js'].map((name) => ({
+        path: join(packageRoot, name),
+        enabled: true,
+        metadata,
+      })),
+      resolveOther(type, settings) {
+        const entry = settings.packages[0];
+        return ['keep', 'unrelated'].map((name) => ({
+          path: join(packageRoot, type, name),
+          metadata,
+          enabled:
+            typeof entry === 'string'
+              ? name === 'keep'
+              : unsafe || entry[type].includes(`${type}/${name}`),
+        }));
+      },
+    });
+    const pkg = (await f.boundary.snapshot()).packages[0];
+    const toggle = () =>
+      f.request({
+        kind: 'setExtension',
+        package: pkg.id,
+        extension: pkg.extensions[0].id,
+        enabled: false,
+      });
+    if (unsafe) {
+      await rejectsCode(toggle(), 'unsupported');
+      assert.deepEqual(get(f.path('settings.json')), original);
+    } else {
+      await toggle();
+      const saved = get(f.path('settings.json')).packages[0];
+      for (const type of ['skills', 'prompts', 'themes'])
+        assert.deepEqual(saved[type], [`${type}/keep`]);
+    }
+  }
+});
+
 test('external credential metadata and malformed credential shapes are conservative', async (t) => {
   for (const credential of [
     { type: 'api_key', key: '$ENV_KEY' },
@@ -1076,6 +1143,86 @@ test('MCP SDK sign-in uses private browser/manual callbacks and Pi token storage
       .status,
     'none',
   );
+});
+
+test('missing agent directory is initialized with stable identity and rejects replacement', async (t) => {
+  const f = await fixture(t, { missingAgentDir: true });
+  assert.ok(existsSync(dirname(f.path('settings.json'))));
+  const before = await f.boundary.snapshot();
+  assert.deepEqual(before.errors, {});
+  const after = await f.request({ kind: 'setModels', models: ['demo/one'] });
+  assert.equal(after.targetId, before.targetId);
+  assert.deepEqual(after.enabledModels, ['demo/one']);
+  assert.equal((await f.boundary.snapshot()).targetId, before.targetId);
+  const agent = dirname(f.path('settings.json'));
+  renameSync(agent, `${agent}-old`);
+  mkdirSync(agent);
+  await rejectsCode(f.boundary.snapshot(), 'conflict');
+  assert.equal(existsSync(f.path('settings.json')), false);
+});
+
+test('initialization rejects dangling links, files and inaccessible directories', async (t) => {
+  let inaccessible;
+  try {
+    for (const initializeAgent of [
+      (path) => symlinkSync(`${path}-absent`, path),
+      (path) => writeFileSync(path, ''),
+      ...(process.getuid?.() === 0
+        ? []
+        : [
+            (path) => {
+              mkdirSync(path);
+              inaccessible = path;
+              chmodSync(path, 0);
+            },
+          ]),
+    ])
+      await rejectsCode(
+        fixture(t, { missingAgentDir: true, initializeAgent }),
+        'conflict',
+      );
+  } finally {
+    if (inaccessible) chmodSync(inaccessible, 0o700);
+  }
+});
+
+test('helper executes when its argv path traverses a symlinked temporary root', (t) => {
+  const installation = installed(t);
+  const root = temporary(t);
+  const physical = join(root, 'physical');
+  const alias = join(root, 'alias');
+  mkdirSync(physical);
+  symlinkSync(physical, alias);
+  put(
+    join(physical, 'agent-settings.mjs'),
+    readFileSync(new URL('./agent-settings.mjs', import.meta.url), 'utf8'),
+  );
+  const child = spawnSync(
+    process.execPath,
+    [
+      join(alias, 'agent-settings.mjs'),
+      installation.launcher,
+      process.execPath,
+    ],
+    {
+      cwd: root,
+      input: '{"kind":"read"}\n',
+      encoding: 'utf8',
+      timeout: 10000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: root,
+        PI_CODING_AGENT_DIR: physical,
+      },
+    },
+  );
+  assert.equal(child.error, undefined);
+  assert.equal(child.stderr, '');
+  assert.deepEqual(JSON.parse(child.stdout), {
+    kind: 'error',
+    error: { code: 'failed' },
+  });
+  assert.ok(child.stdout.endsWith('\n'));
 });
 
 test('private SDK stdout/stderr and exception text cannot escape helper JSONL', (t) => {
