@@ -378,12 +378,38 @@ test.describe('desktop agent settings', () => {
     await expect(review).toBeChecked();
     await review.uncheck();
     await expect(review).not.toBeChecked();
+    const confirmation = packages.getByRole('group', {
+      name: 'Confirm Update',
+    });
+    for (const name of ['Update', 'Update All']) {
+      await packages.getByRole('button', { name, exact: true }).click();
+      await expect(confirmation).toContainText(
+        'Sample Tools (npm:sample-tools)',
+      );
+      await confirmation
+        .getByRole('button', { name: 'No', exact: true })
+        .click();
+      await expect(confirmation).toHaveCount(0);
+      await expect(
+        packages.getByText('npm:sample-tools · 1.0.0', { exact: true }),
+      ).toBeVisible();
+      expect(
+        (await calls(page)).filter((call) => call.kind === 'updatePackages'),
+      ).toHaveLength(0);
+    }
     await packages.getByRole('button', { name: 'Update', exact: true }).click();
+    await confirmation
+      .getByRole('button', { name: 'Yes', exact: true })
+      .click();
     await expect(
       packages.getByText('npm:sample-tools · 1.1.0', { exact: true }),
     ).toBeVisible();
     await packages
       .getByRole('button', { name: 'Update All', exact: true })
+      .click();
+    await expect(confirmation).toContainText('Sample Tools (npm:sample-tools)');
+    await confirmation
+      .getByRole('button', { name: 'Yes', exact: true })
       .click();
     await expect(
       packages.getByText('npm:sample-tools · 1.1.0', { exact: true }),
