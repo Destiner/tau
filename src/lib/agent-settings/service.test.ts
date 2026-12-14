@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { piOwnerArgs } from '../pi/ownership';
 import { invokeTraced } from '../telemetry';
 
 import { agentSettingsService, settingsRequest } from './service';
@@ -58,7 +59,8 @@ describe('agent settings private protocol projection', () => {
       expect(invokeTraced).toHaveBeenCalledExactlyOnceWith(
         'agent_settings_request',
         {
-          ownerId: 'owner',
+          ...piOwnerArgs(),
+          settingsId: 'owner',
           request,
         },
       );
@@ -79,7 +81,8 @@ describe('agent settings private protocol projection', () => {
     expect(invokeTraced).toHaveBeenCalledExactlyOnceWith(
       'agent_settings_request',
       {
-        ownerId: 'owner',
+        ...piOwnerArgs(),
+        settingsId: 'owner',
         request: { kind: 'read' },
       },
     );
@@ -128,6 +131,33 @@ describe('agent settings private protocol projection', () => {
 });
 
 describe('agent settings traced native boundary', () => {
+  it('reopens with a fresh settings identity without reclaiming Pi', async () => {
+    await agentSettingsService.request('first-open', { kind: 'read' });
+    await agentSettingsService.close('first-open');
+    await agentSettingsService.request('second-open', { kind: 'read' });
+    expect(vi.mocked(invokeTraced).mock.calls).toEqual([
+      [
+        'agent_settings_request',
+        {
+          ...piOwnerArgs(),
+          settingsId: 'first-open',
+          request: { kind: 'read' },
+        },
+      ],
+      ['agent_settings_close', { ...piOwnerArgs(), settingsId: 'first-open' }],
+      [
+        'agent_settings_request',
+        {
+          ...piOwnerArgs(),
+          settingsId: 'second-open',
+          request: { kind: 'read' },
+        },
+      ],
+    ]);
+    expect(piOwnerArgs().ownerId).not.toBe('first-open');
+    expect(piOwnerArgs().ownerId).not.toBe('second-open');
+  });
+
   it('uses dedicated commands and exact owner/operation identities for authentication and teardown', async () => {
     const state = { state: 'waiting' };
     vi.mocked(invokeTraced).mockResolvedValueOnce(state);
@@ -145,19 +175,23 @@ describe('agent settings traced native boundary', () => {
     expect(vi.mocked(invokeTraced).mock.calls).toEqual([
       [
         'agent_settings_auth_poll',
-        { ownerId: 'owner', operationId: 'operation' },
+        { ...piOwnerArgs(), settingsId: 'owner', operationId: 'operation' },
       ],
       [
         'agent_settings_auth_reply',
         {
-          ownerId: 'owner',
+          ...piOwnerArgs(),
+          settingsId: 'owner',
           operationId: 'operation',
           promptId: 'prompt',
           value: 'fixture-reply-secret',
         },
       ],
-      ['agent_settings_cancel', { ownerId: 'owner', operationId: 'operation' }],
-      ['agent_settings_close', { ownerId: 'owner' }],
+      [
+        'agent_settings_cancel',
+        { ...piOwnerArgs(), settingsId: 'owner', operationId: 'operation' },
+      ],
+      ['agent_settings_close', { ...piOwnerArgs(), settingsId: 'owner' }],
     ]);
   });
 

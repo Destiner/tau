@@ -10,6 +10,7 @@ import type {
 type SafeCall = {
   command: string;
   ownerId?: string;
+  settingsId?: string;
   args: string[];
   fields: string[];
   kind?: SettingsRequest['kind'];
@@ -20,6 +21,7 @@ type SafeCall = {
 interface SettingsMock {
   snapshot: SettingsSnapshot;
   calls: SafeCall[];
+  claims: number;
   home: boolean;
   remote: boolean;
   failRead: boolean;
@@ -52,6 +54,7 @@ export default async function installAgentSettingsMock(
       delayRead: false,
       delayMutation: false,
       calls: [],
+      claims: 0,
       releaseReads: (): void => {},
       releaseMutation: (): void => {},
       snapshot: {
@@ -174,6 +177,8 @@ export default async function installAgentSettingsMock(
     let auth: SettingsAuthState = { state: 'working' };
     let authTarget: { provider: string } | { server: string } | undefined;
     let authNumber = 0;
+    let claimedOwner: unknown;
+    const settings = new Map<string, { owner: unknown; operation?: string }>();
     let internals: Internals;
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       configurable: true,
@@ -192,6 +197,7 @@ export default async function installAgentSettingsMock(
                 mock.calls.push({
                   command,
                   ownerId: args.ownerId as string | undefined,
+                  settingsId: args.settingsId as string | undefined,
                   args: Object.keys(args).sort(),
                   fields: Object.keys(request ?? {}).sort(),
                   kind: request?.kind,
@@ -205,7 +211,30 @@ export default async function installAgentSettingsMock(
                     ? { packages: [...request.packages] }
                     : {}),
                 });
-                if (command === 'agent_settings_close') return null;
+                if (!claimedOwner || args.ownerId !== claimedOwner)
+                  throw new Error('Settings requires the claimed Pi owner');
+                const settingsId = args.settingsId;
+                if (typeof settingsId !== 'string' || !settingsId)
+                  throw new Error('Settings requires a per-open identity');
+                if (command === 'agent_settings_request') {
+                  if (!settings.has(settingsId))
+                    settings.set(settingsId, { owner: claimedOwner });
+                }
+                const lifetime = settings.get(settingsId);
+                if (!lifetime || lifetime.owner !== claimedOwner)
+                  throw new Error('Stale settings lifetime');
+                const active = (): boolean =>
+                  settings.get(settingsId) === lifetime &&
+                  lifetime.owner === claimedOwner;
+                if (command === 'agent_settings_close') {
+                  settings.delete(settingsId);
+                  return null;
+                }
+                if (
+                  command !== 'agent_settings_request' &&
+                  args.operationId !== lifetime.operation
+                )
+                  throw new Error('Stale settings operation');
                 if (command === 'agent_settings_cancel') {
                   auth = { state: 'error', error: { code: 'cancelled' } };
                   return null;
@@ -235,6 +264,8 @@ export default async function installAgentSettingsMock(
                     await new Promise<void>((resolve) =>
                       readReleases.push(resolve),
                     );
+                  if (!active())
+                    return { kind: 'error', error: { code: 'cancelled' } };
                   return mock.failRead
                     ? { kind: 'error', error: { code: 'unavailable' } }
                     : reply;
@@ -248,6 +279,8 @@ export default async function installAgentSettingsMock(
                   await new Promise<void>((resolve) => {
                     mock.releaseMutation = resolve;
                   });
+                if (!active())
+                  return { kind: 'error', error: { code: 'cancelled' } };
                 if (mock.failMutation)
                   return { kind: 'error', error: { code: 'failed' } };
                 switch (request.kind) {
@@ -266,9 +299,10 @@ export default async function installAgentSettingsMock(
                           secret: true,
                         },
                       };
+                      lifetime.operation = `auth-${++authNumber}`;
                       return {
                         kind: 'auth',
-                        operationId: `auth-${++authNumber}`,
+                        operationId: lifetime.operation,
                         auth: clone(auth),
                       };
                     }
@@ -292,9 +326,10 @@ export default async function installAgentSettingsMock(
                         secret: true,
                       },
                     };
+                    lifetime.operation = `auth-${++authNumber}`;
                     return {
                       kind: 'auth',
-                      operationId: `auth-${++authNumber}`,
+                      operationId: lifetime.operation,
                       auth: clone(auth),
                     };
                   case 'mcpLogout':
@@ -331,6 +366,10 @@ export default async function installAgentSettingsMock(
                 return snapshotReply();
               }
               const result = await sandboxInvoke(command, args);
+              if (command === 'claim_pi_frontend') {
+                claimedOwner = args.ownerId;
+                mock.claims++;
+              }
               if (command === 'load_workspace') {
                 const workspace = result as {
                   projects: Array<{

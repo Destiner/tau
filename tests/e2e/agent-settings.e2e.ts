@@ -102,16 +102,66 @@ test.describe('desktop agent settings', () => {
       }
       const reads = (await calls(page)).filter((call) => call.kind === 'read');
       expect(reads).toHaveLength(4);
-      expect(new Set(reads.map((call) => call.ownerId)).size).toBe(4);
+      expect(await page.evaluate(() => window.__tauSettingsMock.claims)).toBe(
+        1,
+      );
+      expect(new Set(reads.map((call) => call.ownerId)).size).toBe(1);
+      expect(new Set(reads.map((call) => call.settingsId)).size).toBe(4);
+      for (const read of reads) expect(read.settingsId).not.toBe(read.ownerId);
       for (const call of reads) {
         expect(call.args.filter((key) => key !== 'telemetryContext')).toEqual([
           'ownerId',
           'request',
+          'settingsId',
         ]);
         expect(call.fields).toEqual(['kind']);
       }
     });
   }
+
+  test('settings bridge rejects an unclaimed owner and cross-open auth identities', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await open(page);
+    const provider = dialog(page).locator('[data-provider-id="account"]');
+    await provider
+      .getByRole('button', { name: 'Sign In', exact: true })
+      .click();
+    await expect(provider.getByLabel('Authorization Code')).toBeVisible();
+    const rejected = await page.evaluate(async () => {
+      const internals = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (command: string, args: unknown) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      const login = window.__tauSettingsMock.calls.find(
+        (call) => call.kind === 'providerLogin',
+      )!;
+      const attempts = [
+        { ownerId: login.settingsId, settingsId: login.settingsId },
+        { ownerId: login.ownerId, settingsId: 'another-open' },
+        {
+          ownerId: login.ownerId,
+          settingsId: login.settingsId,
+          operationId: 'another-operation',
+        },
+      ];
+      return Promise.all(
+        attempts.map(async (args) => {
+          try {
+            await internals.invoke('agent_settings_auth_poll', args);
+            return false;
+          } catch {
+            return true;
+          }
+        }),
+      );
+    });
+    expect(rejected).toEqual([true, true, true]);
+  });
 
   test('masked API key saves and removes inline; Escape dismisses the editor before the dialog and restores the draft', async ({
     page,

@@ -1,3 +1,4 @@
+import { piOwnerArgs } from '../pi/ownership';
 import { invokeTraced } from '../telemetry';
 
 import type {
@@ -67,21 +68,35 @@ function settingsRequest(request: SettingsRequest): SettingsRequest {
 const agentSettingsService: SettingsService = {
   request: (ownerId, request) =>
     invokeTraced('agent_settings_request', {
-      ownerId,
+      ...piOwnerArgs(),
+      settingsId: ownerId,
       request: settingsRequest(request),
     }),
   poll: (ownerId, operationId) =>
-    invokeTraced('agent_settings_auth_poll', { ownerId, operationId }),
+    invokeTraced('agent_settings_auth_poll', {
+      ...piOwnerArgs(),
+      settingsId: ownerId,
+      operationId,
+    }),
   reply: (ownerId, operationId, promptId, value) =>
     invokeTraced('agent_settings_auth_reply', {
-      ownerId,
+      ...piOwnerArgs(),
+      settingsId: ownerId,
       operationId,
       promptId,
       value,
     }),
   cancel: (ownerId, operationId) =>
-    invokeTraced('agent_settings_cancel', { ownerId, operationId }),
-  close: (ownerId) => invokeTraced('agent_settings_close', { ownerId }),
+    invokeTraced('agent_settings_cancel', {
+      ...piOwnerArgs(),
+      settingsId: ownerId,
+      operationId,
+    }),
+  close: (ownerId) =>
+    invokeTraced('agent_settings_close', {
+      ...piOwnerArgs(),
+      settingsId: ownerId,
+    }),
 };
 
 export {
