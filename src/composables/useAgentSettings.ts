@@ -87,6 +87,7 @@ function useAgentSettings(
   const loading = ref(false);
   const error = ref('');
   let owner: string | null = null;
+  let teardown: Promise<void> | undefined;
   let generation = 0;
   let readSequence = 0;
   let writes = 0;
@@ -109,6 +110,7 @@ function useAgentSettings(
         : { kind: request.kind },
     );
   }
+  const operationRuns = new WeakMap<SettingsOperation, symbol>();
   let authEpoch = 0;
   const valid = (id: string, epoch: number): boolean =>
     owner === id && generation === epoch;
@@ -146,38 +148,7 @@ function useAgentSettings(
       }
       if (reply.kind !== 'snapshot') throw new Error('read');
       accept(reply.snapshot);
-      const capabilityFailed = (key: string): boolean =>
-        key === 'models'
-          ? Boolean(reply.snapshot.errors.scope || reply.snapshot.errors.models)
-          : Boolean(
-              reply.snapshot.errors[
-                key.startsWith('provider:')
-                  ? 'providers'
-                  : key.startsWith('mcp:')
-                    ? 'mcp'
-                    : 'packages'
-              ],
-            );
-      for (const [key, request] of unconfirmed) {
-        if (operations[key]?.pending || capabilityFailed(key)) continue;
-        if (request.kind === 'setModels') {
-          if (
-            !reply.snapshot.errors.scope &&
-            JSON.stringify(reply.snapshot.enabledModels) ===
-              JSON.stringify(request.models)
-          )
-            events.scopeSaved?.([...reply.snapshot.enabledModels]);
-        } else {
-          events.resourcesChanged?.();
-        }
-        unconfirmed.delete(key);
-      }
-      for (const [key, operation] of Object.entries(operations)) {
-        if (!operation.pending && !capabilityFailed(key)) {
-          operation.uncertain = false;
-          operation.error = '';
-        }
-      }
+      reconcile(reply.snapshot);
     } catch {
       if (valid(id, epoch) && sequence === readSequence)
         error.value = 'Settings could not be read. Try again.';
@@ -185,7 +156,37 @@ function useAgentSettings(
       if (valid(id, epoch) && sequence === readSequence) loading.value = false;
     }
   }
+  function reconcile(next: SettingsSnapshot): void {
+    const capabilityFailed = (key: string): boolean =>
+      key === 'models'
+        ? Boolean(next.errors.scope || next.errors.models)
+        : Boolean(
+            next.errors[
+              key.startsWith('provider:')
+                ? 'providers'
+                : key.startsWith('mcp:')
+                  ? 'mcp'
+                  : 'packages'
+            ],
+          );
+    for (const [key, request] of unconfirmed) {
+      if (operations[key]?.pending || capabilityFailed(key)) continue;
+      if (request.kind === 'setModels') {
+        events.scopeSaved?.([...next.enabledModels]);
+      } else {
+        events.resourcesChanged?.();
+      }
+      unconfirmed.delete(key);
+    }
+    for (const [key, operation] of Object.entries(operations)) {
+      if (!operation.pending && !capabilityFailed(key)) {
+        operation.uncertain = false;
+        operation.error = '';
+      }
+    }
+  }
   async function open(): Promise<void> {
+    if (teardown) await teardown;
     if (owner) return;
     owner = crypto.randomUUID();
     generation++;
@@ -206,13 +207,29 @@ function useAgentSettings(
     cancelling = null;
     submittedPrompt = null;
     reconcileReply = false;
-    unconfirmed.clear();
     tail = Promise.resolve();
     for (const key of Object.keys(operations)) delete operations[key];
-    if (id)
-      void bounded(service.close(id), READ_MS).catch(() => {
-        /* Native teardown also bounds owner lifetime. */
-      });
+    if (id) {
+      teardown = (async (): Promise<void> => {
+        try {
+          await bounded(service.close(id), READ_MS);
+          if (!unconfirmed.size) return;
+          // Read only after the old helper has stopped; never replay a mutation.
+          const reconciliationId = crypto.randomUUID();
+          try {
+            const reply = await bounded(
+              service.request(reconciliationId, { kind: 'read' }),
+              READ_MS,
+            );
+            if (reply.kind === 'snapshot') reconcile(reply.snapshot);
+          } finally {
+            await bounded(service.close(reconciliationId), READ_MS);
+          }
+        } catch {
+          // Keep uncertain writes for the next successful Settings read.
+        }
+      })();
+    }
   }
   async function mutate(
     key: string,
@@ -230,6 +247,8 @@ function useAgentSettings(
     const id = owner,
       epoch = generation;
     const operation = op(key);
+    const run = Symbol();
+    operationRuns.set(operation, run);
     operation.pending = true;
     operation.error = '';
     const previous = tail;
@@ -252,6 +271,7 @@ function useAgentSettings(
       writes++;
       readSequence++;
       loading.value = false;
+      rememberUnconfirmed(key, request);
       const reply = await bounded(
         service.request(id, {
           ...request,
@@ -263,11 +283,14 @@ function useAgentSettings(
       if (!valid(id, epoch)) return false;
       let next: SettingsSnapshot;
       if (reply.kind === 'error') {
-        operation.uncertain = ['conflict', 'unconfirmed', 'timeout'].includes(
-          reply.error.code,
-        );
+        operation.uncertain = [
+          'conflict',
+          'unconfirmed',
+          'timeout',
+          'cancelled',
+        ].includes(reply.error.code);
         operation.error = copy(key, reply.error);
-        if (operation.uncertain) rememberUnconfirmed(key, request);
+        if (!operation.uncertain) unconfirmed.delete(key);
         return false;
       }
       if (reply.kind === 'auth') {
@@ -299,10 +322,13 @@ function useAgentSettings(
         auth.value = null;
         if (state.state === 'error') {
           operation.error = copy(key, state.error);
-          operation.uncertain = ['unconfirmed', 'timeout', 'conflict'].includes(
-            state.error.code,
-          );
-          if (operation.uncertain) rememberUnconfirmed(key, request);
+          operation.uncertain = [
+            'unconfirmed',
+            'timeout',
+            'conflict',
+            'cancelled',
+          ].includes(state.error.code);
+          if (!operation.uncertain) unconfirmed.delete(key);
           return false;
         }
         if (state.state !== 'done') throw new Error('auth');
@@ -372,6 +398,7 @@ function useAgentSettings(
         rememberUnconfirmed(key, request);
         return false;
       }
+      unconfirmed.delete(key);
       if (request.kind === 'setModels')
         events.scopeSaved?.([...next.enabledModels]);
       if (
@@ -402,7 +429,12 @@ function useAgentSettings(
       }
       return false;
     } finally {
-      if (valid(id, epoch) && cancelling !== key) operation.pending = false;
+      if (
+        valid(id, epoch) &&
+        cancelling !== key &&
+        operationRuns.get(operation) === run
+      )
+        operation.pending = false;
       release();
     }
   }
@@ -460,7 +492,8 @@ function useAgentSettings(
     authEpoch++;
     auth.value = null;
     const operation = op(active.key);
-    operation.error = 'Sign-in was cancelled. You can try again.';
+    operation.uncertain = true;
+    operation.error = 'Checking the saved state after cancellation.';
     try {
       await bounded(service.cancel(id, active.operationId), READ_MS);
     } catch {
@@ -468,16 +501,12 @@ function useAgentSettings(
         operation.uncertain = true;
         operation.error =
           'Cancellation could not be verified. Check the saved state.';
-        unconfirmed.set(active.key, {
-          kind: active.key.startsWith('provider:')
-            ? 'providerLogout'
-            : 'mcpLogout',
-        });
       }
     } finally {
       if (valid(id, epoch)) {
         cancelling = null;
         operation.pending = false;
+        await refresh();
       }
     }
   }

@@ -199,7 +199,7 @@ describe('agent settings ownership and mutations', () => {
     store.close();
   });
 
-  it('drops a late mutation and its callbacks after close/reopen', async () => {
+  it('reconciles a dismissed mutation without accepting its late result', async () => {
     const { store, service, events } = fixture();
     await store.open();
     const old = deferred<SettingsReply>();
@@ -207,13 +207,61 @@ describe('agent settings ownership and mutations', () => {
     const mutation = store.mutate('models', modelChange());
     await flush();
     store.close();
-    service.request.mockResolvedValueOnce(saved('new-owner'));
+    service.request.mockResolvedValue(saved('new-owner'));
     await store.open();
     old.resolve(saved('old-owner'));
     expect(await mutation).toBe(false);
     expect(store.snapshot.value?.revision).toBe('new-owner');
     expect(store.operations).toEqual({});
+    expect(events.scopeSaved).toHaveBeenCalledExactlyOnceWith(['fixture/old']);
+    store.close();
+  });
+
+  it('reconciles committed scope after teardown even without reopening', async () => {
+    const { store, service, events } = fixture();
+    await store.open();
+    const write = deferred<SettingsReply>();
+    service.request.mockReturnValueOnce(write.promise);
+    const mutation = store.mutate('models', modelChange());
+    await flush();
+    const stopped = deferred<void>();
+    service.close.mockReturnValueOnce(stopped.promise);
+    store.close();
+    service.request.mockResolvedValue(saved('committed', [...models.models]));
+    await flush();
     expect(events.scopeSaved).not.toHaveBeenCalled();
+    expect(service.request).toHaveBeenCalledTimes(2);
+    stopped.resolve(undefined);
+    await flush();
+    expect(events.scopeSaved).toHaveBeenCalledExactlyOnceWith(models.models);
+    expect(store.snapshot.value).toBeNull();
+    expect(
+      service.request.mock.calls.map(([, request]) => request.kind),
+    ).toEqual(['read', 'setModels', 'read']);
+    write.resolve(saved('late'));
+    expect(await mutation).toBe(false);
+    expect(events.scopeSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps dismissed writes for recovery if background readback fails', async () => {
+    const { store, service, events } = fixture();
+    await store.open();
+    const write = deferred<SettingsReply>();
+    service.request.mockReturnValueOnce(write.promise);
+    const mutation = store.mutate('models', modelChange());
+    await flush();
+    service.request.mockRejectedValueOnce(new Error('offline'));
+    store.close();
+    await flush();
+    expect(events.scopeSaved).not.toHaveBeenCalled();
+    service.request.mockResolvedValueOnce(
+      saved('recovered', [...models.models]),
+    );
+    await store.open();
+    expect(events.scopeSaved).toHaveBeenCalledExactlyOnceWith(models.models);
+    expect(store.snapshot.value?.revision).toBe('recovered');
+    write.resolve(saved('late'));
+    await mutation;
     store.close();
   });
 
@@ -471,11 +519,38 @@ describe('agent settings authentication', () => {
     expect(store.snapshot.value?.revision).toBe('r1');
     expect(store.operations['provider:fixture']).toMatchObject({
       pending: false,
-      error: 'Sign-in was cancelled. You can try again.',
+      error: '',
+      uncertain: false,
     });
-    expect(events.resourcesChanged).not.toHaveBeenCalled();
+    expect(events.resourcesChanged).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1000);
     expect(service.poll).toHaveBeenCalledTimes(1);
+    store.close();
+  });
+
+  it('reads back interrupted setup before a new mutation and does not let its old loop clear pending', async () => {
+    const { store, service, events, mutation } = await authenticating();
+    service.cancel.mockRejectedValueOnce({ code: 'unconfirmed' });
+    service.request.mockResolvedValueOnce(saved('setup-wrote-device-id'));
+    await store.cancelAuth();
+    expect(store.snapshot.value?.revision).toBe('setup-wrote-device-id');
+    expect(events.resourcesChanged).toHaveBeenCalledOnce();
+    const secondWrite = deferred<SettingsReply>();
+    service.request.mockReturnValueOnce(secondWrite.promise);
+    const second = store.mutate('provider:fixture', {
+      kind: 'providerLogin',
+      provider: 'fixture',
+      method: 'oauth',
+    });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(await mutation).toBe(false);
+    expect(service.request.mock.lastCall?.[1]).toMatchObject({
+      revision: 'setup-wrote-device-id',
+      kind: 'providerLogin',
+    });
+    expect(store.operations['provider:fixture']?.pending).toBe(true);
+    secondWrite.resolve(saved('connected'));
+    expect(await second).toBe(true);
     store.close();
   });
 
@@ -564,6 +639,7 @@ describe('agent settings authentication', () => {
     service.cancel.mockRejectedValueOnce(
       new Error('fixture-secret raw cancel'),
     );
+    service.request.mockRejectedValueOnce(new Error('fixture-secret read'));
     await store.cancelAuth();
     expect(store.operations['provider:fixture']).toMatchObject({
       uncertain: true,
@@ -581,13 +657,13 @@ describe('agent settings authentication', () => {
     service.poll.mockReturnValueOnce(poll.promise);
     await vi.advanceTimersByTimeAsync(350);
     store.close();
-    service.request.mockResolvedValueOnce(saved('new-owner'));
+    service.request.mockResolvedValue(saved('new-owner'));
     await store.open();
     poll.resolve({ state: 'done', snapshot: snapshot('old-owner') });
     expect(await mutation).toBe(false);
     expect(store.snapshot.value?.revision).toBe('new-owner');
     expect(store.auth.value).toBeNull();
-    expect(events.resourcesChanged).not.toHaveBeenCalled();
+    expect(events.resourcesChanged).toHaveBeenCalledOnce();
     store.close();
   });
 });
