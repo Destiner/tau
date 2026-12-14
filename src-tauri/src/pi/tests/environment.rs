@@ -2,17 +2,15 @@ use super::*;
 
 #[test]
 fn session_arguments_keep_new_and_resumed_sessions() {
-    {
-        let mut fresh = Command::new("pi");
-        configure_session_arguments(&mut fresh, None, None);
-        assert_eq!(fresh.get_args().count(), 0);
-        let mut resumed = Command::new("pi");
-        configure_session_arguments(&mut resumed, None, Some("/real/pi/saved.jsonl"));
-        assert_eq!(
-            resumed.get_args().collect::<Vec<_>>(),
-            vec![OsStr::new("--session"), OsStr::new("/real/pi/saved.jsonl")]
-        );
-    }
+    let mut fresh = Command::new("pi");
+    configure_session_arguments(&mut fresh, None, None);
+    assert_eq!(fresh.get_args().count(), 0);
+    let mut resumed = Command::new("pi");
+    configure_session_arguments(&mut resumed, None, Some("/real/pi/saved.jsonl"));
+    assert_eq!(
+        resumed.get_args().collect::<Vec<_>>(),
+        vec![OsStr::new("--session"), OsStr::new("/real/pi/saved.jsonl")]
+    );
 }
 
 #[test]
