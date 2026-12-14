@@ -119,7 +119,10 @@ const browserUrl = computed(() => {
   }
 });
 watch(
-  () => [auth.value?.operationId, interaction.value?.id],
+  [
+    (): string | undefined => auth.value?.operationId,
+    (): string | undefined => interaction.value?.id,
+  ],
   () => {
     answer.value = '';
     error.value = '';

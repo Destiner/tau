@@ -33,7 +33,11 @@
         </div>
         <div class="actions row-actions">
           <template
-            v-if="provider.status === 'none' || provider.status === 'external'"
+            v-if="
+              provider.status === 'none' ||
+              provider.status === 'external' ||
+              provider.status === 'unknown'
+            "
           >
             <UiButton
               v-for="method in provider.methods.filter(
@@ -57,7 +61,7 @@
             @click="() => askRemoval(provider.id)"
           />
           <UiButton
-            v-else-if="provider.status === 'unknown'"
+            v-if="provider.status === 'unknown'"
             label="Check State"
             :tooltip="false"
             :disabled="blocked(provider.id)"

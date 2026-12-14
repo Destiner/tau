@@ -509,13 +509,13 @@ async function checkState(): Promise<void> {
       checkFailed.value = true;
       return;
     }
-    const retained = [...draft.value];
+    const retained = dirty.value || failed.value ? [...draft.value] : null;
     if (snapshot.targetId !== targetId.value) {
       checkFailed.value = true;
       return;
     }
     adopt(snapshot);
-    draft.value = retained;
+    if (retained) draft.value = retained;
     failed.value = dirty.value;
     unknown.value = false;
     checkFailed.value = false;

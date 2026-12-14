@@ -135,6 +135,26 @@ describe('AuthInteraction', () => {
       expect(html).toContain(kind === 'input' ? 'Continue' : 'Yes');
     },
   );
+  it('preserves the answer and local error across identical sign-in polls', async () => {
+    const page = setup(prompt('1'));
+    page.api.answer = 'unfinished answer';
+    page.api.error = 'Answer could not be sent.';
+    for (let poll = 0; poll < 3; poll++) {
+      page.auth.value = {
+        key: 'provider:p',
+        operationId: 'op',
+        state: { state: 'waiting', interaction: prompt('1') },
+      };
+      await nextTick();
+      expect(page.api.answer).toBe('unfinished answer');
+      expect(page.api.error).toBe('Answer could not be sent.');
+    }
+    await page.api.submitAnswer();
+    expect(page.store.replyAuth).toHaveBeenCalledExactlyOnceWith(
+      '1',
+      'unfinished answer',
+    );
+  });
   it('clears the private answer on prompt or operation change, cancel and unmount', async () => {
     const page = setup(prompt('1'));
     page.api.answer = 'secret';

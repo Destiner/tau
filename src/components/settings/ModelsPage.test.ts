@@ -64,10 +64,12 @@ async function flush(): Promise<void> {
   await Promise.resolve();
   await nextTick();
 }
-function setup(enabled?: string[]) {
+function setup(enabled?: string[], scopeError = false) {
   vi.stubGlobal('HTMLElement', class {});
   vi.stubGlobal('document', { activeElement: null, getElementById: vi.fn() });
-  const state = ref(snapshot(enabled));
+  const initial = snapshot(enabled);
+  if (scopeError) initial.errors.scope = { code: 'invalidConfig' };
+  const state = ref(initial);
   const operations = reactive<
     Record<
       string,
@@ -123,6 +125,8 @@ function setup(enabled?: string[]) {
     dismiss: () => void;
     replaceRules: () => void;
     recover: () => void;
+    checkState: () => void;
+    dirty: boolean;
   };
   async function act(action: () => void): Promise<void> {
     action();
@@ -193,6 +197,24 @@ describe('ModelsPage', () => {
     page.writes[0]!.finish(true);
     await flush();
   });
+
+  it.each([
+    ['canonical', ['a/same'], ['Alpha']],
+    ['legacy', ['a/*', 'missing/model'], ['a/*', 'missing/model']],
+  ])(
+    'adopts recovered %s scope without retaining an unedited fallback',
+    async (_kind, recovered, expected) => {
+      const page = setup([], true);
+      page.refresh.mockImplementation(async () => {
+        page.state.value = snapshot(recovered);
+      });
+      await page.act(page.api.checkState);
+      expect(page.shortlist()).toEqual(expected);
+      expect(page.api.dirty).toBe(false);
+      expect(page.mutate).not.toHaveBeenCalled();
+      expect(page.api.locked).toBe(_kind === 'legacy');
+    },
+  );
 
   it('never replays a dirty shortlist against a different target', async () => {
     const page = setup();

@@ -1,6 +1,14 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- inferred test fixtures */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createRenderer, nextTick, reactive, ref, ssrContextKey } from 'vue';
+import {
+  createRenderer,
+  createSSRApp,
+  nextTick,
+  reactive,
+  ref,
+  ssrContextKey,
+} from 'vue';
+import { renderToString } from 'vue/server-renderer';
 
 import type { AgentSettingsStore } from '../../composables/useAgentSettings';
 import type { SettingsSnapshot } from '../../lib/agent-settings/types';
@@ -71,16 +79,48 @@ function setup() {
       setupState: {
         keyDraft: string;
         keyProvider: string | null;
-        connect: (id: string, method: string, kind: 'apiKey') => void;
+        connect: (id: string, method: string, kind: 'apiKey' | 'oauth') => void;
         close: () => void;
         saveKey: () => Promise<void>;
         recover: (id: string) => Promise<void>;
       };
     }
   ).setupState;
-  return { api, mutate };
+  return { api, mutate, store, snapshot };
 }
 describe('ProvidersPage credentials', () => {
+  it('offers available login methods for unknown credentials without resolving them', async () => {
+    const page = setup();
+    page.snapshot.value!.providers[0] = {
+      id: 'p',
+      name: 'Provider',
+      status: 'unknown',
+      methods: [
+        { id: 'key', label: 'Key', kind: 'apiKey' },
+        { id: 'account', label: 'Sign In', kind: 'oauth' },
+      ],
+    };
+    const html = await renderToString(
+      createSSRApp(ProvidersPage, { store: page.store }),
+    );
+    expect(html).toContain('Unknown');
+    expect(html).toContain('Use API Key');
+    expect(html).toContain('Sign In');
+    expect(html).toContain('Check State');
+    expect(html).not.toContain('Sign Out');
+    expect(page.mutate).not.toHaveBeenCalled();
+    expect(page.store.refresh).not.toHaveBeenCalled();
+    page.api.connect('p', 'key', 'apiKey');
+    expect(page.api.keyProvider).toBe('p');
+    expect(page.mutate).not.toHaveBeenCalled();
+    page.api.close();
+    page.api.connect('p', 'account', 'oauth');
+    expect(page.mutate).toHaveBeenCalledExactlyOnceWith('provider:p', {
+      kind: 'providerLogin',
+      provider: 'p',
+      method: 'account',
+    });
+  });
   it('clears the private key on cancel and successful save', async () => {
     const { api, mutate } = setup();
     api.connect('p', 'key', 'apiKey');

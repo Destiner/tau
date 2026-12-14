@@ -19,10 +19,42 @@
           unavailable ||
           updatingAll ||
           !eligible.length ||
-          Boolean(confirmation)
+          Boolean(confirmation || updateConfirmation)
         "
-        @click="updateAll"
+        @click="askUpdateAll"
       />
+    </div>
+    <div
+      v-if="updateConfirmation"
+      class="inline-confirmation"
+      role="group"
+      aria-label="Confirm Update"
+    >
+      <p>
+        Updating packages may execute third-party code. Update these packages?
+      </p>
+      <ul>
+        <li
+          v-for="item in updateConfirmation"
+          :key="item.id"
+        >
+          {{ item.name }} ({{ item.source }})
+        </li>
+      </ul>
+      <div class="actions">
+        <UiButton
+          label="Yes"
+          :tooltip="false"
+          variant="primary"
+          @click="confirmUpdate"
+        />
+        <UiButton
+          label="No"
+          :tooltip="false"
+          variant="ghost"
+          @click="close"
+        />
+      </div>
     </div>
     <div
       v-if="unavailable"
@@ -78,14 +110,12 @@
                 v-if="canUpdate(item)"
                 label="Update"
                 :tooltip="false"
-                :disabled="blocked(item.id) || confirmation === item.id"
-                @click="
-                  () =>
-                    run(item.id, {
-                      kind: 'updatePackages',
-                      packages: [item.id],
-                    })
+                :disabled="
+                  blocked(item.id) ||
+                  Boolean(confirmation || updateConfirmation) ||
+                  updatingAll
                 "
+                @click="() => askUpdate([item])"
               /><UiButton
                 label="Remove"
                 :tooltip="false"
@@ -193,6 +223,7 @@ const query = ref('');
 const expanded = ref<Record<string, boolean>>({});
 const pendingExtensions = ref<Record<string, Record<string, boolean>>>({});
 const confirmation = ref<string | null>(null);
+const updateConfirmation = ref<SettingsPackage[] | null>(null);
 const updatingAll = ref(false);
 const retries = new Map<string, SettingsMutation>();
 let origin: HTMLElement | null = null;
@@ -206,6 +237,7 @@ watch(
   () => {
     generation++;
     confirmation.value = null;
+    updateConfirmation.value = null;
     pendingExtensions.value = {};
     retries.clear();
   },
@@ -271,6 +303,7 @@ async function run(id: string, request: SettingsMutation): Promise<boolean> {
   }
 }
 function askRemoval(id: string): void {
+  if (updateConfirmation.value || updatingAll.value) return;
   origin =
     document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -282,15 +315,46 @@ function askRemoval(id: string): void {
       ?.focus(),
   );
 }
+function askUpdateAll(): void {
+  askUpdate(eligible.value);
+}
+function askUpdate(items: SettingsPackage[]): void {
+  if (
+    !mounted ||
+    updatingAll.value ||
+    confirmation.value ||
+    updateConfirmation.value ||
+    unavailable.value
+  )
+    return;
+  const candidates = items.filter(
+    (item) => canUpdate(item) && !blocked(item.id),
+  );
+  if (!candidates.length) return;
+  origin =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  updateConfirmation.value = candidates.map((item) => ({ ...item }));
+  void nextTick(() =>
+    root.value
+      ?.querySelector<HTMLElement>('[aria-label="Confirm Update"] button')
+      ?.focus(),
+  );
+}
 function close(): void {
   confirmation.value = null;
+  updateConfirmation.value = null;
   void nextTick(() => {
     if (origin?.isConnected && !origin.matches(':disabled')) origin.focus();
     else root.value?.querySelector<HTMLElement>('.package-disclosure')?.focus();
   });
 }
 function dismiss(): boolean {
-  if (!confirmation.value || operation(confirmation.value)?.pending)
+  if (
+    !updateConfirmation.value &&
+    (!confirmation.value || operation(confirmation.value)?.pending)
+  )
     return false;
   close();
   return true;
@@ -298,11 +362,31 @@ function dismiss(): boolean {
 async function remove(id: string): Promise<void> {
   if (await run(id, { kind: 'removePackage', package: id })) close();
 }
-async function updateAll(): Promise<void> {
+async function confirmUpdate(): Promise<void> {
+  const items = updateConfirmation.value;
+  if (!items) return;
+  const ids = items
+    .filter((item) => {
+      const current = props.store.snapshot.value?.packages.find(
+        (candidate) => candidate.id === item.id,
+      );
+      return (
+        current &&
+        current.source === item.source &&
+        current.name === item.name &&
+        canUpdate(current) &&
+        !blocked(current.id)
+      );
+    })
+    .map((item) => item.id);
+  close();
+  await updateAll(ids);
+}
+async function updateAll(confirmedIds?: string[]): Promise<void> {
   if (!mounted || updatingAll.value || confirmation.value || unavailable.value)
     return;
   const epoch = generation;
-  const ids = eligible.value.map((item) => item.id);
+  const ids = confirmedIds ?? eligible.value.map((item) => item.id);
   updatingAll.value = true;
   try {
     // Each package owns its result, so retries cannot replay completed updates.
@@ -319,7 +403,16 @@ async function recover(id: string): Promise<void> {
   if (operation(id)?.uncertain) await props.store.refresh();
   else {
     const request = retries.get(id);
-    if (request && (await run(id, request)) && request.kind === 'removePackage')
+    if (request?.kind === 'updatePackages') {
+      const item = props.store.snapshot.value?.packages.find(
+        (item) => item.id === id,
+      );
+      if (item) askUpdate([item]);
+    } else if (
+      request &&
+      (await run(id, request)) &&
+      request.kind === 'removePackage'
+    )
       close();
   }
 }
