@@ -1,3 +1,4 @@
+use gpui_kit::base::ElementExt;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -428,6 +429,24 @@ impl Tau {
                     .with_priority(1),
                 );
             }
+        }
+        if let Some(index) = ui
+            .chips
+            .iter()
+            .position(|chip| chip.focus.is_focused(window))
+        {
+            let scroll = ui.rail.clone();
+            let width = scroll.bounds().size.width;
+            let item = queue.rail_index(index);
+            let focus = ui.chips[index].focus.clone();
+            // The platform can resize after the focus reveal has already been
+            // consumed in the previous, wider viewport. Don't pin wheel scroll.
+            rail = rail.on_prepaint(move |bounds, window, _| {
+                if focus.is_focused(window) && bounds.size.width != width {
+                    scroll.scroll_to_item(item);
+                    window.request_animation_frame();
+                }
+            });
         }
         row = row.child(rail);
         if !view.queue_feedback.is_empty() || view.queue_busy {

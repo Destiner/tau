@@ -93,6 +93,7 @@ export default async function checkWorkflows(
       await expect('id:retry', { disabled: null });
       await expect('id:composer', null);
       await run('key f8');
+      await expect('id:retry', { label: 'Retry', disabled: null });
       await run('click id:retry');
       await expect('id:retry', { label: 'Retrying…', disabled: true });
       await expect('id:send', null);
@@ -111,6 +112,9 @@ export default async function checkWorkflows(
     await expect('id:empty-workspace', { label: 'No projects yet' });
     await expect('id:composer', null);
     await expect('id:sidebar-resize', null);
+    await expect('id:workspace-dialog');
+    await run('key escape');
+    await expect('id:workspace-dialog', null);
     await run('click id:commands');
     await expect('id:search', { focused: true });
     await expect('role:button label:"Quit Tau"');
