@@ -96,8 +96,7 @@ impl Tau {
                 .id("settings-catalogue")
                 .test_support()
                 .h(height)
-                .flex_shrink_0()
-                .min_h(px(100.))
+                .min_h_0()
                 .max_h(height)
                 .child(
                     div()
@@ -118,9 +117,10 @@ impl Tau {
             .test_support()
             .flex()
             .flex_col()
+            // Inline save errors take space above the list. Its measured viewport
+            // must shrink too, or End can land behind the dialog's clip.
             .h(height)
-            .flex_shrink_0()
-            .min_h(px(100.))
+            .min_h_0()
             .min_w_0()
             .max_h(height)
             .overflow_hidden()

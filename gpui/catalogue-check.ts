@@ -160,6 +160,30 @@ try {
       await expect(model(0), null);
       await expect('id:settings-empty role:status');
       await expect('id:settings-search', { focused: true });
+
+      stage =
+        'last model remains visible above the compact dialog edge on save failure';
+      await run('resize 640 420');
+      await run('key secondary-a backspace');
+      await expect(model(0), { disabled: null });
+      await run('key f7');
+      await click(driver, model(0));
+      await expect('role:alert within=settings-dialog');
+      await run('key secondary-f');
+      await expect('id:settings-search', { focused: true });
+      await run('key down');
+      await expect(model(0), { focused: true });
+      await run('key end');
+      await expect(model(23), { focused: true });
+      const [dialog] = await run('find id:settings-dialog');
+      const [compact] = await run('find id:settings-catalogue');
+      const [bottom] = await run('find ' + model(23));
+      assert(dialog && compact && bottom);
+      const edge = compact.bounds.y + compact.bounds.height;
+      assert(edge <= dialog.bounds.y + dialog.bounds.height - 12);
+      assert(bottom.bounds.y + bottom.bounds.height <= edge + 1);
+      await click(driver, 'role:button label:"Retry" within=settings-dialog');
+      await expect('role:alert within=settings-dialog', null);
       await run('key escape');
       await expect('id:settings-dialog', null);
       await expect('id:composer', { focused: true });
