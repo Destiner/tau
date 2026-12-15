@@ -173,12 +173,21 @@ async function main(): Promise<void> {
             launchCount,
             'Quit replayed a runtime',
           );
-          stage = 'bounded driver quit and process-group cleanup';
-          // withDriver issues driver quit, checks exit/group cleanup and has a watchdog.
+          stage = 'reopen unsafe quit after Escape';
+          await driver.run('key secondary-q');
+          await driver.expect('id:quit-confirmation', { label: 'Quit Tau?' });
+          await driver.expect('id:quit-cancel', { focused: true });
+          await driver.expect('id:quit-confirm', { label: 'Quit Anyway' });
+          assert.deepEqual(await checkpoint(path), previous);
+          stage =
+            'explicit Quit Anyway and bounded successful process-group exit';
+          // The isolated exit mode focuses and activates this confirmation,
+          // then checks clean exit and no survivors under the existing watchdog.
         },
         45000,
+        'quit-anyway',
       );
-      stage = 'committed bytes survive cleanup without replay';
+      stage = 'committed bytes survive explicit quit without replay';
       assert.deepEqual(await checkpoint(path), previous);
       await privateDirectory(blocked);
       assert.equal(submissions, 0);
@@ -191,7 +200,7 @@ async function main(): Promise<void> {
 try {
   await main();
   console.log(
-    'ok quit failure: private settled draft, unsafe save, no Restart, unchanged bytes and no replay',
+    'ok quit failure: unsafe save, Escape, explicit confirmation, clean exit, unchanged bytes and no replay',
   );
 } catch {
   // Never print raw errors, child logs, environment, fixture paths or payloads.

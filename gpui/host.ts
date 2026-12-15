@@ -27,6 +27,7 @@ let receive: ((event: PiBridgeEvent) => void) | undefined;
 let blocked = false;
 let closing = false;
 let sealed = false;
+let checkpointing = false;
 const localWork = new Set<Promise<unknown>>();
 const mutations = new Set([
   'import_project',
@@ -222,7 +223,7 @@ function read(line: string): void {
     if (item.ok) request.resolve(item.value);
     else request.reject(item.value);
   } else if ('event' in item && count === 2 && receive) {
-    receive(item.event);
+    if (!checkpointing) receive(item.event);
   } else if (
     'action' in item &&
     count === 3 &&
@@ -279,7 +280,14 @@ async function finish(ordered: boolean): Promise<void> {
   try {
     // Dispatch may enqueue a second registry write after its first reply.
     while (localWork.size) await Promise.all(localWork);
+    // Keep the bridge open through helper close and any read-only reconciliation.
+    if (ordered) await session.drainSettings();
+    // Freeze incoming Pi events before the final snapshot. A turn still in
+    // flight is uncertain; never let a late delivery change just one store.
+    checkpointing = true;
+    while (localWork.size) await Promise.all(localWork);
     await attachmentStore?.stop();
+    while (localWork.size) await Promise.all(localWork);
     if (ordered) drafts = captureDrafts();
   } finally {
     sealed = true;

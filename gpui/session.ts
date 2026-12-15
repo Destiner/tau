@@ -458,6 +458,7 @@ function createSession(scenario?: string, native?: NativeTransport) {
     view,
     dispatch,
     initialize: tau.initialize,
+    drainSettings: settings.dispose,
     async resumeActive(): Promise<void> {
       const project = tau.activeProject.value;
       const controller = tau.activeController.value;

@@ -455,6 +455,49 @@ async function packageRetryChecks(): Promise<void> {
   controller.dispose();
 }
 
+async function drainChecks(): Promise<void> {
+  for (const alreadyClosed of [true, false]) {
+    const sandbox = createSandboxSettings();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let closes = 0;
+    let writes = 0;
+    const controller = createSettingsController(true, () => 'fixture-target', {
+      ...sandbox.service,
+      async close(owner) {
+        closes++;
+        await gate;
+        await sandbox.service.close(owner);
+      },
+      async request(owner, request) {
+        if (request.kind === 'setModels') writes++;
+        return sandbox.service.request(owner, request);
+      },
+    });
+    await action(controller, 'open');
+    if (alreadyClosed) await action(controller, 'close');
+    const queued = alreadyClosed
+      ? undefined
+      : action(controller, 'model-toggle', { id: 'sample/model-2' });
+    let drained = false;
+    const finished = Promise.resolve(controller.dispose()).then(() => {
+      drained = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(closes, 1);
+    assert.equal(writes, 0);
+    assert.equal(drained, false);
+    release();
+    await Promise.all([queued, finished]);
+    assert.equal(writes, 0);
+    assert.equal(drained, true);
+    assert.equal(controller.view.value.open, false);
+  }
+}
+
+await drainChecks();
 await providerChecks();
 await packageRetryChecks();
 await recoveryChecks();

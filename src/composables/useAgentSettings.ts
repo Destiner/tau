@@ -67,7 +67,7 @@ interface AgentSettingsStore {
   loading: Ref<boolean>;
   error: Ref<string>;
   open(): Promise<void>;
-  close(): void;
+  close(): Promise<void>;
   refresh(): Promise<void>;
   mutate(key: string, request: SettingsMutation): Promise<boolean>;
   replyAuth(promptId: string, value: string): Promise<void>;
@@ -182,7 +182,7 @@ function useAgentSettings(
     snapshot.value = null;
     await refresh();
   }
-  function close(): void {
+  function close(): Promise<void> {
     const id = owner;
     owner = null;
     generation++;
@@ -219,6 +219,7 @@ function useAgentSettings(
         }
       })();
     }
+    return teardown ?? Promise.resolve();
   }
   async function mutate(
     key: string,

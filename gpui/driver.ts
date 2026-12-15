@@ -124,8 +124,9 @@ async function openWindow(
   env: NodeJS.ProcessEnv,
   check?: (driver: Driver) => Promise<void>,
   timeout = 30000,
-  exit: boolean | 'shortcut' = false,
+  exit: boolean | 'shortcut' | 'quit-anyway' = false,
 ): Promise<void> {
+  if (exit === 'quit-anyway') assert.equal(env.TAU_GPUI_RUNTIME, 'isolated');
   const app = spawn(join(target, 'debug', 'tau-gpui-spike'), [], {
     env,
     detached: true,
@@ -174,7 +175,22 @@ async function openWindow(
         return;
       }
       // A successful quit may close stdout before acknowledging the key.
-      if (exit === 'shortcut') app.stdin.write('key secondary-q\n');
+      if (exit === 'quit-anyway') {
+        // Only the blocked-save canary opts in, with its confirmation reopened.
+        await driver.expect('id:feedback-dialog', {
+          label: 'Session Host Stopped',
+        });
+        await driver.expect('id:restart-host', null);
+        await driver.expect('id:quit-confirmation', { label: 'Quit Tau?' });
+        await driver.expect('id:quit-cancel', { focused: true });
+        await driver.expect('id:quit-confirm', {
+          label: 'Quit Anyway',
+          disabled: null,
+        });
+        await driver.run('key tab');
+        await driver.expect('id:quit-confirm', { focused: true });
+        app.stdin.write('key enter\n');
+      } else if (exit === 'shortcut') app.stdin.write('key secondary-q\n');
       else await driver.run('quit');
     }
     const [code] = await closed;
@@ -193,7 +209,7 @@ async function withDriver(
   env: NodeJS.ProcessEnv,
   check: (driver: Driver) => Promise<void>,
   timeout?: number,
-  exit: boolean | 'shortcut' = false,
+  exit: boolean | 'shortcut' | 'quit-anyway' = false,
 ): Promise<void> {
   await openWindow(
     { ...env, GPUI_KIT_DRIVER: 'stdin', GPUI_KIT_DRIVER_SIZE: '1100x740' },

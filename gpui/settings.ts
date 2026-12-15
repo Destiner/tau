@@ -147,7 +147,7 @@ function createSettings(
 ): {
   view: ComputedRef<SettingsView>;
   dispatch(action: SettingsAction): Promise<void>;
-  dispose(): void;
+  dispose(): Promise<void>;
 } {
   return createSettingsController(
     native,
@@ -416,14 +416,14 @@ function createSettingsController(
       sandboxControls: !native,
     };
   });
-  function finishClose(): void {
+  function finishClose(): Promise<void> {
     open.value = false;
     token.value = '';
     confirmation.value = null;
     retries.clear();
     sources = [];
     updating.value = false;
-    store.close();
+    return store.close();
   }
   async function save(): Promise<void> {
     if (!view.value.canSave) return;
@@ -823,10 +823,10 @@ function createSettingsController(
         break;
     }
   }
-  function dispose(): void {
+  function dispose(): Promise<void> {
     disposed = true;
     stop();
-    finishClose();
+    return finishClose();
   }
   return { view, dispatch, dispose };
 }
