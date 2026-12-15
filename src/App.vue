@@ -44,14 +44,17 @@
             :disabled="firstRunProjectMenuOpen || projectActionsDisabled"
           />
         </span>
-        <UiButton
+        <UiIconButton
           v-if="!isIosTarget"
           label="Settings"
-          :tooltip="false"
-          variant="ghost"
+          size="md"
+          variant="fill"
+          :tooltip="{ shortcut: 'Mod+,', side: 'bottom' }"
           :disabled="!commands.discover('app.settings', context())?.available"
           @click="handleSettings"
-        />
+        >
+          <UiIcon name="gear" />
+        </UiIconButton>
         <UiIconButton
           label="Open Command Palette"
           size="md"

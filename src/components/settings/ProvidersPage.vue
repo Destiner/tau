@@ -17,134 +17,132 @@
         @click="store.refresh"
       />
     </div>
-    <div
-      v-for="provider in store.snapshot.value?.providers ?? []"
-      :key="provider.id"
-      class="provider-group"
-      :data-provider-id="provider.id"
+    <template
+      v-for="group in groups"
+      :key="group.title"
     >
+      <h2 v-if="group.title">{{ group.title }}</h2>
       <div
-        class="provider-row"
-        :aria-busy="operation(provider.id)?.pending || undefined"
+        v-for="provider in group.providers"
+        :key="provider.id"
+        class="provider-group"
+        :data-provider-id="provider.id"
       >
-        <div class="provider-identity">
-          <span class="provider-name">{{ provider.name }}</span
-          ><span class="connection-type">{{ statuses[provider.status] }}</span>
-        </div>
-        <div class="actions row-actions">
-          <template
-            v-if="
-              provider.status === 'none' ||
-              provider.status === 'external' ||
-              provider.status === 'unknown'
-            "
-          >
+        <div
+          class="provider-row"
+          :aria-busy="operation(provider.id)?.pending || undefined"
+        >
+          <span class="provider-name">{{ provider.name }}</span>
+          <div class="actions row-actions">
+            <template
+              v-if="
+                provider.status === 'none' ||
+                provider.status === 'external' ||
+                provider.status === 'unknown'
+              "
+            >
+              <UiButton
+                v-for="method in provider.methods.filter(
+                  (method) =>
+                    provider.status !== 'external' || method.kind === 'apiKey',
+                )"
+                :key="method.id"
+                :label="method.kind === 'apiKey' ? 'Use API Key' : method.label"
+                :tooltip="false"
+                :disabled="blocked(provider.id)"
+                @click="() => connect(provider.id, method.id, method.kind)"
+              />
+            </template>
             <UiButton
-              v-for="method in provider.methods.filter(
-                (method) =>
-                  provider.status !== 'external' || method.kind === 'apiKey',
-              )"
-              :key="method.id"
-              :label="method.kind === 'apiKey' ? 'Use API Key' : method.label"
+              v-else-if="
+                provider.status === 'apiKey' || provider.status === 'oauth'
+              "
+              :label="
+                provider.status === 'oauth' ? 'Sign Out' : 'Remove API Key'
+              "
               :tooltip="false"
               :disabled="blocked(provider.id)"
-              @click="() => connect(provider.id, method.id, method.kind)"
+              @click="() => askRemoval(provider.id)"
             />
-          </template>
+          </div>
+        </div>
+        <div
+          v-if="confirmation === provider.id"
+          class="provider-detail inline-confirmation"
+          role="group"
+          aria-label="Confirm Removal"
+        >
+          <span>{{
+            provider.status === 'oauth' ? 'Sign out?' : 'Remove API key?'
+          }}</span>
+          <div class="actions">
+            <UiButton
+              label="Yes"
+              :tooltip="false"
+              :disabled="blocked(provider.id)"
+              @click="() => remove(provider.id)"
+            />
+            <UiButton
+              label="No"
+              :tooltip="false"
+              :disabled="operation(provider.id)?.pending"
+              @click="close"
+            />
+          </div>
+        </div>
+        <form
+          v-if="keyProvider === provider.id"
+          class="provider-detail key-form"
+          @submit.prevent="saveKey"
+        >
+          <label :for="keyInputId">API Key</label>
+          <UiInput
+            :id="keyInputId"
+            v-model="keyDraft"
+            type="password"
+            autocomplete="off"
+            :spellcheck="false"
+            :disabled="operation(provider.id)?.pending"
+          />
+          <div class="actions">
+            <UiButton
+              label="Save"
+              :tooltip="false"
+              variant="primary"
+              type="submit"
+              :disabled="blocked(provider.id) || !keyDraft.trim()"
+            />
+            <UiButton
+              label="Cancel"
+              :tooltip="false"
+              variant="ghost"
+              :disabled="operation(provider.id)?.pending"
+              @click="close"
+            />
+          </div>
+        </form>
+        <AuthInteraction
+          v-if="store.auth.value?.key === `provider:${provider.id}`"
+          :store="store"
+        />
+        <div
+          v-if="operation(provider.id)?.error"
+          class="feedback"
+          role="alert"
+        >
+          <span>{{ operation(provider.id)?.error }}</span>
           <UiButton
-            v-else-if="
-              provider.status === 'apiKey' || provider.status === 'oauth'
+            :label="operation(provider.id)?.uncertain ? 'Refresh' : 'Retry'"
+            :tooltip="false"
+            :disabled="
+              operation(provider.id)?.pending ||
+              Boolean(store.snapshot.value?.errors.providers)
             "
-            :label="provider.status === 'oauth' ? 'Sign Out' : 'Remove'"
-            :tooltip="false"
-            :disabled="blocked(provider.id)"
-            @click="() => askRemoval(provider.id)"
-          />
-          <UiButton
-            v-if="provider.status === 'unknown'"
-            label="Check State"
-            :tooltip="false"
-            :disabled="blocked(provider.id)"
-            @click="store.refresh"
+            @click="() => recover(provider.id)"
           />
         </div>
       </div>
-      <div
-        v-if="confirmation === provider.id"
-        class="provider-detail inline-confirmation"
-        role="group"
-        aria-label="Confirm Removal"
-      >
-        <span>{{
-          provider.status === 'oauth' ? 'Sign out?' : 'Remove API key?'
-        }}</span>
-        <div class="actions">
-          <UiButton
-            label="Yes"
-            :tooltip="false"
-            :disabled="blocked(provider.id)"
-            @click="() => remove(provider.id)"
-          />
-          <UiButton
-            label="No"
-            :tooltip="false"
-            :disabled="operation(provider.id)?.pending"
-            @click="close"
-          />
-        </div>
-      </div>
-      <form
-        v-if="keyProvider === provider.id"
-        class="provider-detail key-form"
-        @submit.prevent="saveKey"
-      >
-        <label :for="keyInputId">API Key</label>
-        <UiInput
-          :id="keyInputId"
-          v-model="keyDraft"
-          type="password"
-          autocomplete="off"
-          :spellcheck="false"
-          :disabled="operation(provider.id)?.pending"
-        />
-        <div class="actions">
-          <UiButton
-            label="Save"
-            :tooltip="false"
-            variant="primary"
-            type="submit"
-            :disabled="blocked(provider.id) || !keyDraft.trim()"
-          />
-          <UiButton
-            label="Cancel"
-            :tooltip="false"
-            variant="ghost"
-            :disabled="operation(provider.id)?.pending"
-            @click="close"
-          />
-        </div>
-      </form>
-      <AuthInteraction
-        v-if="store.auth.value?.key === `provider:${provider.id}`"
-        :store="store"
-      />
-      <div
-        v-if="operation(provider.id)?.error"
-        class="feedback"
-        role="alert"
-      >
-        <span>{{ operation(provider.id)?.error }}</span>
-        <UiButton
-          :label="operation(provider.id)?.uncertain ? 'Check State' : 'Retry'"
-          :tooltip="false"
-          :disabled="
-            operation(provider.id)?.pending ||
-            Boolean(store.snapshot.value?.errors.providers)
-          "
-          @click="() => recover(provider.id)"
-        />
-      </div>
-    </div>
+    </template>
     <p
       v-if="
         store.snapshot.value &&
@@ -159,10 +157,11 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue';
 
 import type { AgentSettingsStore } from '../../composables/useAgentSettings';
 import type { SettingsMutation } from '../../lib/agent-settings/service';
+import type { SettingsProvider } from '../../lib/agent-settings/types';
 import UiButton from '../ui/UiButton.vue';
 import UiInput from '../ui/UiInput.vue';
 
@@ -194,13 +193,19 @@ watch(
   },
   { flush: 'sync' },
 );
-const statuses = {
-  none: 'Not connected',
-  apiKey: 'API key',
-  oauth: 'Account',
-  external: 'External',
-  unknown: 'Unknown',
-};
+const groups = computed(() => {
+  const configured: SettingsProvider[] = [];
+  const others: SettingsProvider[] = [];
+  for (const provider of props.store.snapshot.value?.providers ?? []) {
+    if (provider.status === 'unknown' || provider.status === 'none')
+      others.push(provider);
+    else configured.push(provider);
+  }
+  return [
+    { title: 'Configured', providers: configured },
+    { title: configured.length ? 'Other Providers' : '', providers: others },
+  ].filter((group) => group.providers.length);
+});
 const operation = (
   id: string,
 ): AgentSettingsStore['operations'][string] | undefined =>
@@ -258,7 +263,16 @@ async function run(id: string, request: SettingsMutation): Promise<boolean> {
       : request,
   );
   const success = await store.mutate(`provider:${id}`, request);
-  return mounted && epoch === generation && success;
+  if (!mounted || epoch !== generation || !success) return false;
+  // Moving between sections replaces the focused control. Don't steal focus
+  // if the user has already moved elsewhere during sign-in.
+  if (
+    root.value &&
+    (document.activeElement === document.body ||
+      document.activeElement === root.value.closest('[role="dialog"]'))
+  )
+    focusProvider(id);
+  return true;
 }
 function connect(id: string, method: string, kind: 'apiKey' | 'oauth'): void {
   if (blocked(id)) return;
@@ -352,49 +366,49 @@ onBeforeUnmount(() => {
 }
 
 h1 {
-  margin: 0 0 16px;
+  margin: 0 0 13px;
   font-size: var(--text-lg);
   font-weight: 600;
+}
+
+h2 {
+  margin: 18px 0 3px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+h1 + h2 {
+  margin-top: 0;
 }
 
 .provider-row {
   display: flex;
   align-items: center;
-  min-height: var(--control-md);
+  min-height: 34px;
   padding: 3px 0;
   gap: 12px;
 }
 
-.provider-identity {
-  display: flex;
-  flex: 1;
-  align-items: baseline;
-  min-width: 0;
-  gap: 10px;
-}
-
 .provider-name {
-  flex-shrink: 0;
-  max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.connection-type {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .row-actions {
   flex-shrink: 0;
-  flex-wrap: nowrap;
+  max-width: 100%;
   margin-left: auto;
+}
+
+@media (width <= 660px) {
+  .provider-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
 }
 
 .provider-detail {

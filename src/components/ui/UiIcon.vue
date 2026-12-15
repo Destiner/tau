@@ -44,6 +44,22 @@
       v-else-if="name === 'folder-plus'"
       d="M216,72H131.31L104,44.69A15.86,15.86,0,0,0,92.69,40H40A16,16,0,0,0,24,56V200.62A15.4,15.4,0,0,0,39.38,216H216.89A15.13,15.13,0,0,0,232,200.89V88A16,16,0,0,0,216,72ZM92.69,56l16,16H40V56ZM216,200H40V88H216Zm-88-88a8,8,0,0,1,8,8v16h16a8,8,0,0,1,0,16H136v16a8,8,0,0,1-16,0V152H104a8,8,0,0,1,0-16h16V120A8,8,0,0,1,128,112Z"
     />
+    <g
+      v-else-if="name === 'gear'"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="17"
+      stroke-linejoin="round"
+    >
+      <path
+        d="M106 46 109 20 147 20 150 46 171 54 191 38 218 65 202 86 210 106 236 109 236 147 210 150 202 170 218 191 191 218 171 202 150 210 147 236 109 236 106 210 86 202 65 218 38 191 54 171 46 150 20 147 20 109 46 106 54 86 38 65 65 38 85 54Z"
+      />
+      <circle
+        cx="128"
+        cy="128"
+        r="38"
+      />
+    </g>
     <path
       v-else-if="name === 'grip'"
       d="M104,60A12,12,0,1,1,92,48,12,12,0,0,1,104,60Zm60,12a12,12,0,1,0-12-12A12,12,0,0,0,164,72ZM92,116a12,12,0,1,0,12,12A12,12,0,0,0,92,116Zm72,0a12,12,0,1,0,12,12A12,12,0,0,0,164,116ZM92,184a12,12,0,1,0,12,12A12,12,0,0,0,92,184Zm72,0a12,12,0,1,0,12,12A12,12,0,0,0,164,184Z"
@@ -101,6 +117,7 @@ defineProps<{
     | 'cross'
     | 'folder'
     | 'folder-plus'
+    | 'gear'
     | 'grip'
     | 'info'
     | 'note-pencil'
@@ -114,7 +131,7 @@ defineProps<{
 </script>
 
 <style scoped>
-/* Phosphor regular paths, verbatim; drawn as fills rather than strokes. */
+/* Phosphor regular paths default to filled glyphs. */
 svg {
   display: block;
   width: 1em;

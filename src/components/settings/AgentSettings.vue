@@ -4,7 +4,11 @@
     @update:open="updateOpen"
   >
     <DialogPortal>
-      <DialogOverlay class="agent-settings-overlay ui-modal-overlay" />
+      <DialogOverlay
+        class="agent-settings-overlay ui-modal-overlay"
+        @mousedown.prevent
+        @click.self="requestClose"
+      />
       <DialogContent
         class="agent-settings"
         :aria-describedby="undefined"
@@ -61,7 +65,10 @@
               @click="() => (page = item)"
             />
           </nav>
-          <main class="settings-main">
+          <main
+            ref="content"
+            class="settings-main"
+          >
             <div
               v-if="store.error.value"
               class="read-error"
@@ -143,6 +150,8 @@ const store = useAgentSettings({
 });
 const pages = ['Providers', 'Models', 'MCPs', 'Packages'] as const;
 const page = ref<(typeof pages)[number]>('Providers');
+const content = ref<HTMLElement>();
+watch(page, () => content.value?.scrollTo(0, 0));
 const models = shallowRef<InstanceType<typeof ModelsPage>>();
 const providers = shallowRef<InstanceType<typeof ProvidersPage>>();
 const mcps = shallowRef<InstanceType<typeof McpsPage>>();
@@ -194,7 +203,6 @@ function escape(event: KeyboardEvent): void {
     void store.cancelAuth();
     return;
   }
-  if (page.value === 'Models' && models.value?.dismiss()) return;
   if (page.value === 'Providers' && providers.value?.dismiss()) return;
   if (page.value === 'MCPs' && mcps.value?.dismiss()) return;
   if (page.value === 'Packages' && packages.value?.dismiss()) return;
@@ -267,35 +275,95 @@ nav {
   flex: none;
   flex-direction: column;
   width: 156px;
-  padding: 16px 10px;
+  padding: 12px 10px;
   border-right: 1px solid var(--border);
-  gap: 4px;
+  gap: 2px;
+  background: var(--panel);
 }
 
-nav :deep(button) {
+nav :deep(.ui-button.ghost) {
+  position: relative;
   justify-content: flex-start;
-  height: 30px;
+  height: var(--control-md);
+  padding-inline: 9px;
   font-size: var(--text-sm);
 }
 
-nav :deep([aria-current='page']) {
+nav :deep(.ui-button.ghost[aria-current='page']:not(:disabled)) {
   background: var(--selected);
   color: var(--text);
+  font-weight: 600;
+}
+
+nav :deep([aria-current='page'])::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 .settings-main {
+  --row-inset: 10px;
+  --row-gap: 12px;
+  --checkbox-size: 14px;
+
   flex: 1;
   min-width: 0;
-  padding: 16px 10px;
+  padding: 18px 20px;
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.settings-main :deep(.settings-list) {
+  margin-inline: calc(-1 * var(--row-inset));
+}
+
+.settings-main :deep(.settings-row) {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 2px var(--row-inset);
+  border-radius: var(--radius-sm);
+  gap: var(--row-gap);
+}
+
+.settings-main :deep(.settings-row.interactive:hover) {
+  background: var(--hover);
+}
+
+.settings-main :deep(.ui-checkbox) {
+  gap: 0;
+}
+
+.settings-main :deep(.ui-checkbox-box) {
+  width: var(--checkbox-size);
+  height: var(--checkbox-size);
+}
+
+.settings-main
+  :deep(
+    .ui-checkbox[data-state='unchecked']:not(:focus-visible) .ui-checkbox-box
+  ) {
+  border-color: color-mix(in srgb, var(--muted) 90%, var(--border));
+  background: var(--panel);
+}
+
+.settings-main
+  :deep(
+    .ui-checkbox[data-state='unchecked']:not(:focus-visible):hover
+      .ui-checkbox-box
+  ) {
+  border-color: var(--text);
+  background: var(--hover);
 }
 
 .settings-main :deep(.ui-button.ghost:not([role='tab'])) {
   border-color: var(--border);
-}
-
-.settings-main :deep(.ui-icon-button) {
-  border: 1px solid var(--border);
 }
 
 .close-confirmation,
@@ -318,7 +386,23 @@ p {
   font-size: var(--text-sm);
 }
 
+@media (width <= 850px) {
+  .settings-main {
+    padding: 16px;
+  }
+}
+
 @media (width <= 660px) {
+  .settings-main {
+    padding: 12px;
+  }
+
+  nav :deep(.ui-button.ghost) {
+    flex: 1;
+    justify-content: center;
+    padding-inline: 6px;
+  }
+
   .settings-body {
     flex-direction: column;
   }
@@ -326,6 +410,7 @@ p {
   nav {
     flex-direction: row;
     width: auto;
+    padding: 6px;
     overflow-x: auto;
     border-right: 0;
     border-bottom: 1px solid var(--border);

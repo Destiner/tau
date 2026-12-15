@@ -52,7 +52,7 @@ function setup() {
   const api = (
     app._instance as unknown as {
       setupState: {
-        models: { hasUnsaved(): boolean; dismiss(): boolean };
+        models: { hasUnsaved(): boolean };
         confirmClose: boolean;
         requestClose(): void;
         keepOpen(): void;
@@ -73,7 +73,7 @@ function escape(isComposing = false) {
 describe('AgentSettings dismissal', () => {
   it('requires explicit discard for failed drafts and does not discard on No', () => {
     const { api, update } = setup();
-    api.models = { hasUnsaved: () => true, dismiss: () => false };
+    api.models = { hasUnsaved: () => true };
     api.requestClose();
     expect(api.confirmClose).toBe(true);
     expect(update).not.toHaveBeenCalled();
