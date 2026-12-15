@@ -5,6 +5,8 @@ import type { TranscriptEntry } from '../src/lib/pi/transcript';
 import type { Block } from './blocks';
 
 interface Details {
+  links?: import('./files').FileLink[];
+  files?: import('./attachments').AttachmentFileView[];
   blocks?: Block[];
   pending?: boolean;
   display?: string;
@@ -79,14 +81,45 @@ function messageView(entry: TranscriptEntry): MessageView {
   return { id, kind, text, details: detailsOf(entry) };
 }
 
-function sameMessage(a: MessageView, b: MessageView): boolean {
-  if (a.id !== b.id || a.kind !== b.kind || a.text !== b.text) return false;
-  // Asynchronous formatting adds this field after the source is readable.
-  if (a.details.blocks !== b.details.blocks) return false;
-  for (const key of Object.keys(a.details) as (keyof Details)[]) {
-    if (a.details[key] !== b.details[key]) return false;
+// Projection values are acyclic data, not runtime objects or authorization.
+// Identity makes immutable shared subtrees cheap; fresh projections compare by
+// value without allocating a serialized copy of every transcript message.
+function sameProjection(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== 'object' ||
+    typeof b !== 'object'
+  )
+    return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+      return false;
+    for (let index = 0; index < a.length; index++) {
+      if (!sameProjection(a[index], b[index])) return false;
+    }
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(right, key) || !sameProjection(left[key], right[key]))
+      return false;
   }
   return true;
+}
+
+function sameMessage(a: MessageView, b: MessageView): boolean {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.kind === b.kind &&
+      a.text === b.text &&
+      sameProjection(a.details, b.details))
+  );
 }
 
 type TranscriptAction = {

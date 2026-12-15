@@ -9,7 +9,7 @@ import {
 import type { TranscriptEntry } from '../src/lib/pi/transcript';
 
 import createSession, { type Action } from './session';
-import { messageView, sameMessage } from './transcript';
+import { messageView, sameMessage, type MessageView } from './transcript';
 
 function transcriptChecks(): void {
   const entries: TranscriptEntry[] = [
@@ -150,8 +150,141 @@ function transcriptChecks(): void {
   );
   assert(!/[\uD800-\uDFFF]/.test(preview.result!));
   assert.equal(preview.arguments, preview.result);
+  const rich: MessageView = {
+    id: 'rich',
+    kind: 'assistant',
+    text: 'Synthetic fixture',
+    details: {
+      links: [{ label: 'Example', path: '/fixture/example.ts' }],
+      files: [
+        { id: 'file', name: 'example.ts', size: 12, pending: false, error: '' },
+      ],
+      blocks: [
+        { kind: 'markdown', text: 'Text' },
+        { kind: 'heading', text: '# Heading', level: 1 },
+        { kind: 'table', text: '| A | B |' },
+        {
+          kind: 'list',
+          rows: [
+            {
+              text: 'Item',
+              display: 'Item',
+              checked: false,
+              depth: 0,
+              marker: '-',
+            },
+          ],
+        },
+        {
+          kind: 'code',
+          language: 'ts',
+          text: 'const n = 1;',
+          closed: true,
+          highlights: [
+            { start: 0, end: 5, light: 1, dark: 2, italic: false, bold: false },
+          ],
+          diagram: { light: 'light fixture', dark: 'dark fixture' },
+        },
+      ],
+    },
+  };
+  const equal = structuredClone(rich);
+  assert.notEqual(equal.details.links, rich.details.links);
+  assert.notEqual(equal.details.files, rich.details.files);
+  assert.notEqual(equal.details.blocks, rich.details.blocks);
+  assert(
+    sameMessage(rich, equal),
+    'Fresh equivalent metadata must retain the prefix',
+  );
+  const edits: ((view: MessageView) => void)[] = [
+    (view): void => {
+      view.details.links![0]!.label = 'Renamed';
+    },
+    (view): void => {
+      view.details.links![0]!.path = '/fixture/other.ts';
+    },
+    (view): void => {
+      view.details.links!.push({ label: 'Second', path: '/fixture/second.ts' });
+    },
+    (view): void => {
+      view.details.files![0]!.id = 'replacement';
+    },
+    (view): void => {
+      view.details.files![0]!.name = 'renamed.ts';
+    },
+    (view): void => {
+      view.details.files![0]!.size = 13;
+    },
+    (view): void => {
+      view.details.files![0]!.pending = true;
+    },
+    (view): void => {
+      view.details.files![0]!.error = 'Unreadable';
+    },
+    (view): void => {
+      view.details.links = [];
+    },
+    (view): void => {
+      view.details.files = [];
+    },
+    (view): void => {
+      view.details.blocks = [];
+    },
+    (view): void => {
+      view.details.blocks!.reverse();
+    },
+    (view): void => {
+      const block = view.details.blocks![3]!;
+      assert(block.kind === 'list');
+      delete block.rows[0]!.checked;
+    },
+    (view): void => {
+      const block = view.details.blocks![4]!;
+      assert(block.kind === 'code');
+      block.highlights![0]!.dark = 3;
+    },
+    (view): void => {
+      const block = view.details.blocks![4]!;
+      assert(block.kind === 'code');
+      delete block.highlights![0]!.bold;
+    },
+    (view): void => {
+      const block = view.details.blocks![4]!;
+      assert(block.kind === 'code');
+      block.diagram!.dark = 'new dark fixture';
+    },
+  ];
+  for (const change of edits) {
+    const next = structuredClone(rich);
+    change(next);
+    assert(
+      !sameMessage(rich, next),
+      'Changed nested metadata must replace the suffix',
+    );
+    assert(!sameMessage(next, rich), 'Comparison must be symmetric');
+    const before = [initial[0]!, rich];
+    const after = [messageView(entries[0]!), next];
+    let keep = 0;
+    while (keep < after.length && sameMessage(before[keep]!, after[keep]!))
+      keep++;
+    assert.equal(keep, 1);
+    assert.deepEqual([...before.slice(0, keep), ...after.slice(keep)], after);
+  }
+  for (const key of Object.keys(
+    rich.details,
+  ) as (keyof MessageView['details'])[]) {
+    const removed = structuredClone(rich);
+    delete removed.details[key];
+    assert(!sameMessage(rich, removed), `Deleted ${key} must not leak`);
+    assert(!sameMessage(removed, rich), `Added ${key} must not be ignored`);
+  }
+  const absent = messageView(entries[1]!);
+  const explicit = { ...absent, details: { pending: undefined } };
+  assert(!sameMessage(absent, explicit));
+  assert(!sameMessage(explicit, absent));
+  assert(sameMessage(rich, equal), 'Comparison must not mutate its inputs');
   console.log(
-    'ok transcript deltas, metadata, attachment presentation and bounded Unicode details',
+    'ok transcript deltas, exact nested projections, attachment presentation and bounded Unicode details',
   );
 }
 
