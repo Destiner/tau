@@ -24,7 +24,13 @@ const restrictedControls = nativeControlRules.map(([element, message]) => ({
 
 export default [
   {
-    ignores: ['.worktrees/**', 'dist/**', 'src-tauri/**', 'test-results/**'],
+    ignores: [
+      '.worktrees/**',
+      'dist/**',
+      'src-tauri/**',
+      'gpui/target/**',
+      'test-results/**',
+    ],
   },
   js.configs.recommended,
   importX.recommended,
