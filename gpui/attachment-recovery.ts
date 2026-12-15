@@ -6,7 +6,10 @@ import {
 } from '../src/lib/attachment-store';
 import type { AttachmentDraft } from '../src/lib/attachments';
 
-import { openIsolatedAttachmentDrafts } from './attachment-drafts';
+import {
+  attachmentDraftLimits,
+  openIsolatedAttachmentDrafts,
+} from './attachment-drafts';
 import {
   recoverySessionIdentity,
   restoreDrafts,
@@ -127,7 +130,11 @@ function restore(
     )
       blocked();
     const files = reconcile(draft, entry, missingSession, hasJournal);
-    if (reviews.length > 128) blocked();
+    if (
+      reviews.length + (files.length ? 1 : 0) >
+      attachmentDraftLimits.maxRecoveryDrafts
+    )
+      blocked();
     return { draft, files, reviews, id: record.id };
   });
 

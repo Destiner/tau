@@ -24,6 +24,9 @@ const maxRawBytes = 32 * 1024 ** 2;
 const maxFileBytes = 16 * 1024 ** 2;
 const maxText = 1024 ** 2;
 const maxRecords = 128;
+// Legacy checkpoints admitted 128 reviews, a send and a file-bearing composer.
+// Budget all three together so promotion on recovery never needs another slot.
+const maxRecoveryDrafts = 130;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const openProfiles = new Set<string>();
 
@@ -103,7 +106,12 @@ function validate(
       !object(record.composer) ||
       record.composer.id !== record.id ||
       !Array.isArray(record.reviews) ||
-      record.reviews.length > 128
+      record.reviews.length +
+        (record.send === undefined ? 0 : 1) +
+        (Array.isArray(record.composer.files) && record.composer.files.length
+          ? 1
+          : 0) >
+        maxRecoveryDrafts
     )
       blocked();
     const draftIds = new Set<string>();
@@ -551,6 +559,7 @@ const attachmentDraftLimits = Object.freeze({
   maxRawBytes,
   maxFileBytes,
   maxRecords,
+  maxRecoveryDrafts,
 });
 export {
   IsolatedAttachmentStorage,

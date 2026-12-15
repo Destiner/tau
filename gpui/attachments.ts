@@ -18,6 +18,7 @@ import {
   type AttachmentDraft,
 } from '../src/lib/attachments';
 
+import { attachmentDraftLimits } from './attachment-drafts';
 import {
   isolatedAttachmentProfile,
   pastedAttachmentFiles,
@@ -237,6 +238,15 @@ function validAttachmentBytes(files: Attachment[]): boolean {
   );
 }
 
+function attachmentRecoveryCapacity(controller: SessionController): boolean {
+  // A composer becomes either a send or a review, never both. Reserve its slot
+  // before intake/send; at capacity existing reviews remain explicitly actionable.
+  return (
+    controller.attachmentReviews.length + (controller.attachmentSend ? 1 : 0) <
+    attachmentDraftLimits.maxRecoveryDrafts
+  );
+}
+
 function attachmentCanSend(tau: Tau, native: boolean): boolean {
   const controller = tau.activeController.value;
   return (
@@ -244,7 +254,8 @@ function attachmentCanSend(tau: Tau, native: boolean): boolean {
     !controller.disposed &&
     !pendingSelections.has(controller) &&
     (!controller.attachments.length ||
-      attachmentSendingSupported(tau, native)) &&
+      (attachmentRecoveryCapacity(controller) &&
+        attachmentSendingSupported(tau, native))) &&
     tau.canDraft.value &&
     !tau.activeExtensionDialog.value &&
     canSubmitContent(controller) &&
@@ -396,6 +407,9 @@ function createAttachments(
         : null,
       error:
         controller?.attachmentError ||
+        (controller && !attachmentRecoveryCapacity(controller)
+          ? 'Attachment recovery is full. Restore or discard a review, then retry.'
+          : '') ||
         (controller?.attachments.some(
           (file) =>
             !file.pending && (!file.blob || file.blob.size !== file.size),
@@ -406,6 +420,9 @@ function createAttachments(
       canAttach:
         !!controller &&
         !disposed &&
+        !controller.disposed &&
+        !pendingSelections.has(controller) &&
+        attachmentRecoveryCapacity(controller) &&
         tau.canDraft.value &&
         !tau.activeExtensionDialog.value &&
         reading.value !== controller,
@@ -531,7 +548,11 @@ function createAttachments(
       await tau.sendMessage(intent === 'followUp' ? 'followUp' : 'steer');
       return;
     }
-    if ((action.op !== 'add' && action.op !== 'paste') || !view.value.canAttach)
+    if (
+      (action.op !== 'add' && action.op !== 'paste') ||
+      !attachmentRecoveryCapacity(controller) ||
+      !view.value.canAttach
+    )
       return;
     const sequence = ++readSequence;
     const revision = attachmentDraftRevision(controller);
@@ -548,6 +569,9 @@ function createAttachments(
             );
       if (!selected(controller, action.target) || sequence !== readSequence)
         return;
+      // Selection reads can finish after another operation fills recovery.
+      // Reject before intake installs entries; never drop admitted bytes later.
+      if (!attachmentRecoveryCapacity(controller)) return;
       if (revision !== attachmentDraftRevision(controller)) {
         controller.attachmentError =
           'The attachment selection changed. Choose the files again.';
@@ -594,6 +618,7 @@ export {
   attachmentFileView,
   attachmentDraftProjection,
   attachmentDraftRevision,
+  attachmentRecoveryCapacity,
   revalidateAttachmentSend,
   transcriptAttachments,
 };

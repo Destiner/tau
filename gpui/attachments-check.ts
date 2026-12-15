@@ -25,9 +25,11 @@ import {
   settleAttachmentSend,
 } from '../src/lib/attachments';
 
+import { attachmentDraftLimits } from './attachment-drafts';
 import {
   attachmentDraftProjection,
   attachmentDraftRevision,
+  attachmentRecoveryCapacity,
   attachmentTarget,
   createAttachments,
   revalidateAttachmentSend,
@@ -307,6 +309,95 @@ try {
     op: 'remove',
     id: controller.attachments[0]!.id,
   });
+  assert.equal(attachmentDraftLimits.maxRecoveryDrafts, 130);
+  controller.attachmentReviews = Array.from({ length: 130 }, (_, index) => ({
+    id: `capacity-review-${index}`,
+    draft: '',
+    files: [file],
+    uncertain: true,
+  }));
+  const fullRecovery = attachmentDraftProjection(controller);
+  assert.equal(attachmentRecoveryCapacity(controller), false);
+  assert.equal(attachments.view.value.canAttach, false);
+  // Typed dispatch must reject intake even when the caller ignores the UI.
+  await attachments.dispatch({
+    type: 'attachments',
+    target: attachmentTarget(controller),
+    owner: controller.key,
+    op: 'add',
+    paths: [path],
+  });
+  await attachments.dispatch({
+    type: 'attachments',
+    target: attachmentTarget(controller),
+    owner: controller.key,
+    op: 'paste',
+    pasted: [png],
+  });
+  assert.deepEqual(attachmentDraftProjection(controller), fullRecovery);
+  assert.equal(attachments.view.value.reading, false);
+  controller.attachmentRetry = 'prompt';
+  await attachments.dispatch({
+    type: 'attachments',
+    target: attachmentTarget(controller),
+    op: 'retry',
+    revision: attachments.view.value.revision,
+  });
+  assert.equal(sends, 1, 'Full recovery cannot retry attachment sends');
+  controller.attachmentRetry = undefined;
+  controller.draft = 'Standalone synthetic text';
+  assert.equal(attachments.view.value.canSend, true);
+  assert.equal(
+    attachments.validateSend({
+      target: attachmentTarget(controller),
+      owner: controller.key,
+      text: controller.draft,
+      attachmentRevision: attachmentDraftRevision(controller),
+    }),
+    true,
+    'Full attachment recovery does not block standalone text',
+  );
+  controller.draft = '';
+  await attachments.dispatch({
+    type: 'attachments',
+    target: attachmentTarget(controller),
+    op: 'restore',
+    id: controller.attachmentReviews[0]!.id,
+  });
+  assert.equal(controller.attachmentReviews.length, 129);
+  assert.equal(controller.attachments[0], file);
+  assert.equal(attachments.view.value.canSend, true);
+  const restoredSend = beginAttachmentSend(controller);
+  assert.equal(attachmentRecoveryCapacity(controller), false);
+  settleAttachmentSend(controller, restoredSend.id, 'unknown');
+  assert.equal(controller.attachmentReviews.length, 130);
+  assert.equal(controller.attachments.length, 0);
+
+  const displaced = controller.attachmentReviews[0]!;
+  await attachments.dispatch({
+    type: 'attachments',
+    target: attachmentTarget(controller),
+    op: 'discard',
+    id: displaced.id,
+  });
+  const filling = attachments.dispatch({
+    type: 'attachments',
+    target: attachmentTarget(controller),
+    op: 'add',
+    paths: [path],
+  });
+  assert.equal(attachments.view.value.reading, true);
+  controller.attachmentReviews.push(displaced);
+  const filledDuringRead = attachmentDraftProjection(controller);
+  await filling;
+  assert.deepEqual(
+    attachmentDraftProjection(controller),
+    filledDuringRead,
+    'Late file selection cannot bypass a newly full recovery budget',
+  );
+  assert.equal(attachments.view.value.reading, false);
+  controller.attachmentReviews = [];
+
   const pending = attachments.dispatch({
     type: 'attachments',
     target: attachmentTarget(controller),

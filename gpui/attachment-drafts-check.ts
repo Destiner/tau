@@ -32,7 +32,11 @@ import {
   type DraftIdentity,
   type StoredAttachmentRecord,
 } from '../src/lib/attachment-store';
-import { beginAttachmentSend } from '../src/lib/attachments';
+import {
+  beginAttachmentSend,
+  discardAttachmentReview,
+  restoreAttachmentReview,
+} from '../src/lib/attachments';
 
 import {
   attachmentDraftLimits,
@@ -40,6 +44,7 @@ import {
   openIsolatedAttachmentDrafts,
 } from './attachment-drafts';
 import recoverAttachments from './attachment-recovery';
+import { attachmentRecoveryCapacity } from './attachments';
 import { captureDrafts } from './drafts';
 
 // Bun-only synthetic storage checks. No GUI, Pi, transport, project code or bytes
@@ -483,6 +488,166 @@ async function recoverInterrupted(): Promise<void> {
   });
 }
 
+async function recoverAtCapacity(): Promise<void> {
+  for (const scenario of [
+    { reviews: 128, send: true, composer: true, conflict: true },
+    { reviews: 128, send: true, composer: true, conflict: false },
+    { reviews: 129, send: true, composer: false, conflict: false },
+    { reviews: 130, send: false, composer: false, conflict: false },
+    { reviews: 129, send: false, composer: true, conflict: false },
+  ]) {
+    await fixture(async (root, open) => {
+      const { controller, identity } = setup();
+      const storage = await open();
+      const store = new AttachmentDraftStore(storage);
+      controller.attachmentReviews = Array.from(
+        { length: scenario.reviews },
+        (_, index) => ({
+          id: crypto.randomUUID(),
+          draft: `synthetic historical review ${index}`,
+          files: [],
+        }),
+      );
+      const historical = controller.attachmentReviews.map(
+        (review) => review.id,
+      );
+      if (scenario.send) {
+        attach(controller, 'synthetic send bytes');
+        beginAttachmentSend(controller);
+      }
+      if (scenario.composer) {
+        attach(controller, 'synthetic composer bytes');
+        controller.draft = 'synthetic composer text';
+      }
+      await store.save(controller, identity);
+      const composerUncertain = scenario.reviews === 129 && scenario.composer;
+      if (composerUncertain) {
+        const [record] = await storage.read();
+        assert(record);
+        record.composer.uncertain = true;
+        await storage.commit(
+          record.id,
+          record,
+          await readSnapshot(storage, record),
+        );
+      }
+      const journal = captureDrafts();
+      if (scenario.conflict) journal[0]!.draft = 'synthetic newer journal';
+      await storage.close();
+
+      let expected = scenario.reviews + Number(scenario.send);
+      let reviewIds: string[] | undefined;
+      for (let launch = 0; launch < 3; launch++) {
+        // Also consume the last composer reserve after an initially compatible
+        // recovery. This must not move the overflow cliff to the next launch.
+        if (scenario.composer && (scenario.conflict || launch > 0))
+          journal[0]!.draft = 'synthetic newer journal';
+        if (
+          scenario.composer &&
+          (scenario.conflict || composerUncertain || launch > 0)
+        )
+          expected = scenario.reviews + Number(scenario.send) + 1;
+        const fresh = setup().controller;
+        const recovered = await recoverAttachments(journal);
+        try {
+          assert.equal(fresh.attachmentReviews.length, expected);
+          assert.equal(fresh.attachmentSend, undefined);
+          assert.equal(fresh.queueSubmissions.length, 0);
+          assert.equal(fresh.queueFailedDrafts.length, 0);
+          for (const id of historical)
+            assert(fresh.attachmentReviews.some((review) => review.id === id));
+          const drafts = [
+            ...fresh.attachmentReviews,
+            { files: fresh.attachments },
+          ];
+          const contents = await Promise.all(
+            drafts.flatMap((draft) =>
+              draft.files.map((file) => file.blob!.text()),
+            ),
+          );
+          assert.deepEqual(
+            contents.sort(),
+            [
+              ...(scenario.composer ? ['synthetic composer bytes'] : []),
+              ...(scenario.send ? ['synthetic send bytes'] : []),
+            ].sort(),
+          );
+          for (const review of fresh.attachmentReviews.filter(
+            (review) => !historical.includes(review.id),
+          ))
+            assert.equal(review.uncertain, true);
+          if (reviewIds)
+            assert.deepEqual(
+              fresh.attachmentReviews.map((review) => review.id),
+              reviewIds,
+            );
+          if (expected === attachmentDraftLimits.maxRecoveryDrafts) {
+            reviewIds = fresh.attachmentReviews.map((review) => review.id);
+            assert.equal(fresh.attachments.length, 0);
+            assert.equal(attachmentRecoveryCapacity(fresh), false);
+          }
+        } finally {
+          await recovered.stop();
+        }
+      }
+
+      // A bypass of UI admission must fail before replacing the committed file.
+      const full = await open();
+      const [record] = await full.read();
+      assert(record);
+      const path = join(root, 'workspace', 'tau', snapshotName);
+      const checkpoint = await readFile(path, 'utf8');
+      const bytes = await readSnapshot(full, record);
+      for (const extra of ['review', 'send', 'composer']) {
+        const invalid = structuredClone(record);
+        const draft = { id: crypto.randomUUID(), draft: '', files: [] };
+        if (extra === 'review') invalid.reviews.push(draft);
+        if (extra === 'send') invalid.send = draft;
+        if (extra === 'composer')
+          invalid.composer.files = [
+            {
+              id: crypto.randomUUID(),
+              name: 'synthetic.txt',
+              size: 0,
+              type: '',
+            },
+          ];
+        await assert.rejects(full.commit(record.id, invalid, bytes));
+        assert.equal(await readFile(path, 'utf8'), checkpoint);
+      }
+      await full.close();
+
+      // Only explicit review actions release capacity. Restoring a review
+      // transfers its slot; admitting a new send still leaves a recoverable sum.
+      const fresh = setup().controller;
+      const recovered = await recoverAttachments(journal);
+      try {
+        fresh.draft = '';
+        restoreAttachmentReview(fresh, 0);
+        assert.equal(attachmentRecoveryCapacity(fresh), true);
+        beginAttachmentSend(fresh);
+        assert.equal(attachmentRecoveryCapacity(fresh), false);
+        await flushAttachmentDrafts(fresh);
+        discardAttachmentReview(fresh, 0);
+        assert.equal(attachmentRecoveryCapacity(fresh), true);
+        attach(fresh, 'synthetic newly admitted composer');
+        await flushAttachmentDrafts(fresh);
+      } finally {
+        await recovered.stop();
+      }
+      const again = setup().controller;
+      const restarted = await recoverAttachments([]);
+      try {
+        assert.equal(again.attachmentReviews.length, 129);
+        assert.equal(again.attachments.length, 1);
+        assert.equal(again.attachmentSend, undefined);
+      } finally {
+        await restarted.stop();
+      }
+    });
+  }
+}
+
 async function recoverPhantoms(): Promise<void> {
   await fixture(async (_root, open) => {
     const { project } = setup();
@@ -638,6 +803,7 @@ if (process.platform !== 'linux') {
     await unsafeFiles();
     await observeAndFlush();
     await recoverInterrupted();
+    await recoverAtCapacity();
     await recoverPhantoms();
     await recoverConflicts();
     console.log(
