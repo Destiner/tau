@@ -2,10 +2,12 @@ import type { InvokeArgs } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 
-import type {
-  ProjectSummary,
-  SessionSummary,
-  WorkspaceSnapshot,
+import {
+  expandedRelativeTime,
+  relativeTimestamp,
+  type ProjectSummary,
+  type SessionSummary,
+  type WorkspaceSnapshot,
 } from '../composables/state';
 import type { PiBridgeEvent } from '../lib/pi/bridge';
 import { TAU_RELOAD_COMMAND } from '../lib/pi/extension-command';
@@ -50,6 +52,7 @@ type BrowserSandboxHandler = (
 ) => Promise<unknown>;
 
 interface BrowserSandboxOptions {
+  streamDelayMs?: number;
   remoteProject?: boolean;
   updatesSupported?: boolean;
   updateAvailable?: boolean;
@@ -71,7 +74,7 @@ interface SandboxQuitRequest {
 }
 
 const ROOT = '/browser-dev/projects';
-const FIXED_NOW = '2026-06-15T10:30:00.000Z';
+const SEED_AGES_MINUTES = [3, 5 * 60, 24 * 60, 2 * 24 * 60, 10 * 24 * 60];
 const MODELS = [
   {
     provider: 'sandbox',
@@ -83,10 +86,6 @@ const MODELS = [
 
 type SeedSession = (typeof workspaceSeed)[number]['sessions'][number];
 
-const seedSessionCount = workspaceSeed.reduce(
-  (count, project) => count + project.sessions.length,
-  0,
-);
 const seededMessages = new Map<string, PiMessage[]>(
   workspaceSeed.flatMap(({ sessions }) =>
     sessions.map(({ id, user, assistant }): [string, PiMessage[]] => [
@@ -113,7 +112,7 @@ function session(
     path: `${ROOT}/${project}/${seed.id}.jsonl`,
     title: seed.title,
     model: 'tau-dev',
-    lastActive: FIXED_NOW,
+    lastActive: expandedRelativeTime(relativeTimestamp(sortAt)),
     lastUserMessageAt: sortAt,
     sortAt,
     archived: false,
@@ -124,6 +123,9 @@ function session(
 function createBrowserSandboxWorkspace(
   remoteProject = false,
 ): WorkspaceSnapshot {
+  // Use the same relative ages on every launch, not a permanently aging seed date.
+  const now = Date.now();
+  let index = 0;
   const workspace: WorkspaceSnapshot = {
     activeProjectPath: `${ROOT}/atlas`,
     piPath: '/browser-dev/bin/pi',
@@ -138,11 +140,7 @@ function createBrowserSandboxWorkspace(
         session(
           project.name,
           seed,
-          seedSessionCount -
-            workspaceSeed
-              .slice(0, projectIndex)
-              .reduce((count, item) => count + item.sessions.length, 0) -
-            sessionIndex,
+          now - (SEED_AGES_MINUTES[index++] ?? index * 24 * 60) * 60_000,
           projectIndex === 0 && sessionIndex === 0,
         ),
       ),
@@ -341,10 +339,23 @@ function createBrowserSandboxHandler(
       message: { role: 'assistant', content: [] },
     });
     if (!isActive()) return;
-    await bridge(runtime, {
-      type: 'message_update',
-      assistantMessageEvent: { type: 'text_delta', delta: reply },
-    });
+    const chars = [...reply];
+    const chunkSize = options.streamDelayMs
+      ? Math.ceil(chars.length / 16)
+      : chars.length;
+    for (let offset = 0; offset < chars.length; offset += chunkSize) {
+      const delta = chars.slice(offset, offset + chunkSize).join('');
+      if (options.streamDelayMs) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.streamDelayMs),
+        );
+        if (!isActive()) return;
+      }
+      await bridge(runtime, {
+        type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', delta },
+      });
+    }
     if (!isActive()) return;
     const assistant: PiMessage = {
       role: 'assistant',
@@ -851,7 +862,7 @@ function createBrowserSandboxHandler(
         project.sessions.push(registered);
       } else {
         registered.title = requiredString(args, 'sessionName');
-        registered.archived = false;
+        if (args.adopted === true) registered.archived = false;
       }
       return structuredClone(registered) satisfies SessionSummary;
     }
@@ -883,7 +894,7 @@ function createBrowserSandboxHandler(
   return handleCommand;
 }
 
-function installBrowserSandbox(): void {
+function installBrowserSandbox(streamDelayMs?: number): void {
   setSidebarWidthStorage(createMemorySidebarWidthStorage());
   const search = new URLSearchParams(window.location.search);
   const testUpdate = search.get('test-update');
@@ -898,6 +909,7 @@ function installBrowserSandbox(): void {
   const handleCommand = createBrowserSandboxHandler(
     (event) => emit<PiBridgeEvent>('pi-event', event),
     {
+      streamDelayMs,
       remoteProject: search.get('test-project-removal') === 'ssh',
       updatesSupported: updateFixtureRequested,
       updateAvailable,
