@@ -1,0 +1,31 @@
+# Desktop comparison · Linux X11
+
+This is an opt-in engineering benchmark, not a shipping target or a CI timing gate. It compares **actual optimized Tauri/WebKitGTK and GPUI/Bun windows**, with real Pi and a scripted loopback model. No Kit driver, browser sandbox, instrumentation in the apps, provider calls or production profiles. The GPUI executable still reads source and dependencies from the checkout. It is not a bundled candidate.
+
+## Decision rule
+
+For this investigation, a persuasive result would mean **at least 20% less total proportional resident memory** with one and four live Pi sessions, **p95 key-to-drawable latency ≤50 ms** even while streaming and in a long transcript, and no material regression in startup, switching or stream CPU. Flag a median slowdown if it exceeds both 10% and the noise allowance (10 ms for warm actions, 50 ms for first opens, five percentage points of one core for CPU). Inspect paired variation, stalls, missing processes and correctness failures before interpreting an average. These are screening criteria, not product requirements. A win on Linux is not sufficient for adoption; the relevant macOS release comparison, parity work, reliability soak and rollback remain separate gates.
+
+## Run
+
+Use a disposable Linux X11 desktop **dedicated to this test**. The probe uses real pointer and keyboard events, changes focus and window geometry, and assumes the reference light theme, US keyboard, scale 1, 96 dpi, at least 1440 × 1000 and the 25 px Adwaita GTK menu. Do not use a shared display or interact while it runs. Requires XTest, Xlib headers, `cc`, `xdotool`, readable `/proc/*/smaps_rollup`, Node, Bun, Pi 1.10.0 and both shells' build prerequisites. There are no privilege or WebKit sandbox overrides. The disposable home and workspace do not isolate display or session sockets.
+
+```sh
+bun install
+bun tauri build --no-bundle
+(cd gpui && cargo build --release --locked)
+export TAU_PI_PATH=/absolute/path/to/pi-coding-agent/dist/bundle/cli.js
+export TAU_BENCH_X11=1
+bun --no-env-file gpui/bench/run.ts tauri
+bun --no-env-file gpui/bench/run.ts gpui
+```
+
+Preflight both shells, then measure at least ten pairs in alternating order, serially, with builds and other tests stopped. Capture the JSON lines, record failures separately and don't silently discard slow runs. Fresh profiles mean **fresh application processes with potentially warm OS caches**, not a machine cold boot. Each run creates a new matched four-history fixture. The filename in the session registry differs intentionally: Tauri release uses `.tau.json`, while the alternate runtime always sets `cfg(dev)` and reads `.tau-dev.json`. Both operate on synthetic saved sessions, not an initial blank profile.
+
+## What is measured
+
+- Launch starts just before spawning the app. Report first visible window separately from the first saved response and the model control. Startup includes window discovery and observation overhead. GTK gets 25 extra pixels for its menu so the content area in both shells is 1100 × 740.
+- For individual interactions the X11 probe timestamps dispatch and polls small regions of that app's drawable about every 2 ms. `gaps` records the final observation intervals; they increase under contention. This does **not** measure physical scanout. Regions are fixture-specific; inspect the windows after visual changes. Time the switched conversation's text, not an optimistic click or the title. Reflow uses 830 and 1100 px widths. Diagram timing includes opening its saved session and waiting for rendered shapes, not just code or the parser.
+- Type 16 glyphs at a nominal 105 ms interval, then submit. Repeat while Pi streams 120 scripted deltas spaced by at least 32 ms plus a distinctive final line. Wait for each glyph before issuing another; this is isolated key latency, not saturation throughput. Require an overlapping stream, one exact model request and matching persisted reply. Report actual emission duration. The final line's observed latency includes probe completion and scheduling. Return to the unsent draft after opening other sessions.
+- Open a 5,000-message transcript, type five more glyphs and time the first visible change after a wheel step. This isn't sustained frame rate, a search benchmark or an archive benchmark.
+- Sum proportional set size (MiB) across descendants, including Pi, Bun or WebKit helpers. Sample with one, two and four live Pi processes. PSS divides shared pages among users and is not peak memory, GPU memory or private allocations. CPU is observed user + system time between snapshots, expressed as a percentage of **one core**. The idle interval is two seconds; the active interval covers the send, streamed reply and concurrent typing. The model, X server, compositor and measurement harness are outside the tree. Short-lived children absent at both endpoints cannot be measured. Coverage fields expose incomplete snapshots and process churn; don’t interpret missing PSS as zero.
