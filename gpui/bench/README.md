@@ -42,7 +42,7 @@ For a complete series, use Bash in the same environment after preflighting both 
 )
 ```
 
-The summary expects complete alternating pairs in launch order, starting with Tauri. Medians and nearest-rank p95 pool observations within each workload. Pair wins compare each run's median to its partner's, not every keystroke independently. With ten launches per app, p95 for a once-per-launch metric is just the maximum. Use the group rows for cost attribution, not as independent equivalents of each other: WebKit renders and runs the controller, while Bun runs the controller and formatting workers.
+The summary expects complete alternating pairs in launch order, starting with Tauri. It rejects incomplete timing, primary PSS or CPU coverage. If discovery is incomplete only at the additional post-return memory checkpoint, it warns and omits that metric for the entire series. It never drops individual pairs to compute a result. Medians and nearest-rank p95 pool observations within each workload. Pair wins compare each run's median to its partner's, not every keystroke independently. With ten launches per app, p95 for a once-per-launch metric is just the maximum. Use the group rows for cost attribution, not as independent equivalents of each other: WebKit renders and runs the controller, while Bun runs the controller and formatting workers.
 
 ## What is measured
 

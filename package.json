@@ -9,7 +9,7 @@
     "gpui": "cd gpui && cargo run --locked",
     "gpui:pi": "cd gpui && cargo build --locked && bun --no-env-file pi-preview.ts",
     "test:gpui": "bun x tsc --noEmit -p gpui && bun --no-env-file gpui/check.ts && bun --no-env-file gpui/projection-check.ts && bun --no-env-file gpui/rendering-check.ts && bun --no-env-file gpui/format-check.ts && bun --no-env-file gpui/drafts-check.ts && bun --no-env-file gpui/protocol-check.ts",
-    "test:gpui:bench": "bun --no-env-file gpui/bench/fixture-check.ts && bun --no-env-file gpui/bench/process-check.ts",
+    "test:gpui:bench": "bun --no-env-file gpui/bench/fixture-check.ts && bun --no-env-file gpui/bench/process-check.ts && bun --no-env-file gpui/bench/summary-check.ts",
     "test:gpui:history": "cd gpui && cargo build --locked && bun --no-env-file bench/window-check.ts",
     "bench:gpui": "bun --no-env-file gpui/bench/run.ts",
     "test:gpui:window": "cd gpui && cargo build --locked && bun --no-env-file window-check.ts",

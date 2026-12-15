@@ -1,16 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
+import type { Group, Interval, Snapshot } from './process';
+
 interface Memory {
   mib: number;
-  groups: Record<string, number | null>;
-  coverage: Record<string, number | boolean>;
-}
-
-interface Interval {
-  total: { cpuPercent: number };
-  groups: Record<string, { cpuPercent: number }>;
-  coverage: { partial: boolean };
+  groups: Record<Group, number | null>;
+  coverage: Snapshot['coverage'];
 }
 
 interface Run {
@@ -56,6 +52,7 @@ assert(
 );
 const tauri: Run[] = [];
 const gpui: Run[] = [];
+let includeFinal = true;
 for (const [index, path] of files.entries()) {
   const run = JSON.parse(await readFile(path, 'utf8')) as Run;
   assert.equal(
@@ -70,11 +67,28 @@ for (const [index, path] of files.entries()) {
     run.loaded,
     run.final,
   ]) {
-    assert(
-      Object.values(memory.coverage).every((v) => v === 0 || v === false),
-      'Incomplete PSS coverage',
-    );
-    for (const group of ['app', 'pi', run.shell === 'gpui' ? 'bun' : 'webkit'])
+    const { unreadableStats, ...selected } = memory.coverage;
+    assert.deepEqual(selected, {
+      rootMissing: false,
+      unstableProcesses: 0,
+      unreadableMemory: 0,
+      unclassifiedProcesses: 0,
+    });
+    assert(Number.isSafeInteger(unreadableStats) && unreadableStats >= 0);
+    if (unreadableStats > 0) {
+      // The post-return sample is diagnostic only. Never shrink the cohort
+      // to keep a metric, or accept missing primary or CPU endpoint data.
+      assert(memory === run.final, 'Incomplete PSS coverage');
+      includeFinal = false;
+      console.warn(
+        `Incomplete post-return PSS at launch ${index + 1}; omitting final PSS for the entire series`,
+      );
+    }
+    for (const group of [
+      'app',
+      'pi',
+      run.shell === 'gpui' ? 'bun' : 'webkit',
+    ] as const)
       assert((memory.groups[group] ?? 0) > 0, 'Missing process group');
   }
   for (const interval of [run.idle, run.busy])
@@ -117,8 +131,9 @@ function report(
     `| ${label} | ${repeat * gpui.length} | ${stats.join(' | ')} | ${wins}/${gpui.length} |`,
   );
 }
-for (const key of ['single', 'before', 'after', 'loaded', 'final'] as const)
+for (const key of ['single', 'before', 'after', 'loaded'] as const)
   report(`${key} (MiB)`, (r) => r[key].mib);
+if (includeFinal) report('final (MiB)', (r) => r.final.mib);
 for (const key of ['single', 'loaded'] as const) {
   report(`${key} excluding Pi (MiB)`, (r) => r[key].mib - r[key].groups.pi!);
   report(
