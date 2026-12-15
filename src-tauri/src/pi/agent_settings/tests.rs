@@ -73,6 +73,7 @@ fn snapshots_preserve_opaque_legacy_rules_and_bound_catalogue() {
         .unwrap()
         .valid());
 }
+#[cfg(feature = "tauri-app")]
 #[test]
 fn public_https_only_and_prompt_schema() {
     assert!(safe_url(
@@ -466,7 +467,7 @@ fn fake_helper_timeout_cancellation_and_owner_replacement_reap_children() {
         op.finish(Err(SettingsError::cancelled()));
     }
 }
-#[cfg(unix)]
+#[cfg(all(unix, feature = "tauri-app"))]
 #[test]
 fn fake_auth_helper_has_private_interaction_and_terminal_snapshot_only() {
     let state = AgentSettingsState::default();

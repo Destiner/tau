@@ -1,4 +1,4 @@
-#[cfg(all(desktop, feature = "tauri-app"))]
+#[cfg(any(desktop, not(feature = "tauri-app")))]
 pub(crate) mod agent_settings;
 #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
 mod embedded;

@@ -221,6 +221,7 @@ async function withIsolatedPi(
     TAU_GPUI_RUNTIME: 'isolated',
     TAU_GPUI_TEST_ROOT: root,
     TAU_PI_PATH: launcher,
+    TAU_GPUI_PI_ENTRY: pi,
     TAU_NODE_PATH: node,
   });
 

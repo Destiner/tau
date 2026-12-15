@@ -1,11 +1,16 @@
 //! Private, desktop-only settings transport. Helper output never enters session events.
+#[cfg(not(feature = "tauri-app"))]
+mod isolated;
 #[cfg(test)]
 mod tests;
 use super::{environment, PiState};
+#[cfg(feature = "tauri-app")]
 use crate::{
     storage,
     telemetry::{trace_context::TraceContext, Telemetry},
 };
+#[cfg(not(feature = "tauri-app"))]
+use isolated::prepare_command;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -18,10 +23,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(feature = "tauri-app")]
 use tauri::State;
 
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const INPUT_LIMIT: usize = 1024 * 1024;
+#[cfg(any(feature = "tauri-app", test))]
 const AUTH_VALUE_LIMIT: usize = 32 * 1024;
 const POLL: Duration = Duration::from_millis(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
@@ -288,6 +295,7 @@ pub enum SettingsReply {
     Snapshot {
         snapshot: SettingsSnapshot,
     },
+    #[cfg_attr(not(any(feature = "tauri-app", test)), allow(dead_code))]
     Auth {
         operation_id: String,
         auth: SettingsAuthState,
@@ -340,6 +348,7 @@ impl SettingsSnapshot {
             && self.errors.keys().all(|key| matches!(key.as_str(), "providers" | "models" | "scope" | "mcp" | "packages"))
     }
 }
+#[cfg(feature = "tauri-app")]
 fn safe_url(value: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(value) else {
         return false;
@@ -381,6 +390,10 @@ fn safe_url(value: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
 }
+#[cfg(not(feature = "tauri-app"))]
+fn safe_url(_: &str) -> bool {
+    false
+}
 impl SettingsInteraction {
     fn valid(&self) -> bool {
         identity(&self.id)
@@ -404,6 +417,8 @@ struct Operation {
     io_stop: AtomicBool,
     terminal_received: AtomicBool,
     state: Mutex<SettingsAuthState>,
+    // Keep the sender alive until teardown, even for non-interactive requests.
+    #[cfg_attr(not(any(feature = "tauri-app", test)), allow(dead_code))]
     replies: mpsc::SyncSender<Vec<u8>>,
     finished: (Mutex<bool>, Condvar),
     mutation: bool,
@@ -575,6 +590,7 @@ fn active(pi: &Arc<Mutex<super::ownership::PiManager>>, owner: &str, revision: u
     })
 }
 
+#[cfg(feature = "tauri-app")]
 fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> {
     let unavailable = || SettingsError {
         code: ErrorCode::Unavailable,
@@ -595,16 +611,26 @@ fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> {
         .prefix("tau-agent-settings-")
         .tempdir()
         .map_err(|_| unavailable())?;
-    let helper = cwd.path().join("agent-settings.mjs");
-    std::fs::write(&helper, HELPER).map_err(|_| unavailable())?;
-    let mut command = Command::new(&node);
-    command
-        .arg(helper)
-        .arg(&launcher)
-        .arg(&node)
-        .current_dir(cwd.path());
+    let mut command = helper_command(cwd.path(), &node, &launcher, &agent_dir)?;
     environment::configure_child_path(&mut command, &[&node, &launcher])
         .map_err(|_| unavailable())?;
+    Ok((command, cwd))
+}
+
+fn helper_command(
+    cwd: &std::path::Path,
+    node: &std::path::Path,
+    launcher: &std::path::Path,
+    agent_dir: &std::path::Path,
+) -> SettingsResult<Command> {
+    let helper = cwd.join("agent-settings.mjs");
+    std::fs::write(&helper, HELPER).map_err(|_| SettingsError {
+        code: ErrorCode::Unavailable,
+    })?;
+    let mut command = Command::new(node);
+    #[cfg(not(feature = "tauri-app"))]
+    command.env_clear();
+    command.arg(helper).arg(launcher).arg(node).current_dir(cwd);
     command.env("PI_CODING_AGENT_DIR", agent_dir);
     command
         .stdin(Stdio::piped())
@@ -615,8 +641,82 @@ fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    Ok((command, cwd))
+    Ok(command)
 }
+
+fn begin_request(
+    state: &AgentSettingsState,
+    pi: &PiState,
+    owner_id: &str,
+    settings_id: &str,
+    request: &SettingsRequest,
+) -> SettingsResult<Arc<Operation>> {
+    let revision = owner_revision(pi, owner_id)?;
+    let mut bytes = serde_json::to_vec(request).map_err(|_| SettingsError::failed())?;
+    if bytes.len() > INPUT_LIMIT {
+        return Err(SettingsError::failed());
+    }
+    bytes.push(b'\n');
+    let (op, receiver) = state.start(
+        owner_id.to_owned(),
+        settings_id.to_owned(),
+        revision,
+        request,
+    )?;
+    let worker_op = op.clone();
+    let manager = pi.inner.clone();
+    let login = request.login();
+    let deadline = op.deadline;
+    let worker_owner = owner_id.to_owned();
+    thread::Builder::new()
+        .spawn(move || {
+            let result = prepare_command().and_then(|(command, _cwd)| {
+                run_child(
+                    command,
+                    bytes,
+                    receiver,
+                    &worker_op,
+                    deadline,
+                    login,
+                    || active(&manager, &worker_owner, revision),
+                )
+            });
+            worker_op.finish(result);
+        })
+        .map_err(|_| {
+            op.finish(Err(SettingsError::failed()));
+            SettingsError::failed()
+        })?;
+    Ok(op)
+}
+
+fn terminal_reply(
+    state: &AgentSettingsState,
+    pi: &PiState,
+    owner_id: &str,
+    settings_id: &str,
+    op: &Operation,
+) -> SettingsReply {
+    if owned_operation(state, pi, owner_id, settings_id, &op.id).is_err() {
+        return SettingsReply::Error {
+            error: SettingsError::cancelled(),
+        };
+    }
+    let terminal = op.state.lock().map(|state| state.clone());
+    match terminal {
+        Ok(SettingsAuthState::Done { snapshot }) => SettingsReply::Snapshot { snapshot },
+        Ok(SettingsAuthState::Error { error }) => SettingsReply::Error { error },
+        _ => {
+            op.cancel();
+            SettingsReply::Error {
+                error: SettingsError {
+                    code: ErrorCode::Timeout,
+                },
+            }
+        }
+    }
+}
+
 fn stop_child(child: &mut Child) {
     #[cfg(unix)]
     unsafe {
@@ -877,6 +977,7 @@ fn run_child(
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn agent_settings_request(
     state: State<'_, AgentSettingsState>,
@@ -891,42 +992,8 @@ pub async fn agent_settings_request(
         let _span = telemetry_context
             .as_ref()
             .and_then(|c| telemetry.start_command_span(c, "agent_settings_request"));
-        let result = (|| {
-            let revision = owner_revision(&pi, &owner_id)?;
-            let mut bytes = serde_json::to_vec(&request).map_err(|_| SettingsError::failed())?;
-            if bytes.len() > INPUT_LIMIT {
-                return Err(SettingsError::failed());
-            }
-            bytes.push(b'\n');
-            let (op, receiver) =
-                state.start(owner_id.clone(), settings_id.clone(), revision, &request)?;
-            let worker_op = op.clone();
-            let manager = pi.inner.clone();
-            let login = request.login();
-            let deadline = op.deadline;
-            let worker_owner = owner_id.clone();
-            thread::Builder::new()
-                .spawn(move || {
-                    let result = prepare_command().and_then(|(command, _cwd)| {
-                        run_child(
-                            command,
-                            bytes,
-                            receiver,
-                            &worker_op,
-                            deadline,
-                            login,
-                            || active(&manager, &worker_owner, revision),
-                        )
-                    });
-                    worker_op.finish(result);
-                })
-                .map_err(|_| {
-                    op.finish(Err(SettingsError::failed()));
-                    SettingsError::failed()
-                })?;
-            Ok((op, login))
-        })();
-        let (op, login) = match result {
+        let login = request.login();
+        let op = match begin_request(&state, &pi, &owner_id, &settings_id, &request) {
             Ok(value) => value,
             Err(error) => return SettingsReply::Error { error },
         };
@@ -947,28 +1014,12 @@ pub async fn agent_settings_request(
                 error: SettingsError::failed(),
             };
         }
-        if owned_operation(&state, &pi, &owner_id, &settings_id, &op.id).is_err() {
-            return SettingsReply::Error {
-                error: SettingsError::cancelled(),
-            };
-        }
-        let terminal = op.state.lock().map(|state| state.clone());
-        match terminal {
-            Ok(SettingsAuthState::Done { snapshot }) => SettingsReply::Snapshot { snapshot },
-            Ok(SettingsAuthState::Error { error }) => SettingsReply::Error { error },
-            _ => {
-                op.cancel();
-                SettingsReply::Error {
-                    error: SettingsError {
-                        code: ErrorCode::Timeout,
-                    },
-                }
-            }
-        }
+        terminal_reply(&state, &pi, &owner_id, &settings_id, &op)
     }
     .await)
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub fn agent_settings_auth_poll(
     state: State<'_, AgentSettingsState>,
@@ -993,6 +1044,7 @@ pub fn agent_settings_auth_poll(
     })();
     result.unwrap_or_else(|error| SettingsAuthState::Error { error })
 }
+#[cfg(feature = "tauri-app")]
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn agent_settings_auth_reply(
@@ -1013,6 +1065,7 @@ pub fn agent_settings_auth_reply(
     submit_reply(&op, &prompt_id, value)
 }
 
+#[cfg(any(feature = "tauri-app", test))]
 fn submit_reply(op: &Operation, prompt_id: &str, value: String) -> SettingsResult<()> {
     let mut state = op.state.lock().map_err(|_| SettingsError::failed())?;
     let SettingsAuthState::Waiting { interaction } = &*state else {
@@ -1044,6 +1097,7 @@ fn submit_reply(op: &Operation, prompt_id: &str, value: String) -> SettingsResul
     *state = SettingsAuthState::Working;
     Ok(())
 }
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn agent_settings_cancel(
     state: State<'_, AgentSettingsState>,
@@ -1075,6 +1129,22 @@ fn cancellation_result(op: &Operation) -> SettingsResult<()> {
     Ok(())
 }
 
+fn remove_finished(
+    state: &AgentSettingsState,
+    settings_id: &str,
+    op: &Operation,
+) -> SettingsResult<()> {
+    let mut manager = state.inner.lock().map_err(|_| SettingsError::failed())?;
+    if manager
+        .operations
+        .get(settings_id)
+        .is_some_and(|current| current.id == op.id && current.done())
+    {
+        manager.operations.remove(settings_id);
+    }
+    Ok(())
+}
+
 fn closing_operation(
     state: &AgentSettingsState,
     pi: &PiState,
@@ -1093,6 +1163,7 @@ fn closing_operation(
     Ok(op.cloned())
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn agent_settings_close(
     state: State<'_, AgentSettingsState>,
@@ -1112,14 +1183,7 @@ pub async fn agent_settings_close(
         tauri::async_runtime::spawn_blocking(move || waiting.wait())
             .await
             .map_err(|_| SettingsError::failed())?;
-        let mut manager = state.inner.lock().map_err(|_| SettingsError::failed())?;
-        if manager
-            .operations
-            .get(&settings_id)
-            .is_some_and(|current| current.id == op.id && current.done())
-        {
-            manager.operations.remove(&settings_id);
-        }
+        remove_finished(&state, &settings_id, &op)?;
     }
     Ok(())
 }

@@ -46,7 +46,7 @@ impl Backend {
             queues: vec![],
             threads: vec![],
         };
-        for i in 0..6 {
+        for i in 0..7 {
             let (submit, work) = bounded::<Request>(64);
             let out = out.clone();
             let runtime = runtime.clone();
@@ -80,7 +80,10 @@ impl Backend {
         let lane = if let Some(id) = request.args["runtimeId"].as_str() {
             let mut hash = DefaultHasher::new();
             id.hash(&mut hash);
-            2 + hash.finish() as usize % (self.queues.len() - 2)
+            3 + hash.finish() as usize % (self.queues.len() - 3)
+        } else if request.command == "agent_settings_request" {
+            // Cancellation and close must not queue behind a settings helper.
+            2
         } else if request.command == "read_saved_transcript" {
             1
         } else {

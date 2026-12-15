@@ -21,6 +21,7 @@ impl Host for CallbackHost {
 /// No Tokio runtime, Tauri application, or alternate child manager is required.
 pub(crate) struct RuntimeHost {
     state: PiState,
+    settings: agent_settings::AgentSettingsState,
     host: CallbackHost,
 }
 
@@ -75,12 +76,16 @@ impl RuntimeHost {
     pub(crate) fn new(emit: Arc<dyn Fn(Value) + Send + Sync>) -> Self {
         Self {
             state: PiState::default(),
+            settings: agent_settings::AgentSettingsState::default(),
             host: CallbackHost { emit },
         }
     }
 
     pub(crate) fn invoke(&self, command: &str, args: Value) -> Result<Value, Value> {
         match command {
+            "agent_settings_request" | "agent_settings_close" | "agent_settings_cancel" => {
+                self.settings.invoke(&self.state, command, args)
+            }
             "read_pi_frontend_revision" => {
                 let manager = self
                     .state
@@ -96,11 +101,13 @@ impl RuntimeHost {
                 let args: ClaimArgs = arguments(args)?;
                 validate_owner_id(&args.owner_id)
                     .map_err(|message| json!({"kind": "retryable", "message": message}))?;
-                match claim_pi_frontend_inner(
+                let claim = claim_pi_frontend_inner(
                     &self.state.inner,
                     args.owner_id,
                     args.expected_revision,
-                ) {
+                );
+                self.settings.retire_stale(&self.state);
+                match claim {
                     Ok(outcome) => {
                         self.observe_cleanup(&outcome.stopped);
                         let _ = outcome.replacement;
@@ -187,6 +194,7 @@ impl RuntimeHost {
     }
 
     pub(crate) fn shutdown(&self) {
+        self.settings.shutdown();
         self.state.shutdown();
     }
 }
@@ -236,6 +244,67 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(failure["kind"], "retryable");
+    }
+
+    #[test]
+    fn private_settings_commands_require_the_claim_and_reject_unsafe_actions() {
+        let host = RuntimeHost::new(Arc::new(|_| panic!("unexpected public Pi event")));
+        let owner = uuid::Uuid::new_v4().to_string();
+        let settings = uuid::Uuid::new_v4().to_string();
+        let invoke = |request: Value| {
+            host.invoke(
+                "agent_settings_request",
+                json!({"ownerId":owner,"settingsId":settings,"request":request}),
+            )
+        };
+        let conflict = Ok(json!({"kind":"error","error":{"code":"conflict"}}));
+        for request in [
+            json!({"kind":"read"}),
+            json!({"kind":"setModels","targetId":"target","revision":"rev","models":["p/m"]}),
+            json!({"kind":"setModels","targetId":"target","revision":"rev","models":[]}),
+        ] {
+            assert_eq!(invoke(request), conflict);
+        }
+        host.invoke(
+            "claim_pi_frontend",
+            json!({"ownerId":owner,"expectedRevision":0}),
+        )
+        .unwrap();
+        for request in [
+            json!({"kind":"read","path":"outside"}),
+            json!({"kind":"providerLogin","targetId":"t","revision":"r","provider":"p","method":"oauth"}),
+            json!({"kind":"providerLogout","targetId":"t","revision":"r","provider":"p"}),
+            json!({"kind":"setMcpEnabled","targetId":"t","revision":"r","server":"s","enabled":true}),
+            json!({"kind":"updatePackages","targetId":"t","revision":"r","packages":["p"]}),
+            json!({"kind":"setExtension","targetId":"t","revision":"r","package":"p","extension":"e","enabled":true}),
+        ] {
+            assert_eq!(
+                invoke(request),
+                Ok(json!({"kind":"error","error":{"code":"unsupported"}}))
+            );
+        }
+        let args = json!({"ownerId":owner,"settingsId":settings});
+        assert_eq!(
+            host.invoke("agent_settings_close", args.clone()),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            host.invoke(
+                "agent_settings_cancel",
+                json!({"ownerId":owner,"settingsId":settings,"operationId":owner})
+            ),
+            Err(json!({"code":"conflict"}))
+        );
+        host.invoke(
+            "claim_pi_frontend",
+            json!({"ownerId":settings,"expectedRevision":1}),
+        )
+        .unwrap();
+        assert_eq!(
+            host.invoke("agent_settings_close", args),
+            Err(json!({"code":"conflict"}))
+        );
+        assert_eq!(invoke(json!({"kind":"read"})), conflict);
     }
 
     #[test]
