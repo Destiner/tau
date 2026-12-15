@@ -78,6 +78,12 @@ await withIsolatedPi(
       );
       if ((await run('find id:workspace-dialog')).length)
         await run('key escape');
+      // App Settings does not require a selected session or editable model.
+      await expect('id:composer', null);
+      await run('click id:settings');
+      await expect('id:settings-page-models');
+      await run('key escape');
+      await expect('id:settings-dialog', null);
       await open();
       await expect('id:composer', { value: '' });
       assert.equal(

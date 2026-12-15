@@ -143,13 +143,17 @@ interface SettingsView {
 const pages: SettingsPage[] = ['providers', 'models', 'mcps', 'packages'];
 let nextToken = 0;
 
-function createSettings(native: boolean): {
+function createSettings(
+  native: boolean,
+  currentTarget: () => string,
+): {
   view: ComputedRef<SettingsView>;
   dispatch(action: SettingsAction): Promise<void>;
   dispose(): void;
 } {
   return createSettingsController(
     native,
+    currentTarget,
     native ? agentSettingsService : undefined,
     {
       scopeSaved: (models) => {
@@ -165,6 +169,7 @@ function createSettings(native: boolean): {
 /** Injectable only for deterministic protocol checks; production uses createSettings. */
 function createSettingsController(
   native: boolean,
+  currentTarget: () => string,
   service?: SettingsService,
   events: {
     scopeSaved?: (models: string[]) => void;
@@ -189,7 +194,6 @@ function createSettingsController(
   const saving = ref(false);
   const failed = ref(false);
   const checking = ref(false);
-  let boundTarget = '';
   let disposed = false;
   let openTail = Promise.resolve();
   const dirty = computed(
@@ -421,10 +425,11 @@ function createSettingsController(
     await store.mutate(key, request);
   }
   async function dispatch(action: SettingsAction): Promise<void> {
-    if (disposed) return;
+    // The dialog belongs to the app, not to a session generation. Check
+    // each action against the live session, and the dialog by its own token.
+    if (disposed || action.target !== currentTarget()) return;
     if (action.verb === 'open') {
       if (open.value) return;
-      boundTarget = action.target;
       token.value = String(++nextToken);
       open.value = true;
       page.value = 'providers';
@@ -447,12 +452,7 @@ function createSettingsController(
       await openTail;
       return;
     }
-    if (
-      !open.value ||
-      action.token !== token.value ||
-      action.target !== boundTarget
-    )
-      return;
+    if (!open.value || action.token !== token.value) return;
     const id = action.id ?? '';
     if (confirmation.value) {
       if (action.verb === 'cancel' || action.verb === 'escape') {

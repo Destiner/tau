@@ -24,7 +24,7 @@ const action = (
   });
 
 async function sandboxChecks(): Promise<void> {
-  const controller = createSettingsController(false);
+  const controller = createSettingsController(false, () => 'fixture-target');
   const confirmationKind = (): string | undefined =>
     controller.view.value.confirmation?.kind;
   await action(controller, 'open');
@@ -142,7 +142,11 @@ async function nativeChecks(): Promise<void> {
       return sandbox.service.request(owner, request);
     },
   };
-  const controller = createSettingsController(true, service);
+  const controller = createSettingsController(
+    true,
+    () => 'fixture-target',
+    service,
+  );
   await action(controller, 'open');
   assert.equal(controller.view.value.sandboxControls, false);
   assert(
@@ -179,7 +183,11 @@ async function lifecycleChecks(): Promise<void> {
       return sandbox.service.request(owner, request);
     },
   };
-  const controller = createSettingsController(false, service);
+  const controller = createSettingsController(
+    false,
+    () => 'fixture-target',
+    service,
+  );
   const opening = action(controller, 'open');
   await Promise.resolve();
   assert.equal(controller.view.value.loading, true);
@@ -196,6 +204,41 @@ async function lifecycleChecks(): Promise<void> {
   controller.dispose();
 }
 
+async function sessionChangeChecks(): Promise<void> {
+  let target = 'fixture-target';
+  const controller = createSettingsController(false, () => target);
+  await action(controller, 'open');
+  const opening = controller.view.value.token;
+  await action(controller, 'fixture-write-failure');
+  await action(controller, 'model-toggle', { id: 'sample/model-2' });
+  assert(controller.view.value.dirty);
+  const ids = controller.view.value.shortlist.map((item) => item.id);
+  target = 'next-generation';
+  await action(controller, 'models-save');
+  await action(controller, 'close');
+  assert.equal(controller.view.value.confirmation, null);
+  assert(controller.view.value.dirty);
+  assert.equal(controller.view.value.token, opening);
+  assert.deepEqual(
+    controller.view.value.shortlist.map((item) => item.id),
+    ids,
+  );
+  await action(controller, 'models-save', { target });
+  assert.equal(controller.view.value.dirty, false);
+  await action(controller, 'close', { target });
+  assert.equal(controller.view.value.open, false);
+  await action(controller, 'open');
+  assert.equal(controller.view.value.open, false);
+  await action(controller, 'open', { target });
+  assert.notEqual(controller.view.value.token, opening);
+  assert.deepEqual(
+    controller.view.value.shortlist.map((item) => item.id),
+    ids,
+  );
+  controller.dispose();
+}
+
+await sessionChangeChecks();
 await sandboxChecks();
 await nativeChecks();
 await lifecycleChecks();

@@ -45,7 +45,6 @@ struct Availability {
     navigating: bool,
     has_project: bool,
     projects_disabled: bool,
-    settings_disabled: bool,
     extension_prompt: bool,
 }
 
@@ -65,7 +64,6 @@ impl Availability {
             && self.connected
             && !self.navigating
             && !self.projects_disabled
-            && !self.settings_disabled
             && !self.extension_prompt
     }
 }
@@ -138,7 +136,6 @@ impl Tau {
                     .iter()
                     .any(|project| project.id == self.view.project),
             projects_disabled: self.view.projects_disabled,
-            settings_disabled: self.view.settings_disabled,
             extension_prompt: self.view.prompt.is_some(),
         }
     }
@@ -237,7 +234,6 @@ mod tests {
             navigating: false,
             has_project: true,
             projects_disabled: false,
-            settings_disabled: false,
             extension_prompt: false,
         }
     }
@@ -283,8 +279,8 @@ mod tests {
             .new_session()
         );
         assert!(
-            !Availability {
-                settings_disabled: true,
+            Availability {
+                has_project: false,
                 ..ready()
             }
             .settings()

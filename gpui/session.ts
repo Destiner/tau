@@ -100,7 +100,6 @@ function createSession(scenario?: string, native?: NativeTransport) {
 
   const tau = useTau();
   const remote = createRemote(tau, !!native);
-  const settings = createSettings(!!native);
   const attachments = createAttachments(tau, !!native);
   const workspace = createWorkspace(tau, !!native, {
     // The host accepts no actions until durable drafts have been restored.
@@ -113,6 +112,7 @@ function createSession(scenario?: string, native?: NativeTransport) {
     return c ? JSON.stringify([c.key, c.generation, c.sessionId]) : '';
   });
 
+  const settings = createSettings(!!native, () => target.value);
   const now = shallowRef(Date.now());
   const clock = setInterval(() => {
     now.value = Date.now();
@@ -384,7 +384,7 @@ function createSession(scenario?: string, native?: NativeTransport) {
       return;
     }
     if (action.type === 'settings') {
-      if (action.target === target.value) await settings.dispatch(action);
+      await settings.dispatch(action);
       return;
     }
     if (action.type === 'attachments') {

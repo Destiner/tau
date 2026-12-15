@@ -71,7 +71,6 @@ pub struct SettingsUi {
     modal: FocusHandle,
     origin: Option<(String, FocusHandle)>,
     before_confirmation: Option<FocusHandle>,
-    target: String,
     token: String,
     handles: HashMap<String, FocusHandle>,
     stops: Vec<Stop>,
@@ -108,7 +107,6 @@ impl SettingsUi {
             modal: cx.focus_handle(),
             origin: None,
             before_confirmation: None,
-            target: String::new(),
             token: String::new(),
             handles: HashMap::new(),
             stops: Vec::new(),
@@ -145,7 +143,6 @@ impl SettingsUi {
 impl Tau {
     pub fn settings_open(&self) -> bool {
         self.view.settings.open
-            && self.settings_ui.target == self.view.target
             && !self.settings_ui.token.is_empty()
             && self.settings_ui.token == self.view.settings.token
     }
@@ -179,7 +176,6 @@ impl Tau {
             || self.feedback_modal_open()
             || self.projects_open()
             || self.pending_navigation > self.view.ack
-            || self.view.settings_disabled
             || self.view.projects_disabled
             || self.view.prompt.is_some()
             || self.header_ui.renaming()
@@ -189,7 +185,6 @@ impl Tau {
         self.settings_ui.origin = window
             .focused(cx)
             .map(|focus| (self.view.target.clone(), focus));
-        self.settings_ui.target = self.view.target.clone();
         self.picker = None;
         self.queue_ui.hide_preview();
         self.hints.dismiss();
@@ -283,7 +278,7 @@ impl Tau {
         let state = &next.settings;
         let allowed = !self.quit_open() && !next.feedback_state.modal;
         let ui = &mut self.settings_ui;
-        if !state.open || state.token.is_empty() || next.target != ui.target {
+        if !state.open || state.token.is_empty() {
             if !ui.token.is_empty() {
                 ui.token.clear();
                 ui.handles.clear();
