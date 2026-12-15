@@ -79,22 +79,25 @@ function createDriver(
   };
   const until = async (
     check: () => Promise<boolean>,
-    description: string,
+    description: string | (() => string),
   ): Promise<void> => {
     const deadline = performance.now() + 15000;
     do {
       if (await check()) return;
       await run('wait 24');
     } while (performance.now() < deadline);
-    assert.fail(`Timed out: ${description}`);
+    const detail =
+      typeof description === 'string' ? description : description();
+    assert.fail(`Timed out: ${detail}`);
   };
   const expect = async (
     selector: string,
     expected: Partial<Element> | null = {},
   ): Promise<void> => {
+    let elements: Element[] = [];
     await until(
       async () => {
-        const elements = await run(`find ${selector}`);
+        elements = await run(`find ${selector}`);
         return expected === null
           ? elements.length === 0
           : elements.length === 1 &&
@@ -103,7 +106,14 @@ function createDriver(
                 ([key, value]) => elements[0]![key as keyof Element] === value,
               );
       },
-      `${selector}: ${JSON.stringify(expected)}`,
+      () => {
+        const states = elements.map(({ visible, focused, disabled }) => ({
+          visible,
+          focused,
+          disabled,
+        }));
+        return `${selector}: ${JSON.stringify(expected)}; observed ${JSON.stringify(states)}`;
+      },
     );
   };
 

@@ -85,6 +85,9 @@ export default async function checkWorkflows(
     async ({ run, expect }) => {
       // Bootstrap has no saved content yet: do not show a blank transcript or
       // an editable composer in place of the delayed history loading state.
+      // The pre-host spinner has the same label. Wait for the actual
+      // session before advancing its tape; startup ignores commands.
+      await expect('id:session-title', { label: 'Main' });
       await expect('id:spinner', { label: 'Loading session' });
       await expect('id:composer', null);
       await run('key f8');
