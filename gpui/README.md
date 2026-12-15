@@ -6,7 +6,7 @@
 | ------------------------------------ | -------------------------------------------- |
 | [![Vue reference](vue.png)](vue.png) | [![Native window](preview.png)](preview.png) |
 
-Same development seed, 1100 × 740. These are earlier real Linux captures, not a pixel-diff test or evidence for later additions. The current Vue app is authoritative. See the [desktop parity matrix](PARITY.md) for the inventory, evidence levels and remaining gaps. [Milestone 4](https://tau-gpui-816bb86c44.pages.dev/#workflows) exercises isolated project, settings, attachment and file-viewer workflows on Linux. Tauri remains the product; this executable does not change its status.
+Same development seed, 1100 × 740. These are earlier real Linux captures, not a pixel-diff test or evidence for later additions. The current Vue app is authoritative. See the [desktop parity matrix](PARITY.md) for the inventory, evidence levels and remaining gaps. [Milestone 4](https://tau-gpui-816bb86c44.pages.dev/#workflows) exercises isolated project, settings, attachment and file-viewer workflows on Linux. [Milestone 5](https://tau-gpui-816bb86c44.pages.dev/#soak) covers longer sessions, [updated Settings](https://tau-gpui-816bb86c44.pages.dev/#settings-update) and a [new release comparison](bench/MILESTONE-5.md). Tauri remains the product.
 
 ## Run from the repository root
 
@@ -75,41 +75,66 @@ This mode runs Pi in RPC mode with the same Rust process manager, helper, worksp
 
 ## Reliability checks
 
-Use the same real-Pi environment as above. Run the window suites serially.
+Use the same real-Pi environment as above. Run the window suites serially. Pass `--no-env-file` to the outer Bun process as well to avoid loading checkout dotenv files.
 
 ```sh
-bun run test:gpui:reliability
-TAU_GPUI_STRESS_SEED=13459 bun run test:gpui:reliability
-bun run test:gpui:ssh  # Linux loopback only
+bun --no-env-file run test:gpui:reliability
+TAU_GPUI_STRESS_SEED=13459 bun --no-env-file run test:gpui:reliability
+bun --no-env-file run test:gpui:ssh  # Linux loopback only
 ```
 
 - [Host recovery](recovery-check.ts) kills Bun, suspends it while typing and interrupts a queued turn. Restart is explicit. The replacement must preserve both sessions' drafts and make uncertain work reviewable, not automatically submit it. [Native crash](crash-check.ts) also checks competing instances, interrupted streams, child cleanup and a corrupt checkpoint that requires repair before restart.
 - [Stress](stress-check.ts) randomizes the launch and completion order of three concurrent sessions and selects abort and process-kill targets from a repeatable seed. Each run checks 25 real model requests against synthetic answers, over 1,000 model deltas, four interruptions, cold-reopened drafts, JSONL turn order and process exit. This is a bounded fault test, not a long soak or a speed measurement. [Reading position](anchor-check.ts) exercises reflow above a parked reader, wheel input and Jump to Latest.
 - [Loopback SSH](loopback.ts) requires Linux, OpenSSH client/server, Bubblewrap with unprivileged user namespaces and a Node version with `process.execve`. The fixture pins a disposable host key, binds to IPv4 loopback, and uses a fixed private SSH configuration and a separate remote home. No external destination is enabled. [The canary](ssh-check.ts) checks real Pi streaming, queues, dropped SSH, local work while disconnected, explicit Reconnect and cold reopening. [Attachment staging](attachment-check.ts) separately verifies exact file bytes through the real helper without submitting a prompt. That earlier evidence is an opt-in driver probe, not evidence for the new attachment UI. The SSH script also includes [remote dialog](remote-check.ts) and [remote file](remote-files-check.ts) probes; their presence does not establish external-host support.
 
+### Milestone 5 · Extended reliability
+
+See [the soak and matched release results](bench/MILESTONE-5.md). On a dedicated Linux desktop, with the real-Pi prerequisites above:
+
+```bash
+bun --no-env-file run test:gpui:extended
+bun --no-env-file run test:gpui:soak  # three-round smoke only
+(
+  set -eo pipefail
+  umask 077
+  out=$(mktemp -d)
+  echo "$out"
+  TAU_GPUI_SOAK_ROUNDS=361 TAU_GPUI_SOAK_INTERVAL_MS=20000 \
+    bun --no-env-file run test:gpui:soak > "$out/rounds.ndjson"
+  bun --no-env-file gpui/soak-summary.ts < "$out/rounds.ndjson" > "$out/report.json"
+  bun --no-env-file -e 'if (!(await Bun.file(process.argv[1]).json()).atLeastTwoHours) process.exit(1)' "$out/report.json"
+)
+```
+
+Do not merge stderr into the NDJSON. The [summary](soak/summary.ts) requires complete ordered frames, valid counts and resource samples, but only `atLeastTwoHours` establishes the duration. Keep the exit status, build identity and logs together. Use a stable checkout: GPUI starts Bun from source. Run without other native or benchmark jobs.
+
+- [Mixed workload](soak-check.ts): one debug window, four isolated Pi processes, concurrent replies, queues, session changes, Settings, diagrams, Find, a 5,000-message history and a cold reopen. This fixture includes a tall turn and a thinking disclosure. [Resource samples](soak/resources.ts) include the GPUI process, Bun and four Pi children. Recorded CPU covers intervals between samples, not launch, first-round work or final shutdown.
+- Extended checks: [composer readiness](focus-check.ts), [one long streamed reply](long-stream-check.ts), [repeated host restarts](recovery-cycle-check.ts) and [idle eviction](eviction-check.ts). They include exact saved turns, user-controlled recovery and process identity checks. Pi can append an initial thinking-level change even without a prompt; [the guard](soak/unmodified.ts) otherwise requires byte-identical histories for untouched sessions.
+- The soak fails if sampled PSS exceeds 1,400 MiB or the descriptor count exceeds the initial sample by more than 16. These are test guardrails, not production limits or a substitute for examining trends.
+
 ## Long histories and desktop benchmarks
 
 At 96 messages the transcript switches to GPUI's variable-height list. It renders a bounded region around the reader, estimates unknown heights and saves parked positions by message identity and offset, not by retaining old transcripts. Short conversations keep the continuous column. Find still searches the complete model.
 
-- `bun run test:gpui:bench` checks synthetic fixture equality and Linux process accounting without running a desktop.
+- `bun run test:gpui:bench` checks fixture equality, Linux process accounting and both benchmark and soak summaries without running a desktop.
 - `bun run test:gpui:history` uses the real-Pi prerequisites on Linux. It exercises 5,000 messages, bounded mounted rows, offscreen search, a draft, session switches, resizing, wheel input and Jump to Latest.
 - [Desktop comparison](bench/README.md) describes the matched release workflows, isolated X11 requirements, measurement limits and adoption criteria. [Milestone 3 results](bench/RESULTS.md) cover Linux only.
 
 ### Milestone 4 verification notes
 
-Three **GPUI-only** optimized Linux launches after the feature work used the same scripted desktop workflow as Milestone 3. All completed the 5,000-message round trip, restored draft and process checks. Pooled key-to-drawable p95 was 24.9 ms idle (48 keys), 29.6 ms streaming (48 keys) and 26.4 ms in history (15 keys). Median whole-tree PSS was 418.8 MiB at one session and 690.3 MiB at four. This is a smoke check, not a new paired comparison. Recheck history open and switching on a matched build before drawing conclusions.
+Three **GPUI-only** optimized Linux launches after the feature work used the same scripted desktop workflow as Milestone 3. All completed the 5,000-message round trip, restored draft and process checks. Pooled key-to-drawable p95 was 24.9 ms idle (48 keys), 29.6 ms streaming (48 keys) and 26.4 ms in history (15 keys). Median whole-tree PSS was 418.8 MiB at one session and 690.3 MiB at four. This is a smoke check, not a new paired comparison. See [M5](bench/MILESTONE-5.md) for matched launches.
 
-The final serial window, features, history, Pi, reliability and loopback SSH suites passed. Keep the following in the soak plan:
+The M4 window, features, history, Pi, reliability and loopback SSH suites passed serially. These observations informed M5:
 
 - A delayed-host reproduction confirmed that the startup spinner can appear before the session accepts fixture commands. The Retry test now waits for the session title; the restored-attachment test waits for Send to be enabled.
-- Earlier composer-focus timeouts in history and a sandbox window have no confirmed cause. Check launch and navigation under load; do not infer a fix from passing reruns. Also revisit the earlier stress timeout at `round-2/send-2-reply` and sustained wheel latency.
+- Earlier composer-focus timeouts in history and a sandbox window have no confirmed cause. Check launch and navigation under load; do not infer a fix from passing reruns. M5 also revisited the stress timeout at `round-2/send-2-reply` and measured sustained wheel input.
 
 ## Architecture and limits
 
 - [The Rust backend](../src-tauri/src/lib.rs) defaults to the `tauri-app` feature. The GPUI binary links the same package without that feature, so its dependency graph needs no Tauri, webview, or historical GPUI patches. The [alternate entry point](../src-tauri/src/runtime.rs) requires an isolated local profile even in optimized builds. Tauri keeps its existing profile selection and diagnostics.
 - [session.ts](session.ts) calls [useTau](../src/composables/useTau/index.ts). The controller still owns RPCs, generations, queues, workflow replacement and recovery. In real mode [host.ts](host.ts) installs a [native transport](../src/lib/native-transport.ts); only fixtures use the mocked Tauri registry and browser globals. In Tauri the same calls default to the existing invoke and event APIs.
 - [bridge.rs](src/bridge.rs) multiplexes actions, render frames, native commands, replies and Pi events over Bun's stdio. [Workers](src/backend.rs) serialize calls per runtime off the UI thread. Only display updates may be coalesced. Transcript updates reuse unchanged prefixes within the same target, and the reader applies every delta before replacing pending display frames.
-- The [formatter](format.ts) delegates block parsing and language highlighting to one [Bun worker](render-worker.ts). It uses Marked, the Vue highlighter and Pele with [shared diagram limits](../src/lib/diagram-options.ts), not browser HTML. Only the latest target's results are applied. At most 128 distinct candidate texts (131,072 UTF-16 code units each) and an 8 MiB layout budget are considered per view. Work exceeding five seconds falls back rather than blocking the controller.
+- The [formatter](format.ts) delegates block parsing and language highlighting to one [Bun worker](render-worker.ts). It uses Marked, the Vue highlighter and Pele with [shared diagram limits](../src/lib/diagram-options.ts), not browser HTML. Session changes reuse the worker, reset target-specific caches and reject obsolete results. At most 128 distinct candidate texts (131,072 UTF-16 code units each) and an 8 MiB layout budget are considered per view. Work exceeding five seconds falls back rather than blocking the controller.
 - [Diagram normalization](diagram.ts) resolves theme colors and validates SVG. [Rust rasterization](src/raster.rs) rechecks resources, disables image loading and runs off the UI thread. Up to 24 recent distinct drawings share a 16-megapixel cache, with a four-megapixel cap per drawing. Budget limits can leave older diagrams as code.
 - Draft edits identify their owning controller; sends also check runtime generation, session identity and draft text. An acknowledgement means dispatch, **not** Pi completion. Each pipe has contiguous frame numbers and a 32 MiB frame cap. [Protocol checks](protocol-check.ts) inject malformed, premature, dropped and duplicated input. Reader failure or lost reliable delivery closes the host. A half-second heartbeat detects an unresponsive event loop after about six seconds; startup also has a 25-second first-view deadline. Stale callbacks cannot enter a new host epoch. Linux binds direct children to their launching threads; abrupt exit on macOS remains unverified.
 - In isolated mode [the journal](src/drafts.rs) overlays pending native edits on [controller snapshots](drafts.ts). The bridge checkpoints a send as uncertain **before** writing it to Bun. [Storage](src/recovery_file.rs) uses a versioned, 8 MiB, private file with atomic replacement under a single workspace lease. The file is unencrypted and may contain synthetic message text. Invalid checkpoints block recovery rather than being overwritten. An abrupt native crash can recover the last committed checkpoint, not necessarily keystrokes still in memory. The journal covers text drafts, queued and failed messages, not open dialogs, files, or running tasks. Review the persisted history before manually retrying. No recovery across disposal of the launcher's test directory.
@@ -118,7 +143,7 @@ The final serial window, features, history, Pi, reliability and loopback SSH sui
 
 Recovery is scoped to the disposable profile, not transient controller keys alone. Attachment records bind project path, connection, working directory and saved-session identity/path (or the explicit phantom identity). [Recovery](attachment-recovery.ts) checks these against the current workspace and history before restoring bytes; unresolved or uncertain work is reviewable, never automatically replayed. [Attachment storage](attachment-drafts.ts) validates the complete bounded private snapshot before exposing entries. Text and attachment checkpoints are separate and unencrypted; they are not a backup after the launcher deletes its directory.
 
-On normal isolated quit, [the bridge](src/bridge.rs) sends a drain **after** the last action, keeping both pipes available for backend replies. [Bun](host.ts) waits for local work and attachment storage, then sends the terminal action ID and a fresh draft snapshot. The window stays open until the reader receives it, the child exits successfully, cleanup completes and the native journal saves. Drain and cleanup have separate three- and five-second deadlines; those do not bound filesystem calls. A [blocked final checkpoint](quit-failure-check.ts) shows a warning and disables Restart. Quitting again requires explicit **Quit Anyway** confirmation.
+On normal isolated quit, [the bridge](src/bridge.rs) sends a drain **after** the last action, keeping both pipes available for backend replies. [Bun](host.ts) drains finite local actions and [Settings teardown](settings.ts) while replies can still arrive. It stops admitting Pi events before the final attachment flush, rechecks local work and sends the terminal action ID and a fresh draft snapshot. It does not wait for arbitrary Pi turns to complete. The window stays open until the reader receives it, the child exits successfully, cleanup completes and the native journal saves. Drain and cleanup have separate three- and five-second deadlines; those do not bound filesystem calls. A [blocked final checkpoint](quit-failure-check.ts) shows a warning and disables Restart. Quitting again requires explicit **Quit Anyway** confirmation.
 
 On host failure, cancellation starts immediately off the UI thread. [Backend teardown](src/backend.rs) closes queues and cancels the shared runtime before joining workers. Only confirmed cleanup permits manual host replacement. [Repeated crash checks](attachment-crash-check.ts) cover two controller failures and a cold reopen with text, original bytes and a separate background draft.
 
@@ -132,5 +157,6 @@ On host failure, cancellation starts immediately off the UI thread. [Backend tea
 - [ ] Compare complete release builds on macOS, including Bun. Measure typing during streaming, long transcripts and session switches before deciding whether the gains justify packaging another process.
 - [x] Exercise the [M4 isolated workflows](PARITY.md): project lifecycle, loopback SSH, attachments and recovery, file inspection, archive windowing, table selection, prompt and command variants, settings and guarded shutdown.
 - [ ] Resolve adoption gaps: arbitrary project/import and trust workflows, production attachments, authentication, genuine MCP/package management, updates/reporting and macOS integration.
-- [ ] Soak test interruption, cleanup, concurrency, cold restarts and long histories.
+- [x] Run the [isolated Linux soak](bench/MILESTONE-5.md), fault injection, eviction, cold restarts and sustained scrolling checks.
+- [ ] Repeat extended use on a packaged Mac build and investigate unresolved intermittent failures.
 - [ ] Produce an independently installable macOS candidate with isolated storage and rollback. Keep Tauri runnable throughout.

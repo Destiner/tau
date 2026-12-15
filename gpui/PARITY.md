@@ -18,6 +18,13 @@ M4 checks cover [2,000-row archive navigation](archive-check.ts), Settings [canc
 
 The Settings reference is `main` at `1d6347e` (#99), newer than the Vue files in this checkout and the M4 gallery. [Gear triggers](commands.ts) use shortcut hints and restore focus from the sidebar and first-run toolbar. [Native checks](settings-window-check.ts) cover the compact navigation, guarded backdrop dismissal, provider grouping and source confirmations. The [row helper](../src/lib/agent-settings/package-rows.ts) is the same one used by Vue. At 430 × 650, the dialog measured 398 × 580 in both shells. The GPUI check bypassed the 640px window minimum on the test window only; it does not change the supported minimum. Only the disposable Pi model scope is writable outside the in-memory fixture.
 
+### M5 verification boundary
+
+[Updated Settings](https://tau-gpui-816bb86c44.pages.dev/#settings-update) supersede the earlier gallery examples. The [session recording](https://tau-gpui-816bb86c44.pages.dev/sessions.mp4) is a short demonstration of independent drafts, queues, Find, Settings and reopening, not a recording of the [two-hour test](soak-check.ts). [Results and limitations](bench/MILESTONE-5.md) distinguish debug-driver checks from optimized desktop timings.
+
+- **Window, Pi** · [Focus after navigation](focus-check.ts), [long streamed text](long-stream-check.ts), [repeated shutdown and recovery](recovery-cycle-check.ts), [failed quit and explicit exit](quit-failure-check.ts) and [idle eviction](eviction-check.ts). A complete message label does not establish visibility of every paragraph. The historical intermittent timeouts remain unexplained.
+- **Logic** · [Settings close and drain](settings-check.ts), [attachment recovery capacity](attachment-drafts-check.ts) and [worker reuse](format-check.ts). A [gated Chromium test](../tests/e2e/pi-scenario-delayed-hydration.e2e.ts) exercises the shared controller when settled history arrives during a newer reply. This is browser evidence, not a GPUI window test.
+
 ## Control geometry and interaction checks
 
 These measurements describe the built Vue app in Chromium and the native Linux window at 1×. Use the rendered result, not just a single component’s CSS: shared menu styles also affect the model rows. Fractional web sizes are rounded here. The native checks use the Kit driver; they do not depend on saved screenshots or a browser.
