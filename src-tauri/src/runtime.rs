@@ -24,11 +24,21 @@ fn directory(name: &str) -> Result<PathBuf, String> {
 }
 
 fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
-    path.is_absolute()
-        && path.starts_with(root)
-        && path
-            .canonicalize()
-            .is_ok_and(|p| p.starts_with(root) && p != root)
+    storage::validate_isolated_path(root, path).is_ok() && path.exists()
+}
+
+fn local_session_path_is_safe(root: &std::path::Path, command: &str, value: &Value) -> bool {
+    match value {
+        Value::Null => command == "start_pi",
+        Value::String(path) => {
+            let path = std::path::Path::new(path);
+            // Registration treats relative strings as advisory identities and
+            // discovers the real JSONL file in the trusted session directory.
+            (command == "register_session" && !path.is_absolute())
+                || storage::validate_isolated_session_file(root, path).is_ok()
+        }
+        _ => false,
+    }
 }
 
 impl Runtime {
@@ -279,12 +289,17 @@ impl Runtime {
                         })
                     });
                 let valid_local = inside(&self.root, path)
+                    && path.is_dir()
                     && record.is_some_and(|record| record.remote.is_none())
-                    && !args["sessionPath"]
-                        .as_str()
-                        .is_some_and(|p| !inside(&self.root, p.as_ref()));
+                    && local_session_path_is_safe(&self.root, command, &args["sessionPath"]);
                 if !valid_remote && !valid_local {
                     return Err("The session is outside the test profile.".into());
+                }
+                if command == "start_pi" {
+                    storage::invoke("validate_isolated_workspace", serde_json::json!({"root": self.root}))
+                        .map_err(|_| Value::String(
+                            "The isolated workspace is unsafe or unavailable. Relaunch the preview.".into()
+                        ))?;
                 }
             }
             _ => {}
@@ -370,6 +385,56 @@ mod tests {
                 "The session is outside the test profile.".into()
             ))
         );
+    }
+
+    #[test]
+    fn explicit_local_launch_validates_existing_files_but_allows_new_sessions() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let path = root.join("saved.jsonl");
+        let value = serde_json::json!(path);
+        assert!(local_session_path_is_safe(&root, "start_pi", &Value::Null));
+        assert!(local_session_path_is_safe(&root, "start_pi", &value));
+        assert!(local_session_path_is_safe(
+            &root,
+            "register_session",
+            &value
+        ));
+        assert!(local_session_path_is_safe(
+            &root,
+            "register_session",
+            &serde_json::json!("saved")
+        ));
+        assert!(!local_session_path_is_safe(
+            &root,
+            "start_pi",
+            &serde_json::json!("saved")
+        ));
+        assert!(!local_session_path_is_safe(
+            &root,
+            "start_pi",
+            &serde_json::json!(root)
+        ));
+        std::fs::write(&path, b"synthetic").unwrap();
+        assert!(local_session_path_is_safe(&root, "start_pi", &value));
+        #[cfg(unix)]
+        {
+            let alias = root.join("alias.jsonl");
+            std::fs::hard_link(&path, &alias).unwrap();
+            assert!(!local_session_path_is_safe(&root, "start_pi", &value));
+            assert!(!local_session_path_is_safe(
+                &root,
+                "register_session",
+                &value
+            ));
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            assert!(!local_session_path_is_safe(
+                &root,
+                "start_pi",
+                &serde_json::json!(alias)
+            ));
+        }
     }
 
     #[test]

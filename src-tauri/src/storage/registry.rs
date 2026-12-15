@@ -147,7 +147,7 @@ pub(crate) fn default_session_dir(project_path: &str) -> Result<PathBuf, String>
 /// Missing leaves are allowed for fresh sessions, but every existing ancestor
 /// must resolve in place. This also rejects dangling symlinks before writes.
 #[cfg(not(feature = "tauri-app"))]
-pub(super) fn validate_isolated_path(root: &Path, path: &Path) -> Result<(), String> {
+pub(crate) fn validate_isolated_path(root: &Path, path: &Path) -> Result<(), String> {
     let unsafe_path = || "Local session storage is outside the test profile.".to_string();
     if !root.is_absolute()
         || root.canonicalize().as_deref().ok() != Some(root)
@@ -162,21 +162,147 @@ pub(super) fn validate_isolated_path(root: &Path, path: &Path) -> Result<(), Str
     {
         return Err(unsafe_path());
     }
-    let mut ancestor = path;
-    loop {
-        match fs::symlink_metadata(ancestor) {
-            Ok(_) => {
-                if ancestor.canonicalize().as_deref().ok() != Some(ancestor) {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || (current != path && !metadata.is_dir()) {
                     return Err(unsafe_path());
                 }
-                return Ok(());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                ancestor = ancestor.parent().ok_or_else(unsafe_path)?;
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(_) => return Err(unsafe_path()),
         }
     }
+    Ok(())
+}
+
+/// Existing files must not alias another profile through a hardlink. Open every
+/// component without following links and inspect the descriptor, not a prior stat.
+#[cfg(not(feature = "tauri-app"))]
+pub(super) fn open_isolated_file(path: &Path) -> Result<Option<fs::File>, String> {
+    open_isolated_entry(path, false, false)
+}
+
+#[cfg(not(feature = "tauri-app"))]
+fn open_isolated_entry(
+    path: &Path,
+    directory_leaf: bool,
+    create_directories: bool,
+) -> Result<Option<fs::File>, String> {
+    use std::io;
+    let invalid = || "Local session storage is unsafe or unavailable.".to_string();
+    if !path.is_absolute()
+        || path.components().any(|part| {
+            !matches!(
+                part,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
+        })
+    {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    let opened = {
+        use std::ffi::CString;
+        use std::os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::ffi::OsStrExt,
+        };
+        let mut directory = fs::File::open("/").map_err(|_| invalid())?;
+        let parts: Vec<_> = path
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        if parts.is_empty() {
+            return Err(invalid());
+        }
+        let mut result = None;
+        for (index, part) in parts.iter().enumerate() {
+            let name = CString::new(part.as_bytes()).map_err(|_| invalid())?;
+            let last = index + 1 == parts.len();
+            let flags = libc::O_RDONLY
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_CLOEXEC
+                | if last && !directory_leaf {
+                    0
+                } else {
+                    libc::O_DIRECTORY
+                };
+            let mut fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
+            if fd < 0
+                && create_directories
+                && io::Error::last_os_error().kind() == io::ErrorKind::NotFound
+            {
+                if unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o700) } != 0
+                    && io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists
+                {
+                    return Err(invalid());
+                }
+                fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
+            }
+            if fd < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::NotFound {
+                    return Ok(None);
+                }
+                return Err(invalid());
+            }
+            let file = unsafe { fs::File::from_raw_fd(fd) };
+            if last {
+                result = Some(file);
+            } else {
+                directory = file;
+            }
+        }
+        result.ok_or_else(invalid)?
+    };
+    #[cfg(not(unix))]
+    let opened = {
+        let mut current = PathBuf::new();
+        for part in path.components() {
+            current.push(part.as_os_str());
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.file_type().is_symlink() => return Err(invalid()),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if create_directories {
+                        fs::create_dir(&current).map_err(|_| invalid())?;
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                Err(_) => return Err(invalid()),
+            }
+        }
+        fs::File::open(path).map_err(|_| invalid())?
+    };
+    let metadata = opened.metadata().map_err(|_| invalid())?;
+    if (directory_leaf && !metadata.is_dir()) || (!directory_leaf && !metadata.is_file()) {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (!directory_leaf && metadata.nlink() != 1)
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(Some(opened))
+}
+
+#[cfg(not(feature = "tauri-app"))]
+pub(crate) fn validate_isolated_session_file(root: &Path, path: &Path) -> Result<(), String> {
+    validate_isolated_path(root, path)?;
+    open_isolated_file(path)?;
+    Ok(())
 }
 
 #[cfg(not(feature = "tauri-app"))]
@@ -186,12 +312,12 @@ pub(super) fn validate_isolated_session_storage(
 ) -> Result<(), String> {
     validate_isolated_path(root, directory)?;
     let registry_path = directory.join(SESSION_REGISTRY_FILENAME);
-    validate_isolated_path(root, &registry_path)?;
-    validate_isolated_path(root, &registry_path.with_extension("tmp"))?;
+    validate_isolated_session_file(root, &registry_path)?;
+    validate_isolated_session_file(root, &registry_path.with_extension("tmp"))?;
     let registry: crate::models::TauSessionRegistry = read_json_or_default(&registry_path)?;
     for record in registry.sessions {
         if let Some(path) = record.path {
-            validate_isolated_path(root, Path::new(&path))?;
+            validate_isolated_session_file(root, Path::new(&path))?;
         }
     }
     // Legacy records discover their paths by scanning the directory.
@@ -201,7 +327,7 @@ pub(super) fn validate_isolated_session_storage(
                 .map_err(|_| "Cannot verify local session storage.")?
                 .path();
             if path.extension() == Some(OsStr::new("jsonl")) {
-                validate_isolated_path(root, &path)?;
+                validate_isolated_session_file(root, &path)?;
             }
         }
     }
@@ -211,28 +337,138 @@ pub(super) fn validate_isolated_session_storage(
 pub(super) fn read_json_or_default<T: DeserializeOwned + Default>(
     path: &Path,
 ) -> Result<T, String> {
-    if !path.exists() {
-        return Ok(T::default());
-    }
-    let bytes =
-        fs::read(path).map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Could not parse {}: {error}", path.display()))
+    #[cfg(feature = "tauri-app")]
+    let bytes = {
+        if !path.exists() {
+            return Ok(T::default());
+        }
+        fs::read(path).map_err(|error| format!("Could not read {}: {error}", path.display()))?
+    };
+    #[cfg(not(feature = "tauri-app"))]
+    let bytes = {
+        use std::io::Read;
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        let Some(file) = open_isolated_file(path)? else {
+            return Ok(T::default());
+        };
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Could not read isolated settings.")?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("Isolated settings are too large.".into());
+        }
+        bytes
+    };
+    #[cfg(feature = "tauri-app")]
+    let parsed = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()));
+    #[cfg(not(feature = "tauri-app"))]
+    let parsed = serde_json::from_slice(&bytes)
+        .map_err(|_| "Could not parse isolated settings.".to_string());
+    parsed
 }
 
 pub(super) fn write_json_atomic(path: &Path, value: &impl serde::Serialize) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "The settings path is invalid.".to_string())?;
+    #[cfg(feature = "tauri-app")]
     fs::create_dir_all(parent)
         .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
     let temporary = path.with_extension("tmp");
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|error| format!("Could not encode Tau settings: {error}"))?;
-    fs::write(&temporary, bytes)
-        .map_err(|error| format!("Could not write {}: {error}", temporary.display()))?;
-    fs::rename(&temporary, path)
-        .map_err(|error| format!("Could not save {}: {error}", path.display()))
+    #[cfg(feature = "tauri-app")]
+    {
+        fs::write(&temporary, bytes)
+            .map_err(|error| format!("Could not write {}: {error}", temporary.display()))?;
+        fs::rename(&temporary, path)
+            .map_err(|error| format!("Could not save {}: {error}", path.display()))
+    }
+    #[cfg(not(feature = "tauri-app"))]
+    {
+        open_isolated_file(path)?;
+        let existing_temporary = open_isolated_file(&temporary)
+            .map_err(|_| "Could not write isolated settings: unsafe temporary file.")?;
+        #[cfg(unix)]
+        {
+            use std::os::{
+                fd::{AsRawFd, FromRawFd},
+                unix::ffi::OsStrExt,
+            };
+            use std::{ffi::CString, io::Write};
+            let directory = open_isolated_entry(parent, true, true)?
+                .ok_or("Cannot open isolated settings folder.")?;
+            let temporary_name = CString::new(
+                temporary
+                    .file_name()
+                    .ok_or("Invalid isolated settings path.")?
+                    .as_bytes(),
+            )
+            .map_err(|_| "Invalid isolated settings path.")?;
+            let target_name = CString::new(
+                path.file_name()
+                    .ok_or("Invalid isolated settings path.")?
+                    .as_bytes(),
+            )
+            .map_err(|_| "Invalid isolated settings path.")?;
+            if existing_temporary.is_some()
+                && unsafe { libc::unlinkat(directory.as_raw_fd(), temporary_name.as_ptr(), 0) } != 0
+            {
+                return Err("Cannot replace isolated settings temporary file.".into());
+            }
+            // Never truncate a preexisting inode, even if it changes after validation.
+            let fd = unsafe {
+                libc::openat(
+                    directory.as_raw_fd(),
+                    temporary_name.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_NONBLOCK
+                        | libc::O_CLOEXEC,
+                    0o600,
+                )
+            };
+            if fd < 0 {
+                return Err("Cannot create isolated settings temporary file.".into());
+            }
+            let mut file = unsafe { fs::File::from_raw_fd(fd) };
+            file.write_all(&bytes)
+                .map_err(|_| "Cannot write isolated settings.")?;
+            if unsafe {
+                libc::renameat(
+                    directory.as_raw_fd(),
+                    temporary_name.as_ptr(),
+                    directory.as_raw_fd(),
+                    target_name.as_ptr(),
+                )
+            } != 0
+            {
+                return Err("Cannot save isolated settings.".into());
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            use std::io::Write;
+            open_isolated_entry(parent, true, true)?
+                .ok_or("Cannot open isolated settings folder.")?;
+            if existing_temporary.is_some() {
+                fs::remove_file(&temporary).map_err(|_| "Cannot replace isolated settings.")?;
+            }
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)
+                .map_err(|_| "Cannot create isolated settings.")?;
+            file.write_all(&bytes)
+                .map_err(|_| "Cannot write isolated settings.")?;
+            fs::rename(&temporary, path).map_err(|_| "Cannot save isolated settings.".into())
+        }
+    }
 }
 
 #[cfg(all(test, not(feature = "tauri-app")))]
@@ -348,6 +584,59 @@ mod isolated_tests {
             fs::remove_file(&path).unwrap();
             fs::write(&target, b"{}").unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_storage_rejects_hardlinked_registry_temporary_and_legacy_files() {
+        let (_temporary, root, directory) = fixture();
+        fs::create_dir_all(&directory).unwrap();
+        let source = root.join("source");
+        fs::write(&source, b"{}").unwrap();
+        for path in [
+            directory.join(SESSION_REGISTRY_FILENAME),
+            directory
+                .join(SESSION_REGISTRY_FILENAME)
+                .with_extension("tmp"),
+            directory.join("legacy.jsonl"),
+        ] {
+            fs::hard_link(&source, &path).unwrap();
+            assert!(validate_isolated_session_storage(&root, &directory).is_err());
+            assert!(read_json_or_default::<serde_json::Value>(&path).is_err());
+            assert!(write_json_atomic(&path, &json!({"changed": true})).is_err());
+            assert_eq!(fs::read(&source).unwrap(), b"{}");
+            fs::remove_file(&path).unwrap();
+        }
+        let registry = directory.join(SESSION_REGISTRY_FILENAME);
+        let temporary = registry.with_extension("tmp");
+        fs::hard_link(&source, &temporary).unwrap();
+        assert!(write_json_atomic(&registry, &json!({"sessions": []})).is_err());
+        assert!(!registry.exists());
+        assert_eq!(fs::read(&source).unwrap(), b"{}");
+        fs::remove_file(&temporary).unwrap();
+        let saved = directory.join("saved.jsonl");
+        persist_session(&directory, &saved);
+        fs::hard_link(&source, &saved).unwrap();
+        assert!(validate_isolated_session_storage(&root, &directory).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolated_storage_rejects_fifo_without_waiting_for_a_writer() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let (_temporary, root, directory) = fixture();
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("legacy.jsonl");
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(open_isolated_file(&path).is_err());
+        assert!(validate_isolated_session_storage(&root, &directory).is_err());
+        assert!(super::super::discovery::parse_session_file(&path).is_err());
+        fs::remove_file(&path).unwrap();
+        let registry = directory.join(SESSION_REGISTRY_FILENAME);
+        let name = CString::new(registry.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(read_json_or_default::<serde_json::Value>(&registry).is_err());
     }
 
     #[test]

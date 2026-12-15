@@ -16,5 +16,7 @@ pub use registry::pi_agent_dir;
 #[cfg(feature = "tauri-app")]
 pub(crate) use registry::remote_project;
 pub(crate) use registry::{default_session_dir, registered_project};
+#[cfg(not(feature = "tauri-app"))]
+pub(crate) use registry::{validate_isolated_path, validate_isolated_session_file};
 #[allow(unused_imports)] // Retained for crate-internal callers of the storage facade.
 pub(crate) use sessions::list_sessions_in;

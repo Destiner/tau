@@ -47,7 +47,10 @@ pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
             let project_path: String = arg(&args, "projectPath")?;
             if registered_project(&project_path)?.is_some_and(|project| project.remote.is_none()) {
                 let path: String = arg(&args, "sessionPath")?;
-                validate_isolated_path(root, std::path::Path::new(&path))?;
+                let path = std::path::Path::new(&path);
+                if command != "register_session" || path.is_absolute() {
+                    validate_isolated_session_file(root, path)?;
+                }
             }
         }
     }
@@ -189,8 +192,8 @@ pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
 
 fn validate_local_storage(root: &std::path::Path) -> Result<(), String> {
     let projects = project_registry_path()?;
-    validate_isolated_path(root, &projects)?;
-    validate_isolated_path(root, &projects.with_extension("tmp"))?;
+    validate_isolated_session_file(root, &projects)?;
+    validate_isolated_session_file(root, &projects.with_extension("tmp"))?;
     for project in load_project_registry()?.projects {
         if project.remote.is_none() {
             let directory = default_session_dir(&project.path)?;
