@@ -6,7 +6,7 @@
 | ------------------------------------ | -------------------------------------------- |
 | [![Vue reference](vue.png)](vue.png) | [![Native window](preview.png)](preview.png) |
 
-Same development seed, 1100 × 740. These are real captures, not a pixel-diff test. See the [desktop parity matrix](PARITY.md) for the full Vue inventory, native evidence and gaps. The native sidebar supports project rename, reorder and archive; adding/removing projects, external SSH, settings and attachment intake are not enabled.
+Same development seed, 1100 × 740. These are earlier real Linux captures, not a pixel-diff test or evidence for later additions. The current Vue app is authoritative. See the [desktop parity matrix](PARITY.md) for the inventory, evidence levels and remaining gaps. [Milestone 4](https://tau-gpui-816bb86c44.pages.dev/#workflows) exercises isolated project, settings, attachment and file-viewer workflows on Linux. Tauri remains the product; this executable does not change its status.
 
 ## Run from the repository root
 
@@ -17,7 +17,7 @@ bun run gpui
 
 Use rustup (the toolchain pin is local to `gpui/`) and Bun on `PATH`. On macOS use the Xcode toolchain. Linux needs a working X11 display, graphics drivers and development libraries, including `libxkbcommon-x11-dev` on Debian. The first Cargo build is substantial. Run `bun run dev` separately for the Vue reference.
 
-- By default the workspace, replies and Pi transport are synthetic and in memory. No real Pi process, SSH connection, Tau profile or user session files are used. Closing the app discards the workspace, including drafts.
+- By default the workspace, replies and Pi transport are synthetic and in memory. No real Pi process, SSH connection, Tau profile or user session files are used. Closing the app discards this synthetic workspace, including drafts. Synthetic settings management is not provider authentication, package installation or live MCP authorization.
 - Try switching sessions with an unsent multiline draft, starting a new conversation, or stopping a streaming reply. Use Cmd (Ctrl on Linux) + K for commands, + P for sessions and + N for a new session. Cmd/Ctrl + . stops Pi even while a draft replaces the Stop button with Queue. Enter sends or steers, Shift+Enter inserts a newline and Cmd/Ctrl+Enter queues a follow-up while busy. The sandbox displays queued work but does not simulate Pi consuming it.
 - While Pi is working, the eight-dot indicator gives way to the assistant’s reply. The horizontal queue shows steering first and numbered follow-ups second. Hover or focus a chip to read its full text. The × clears pending messages; stopping Pi does not clear them. Cmd/Ctrl+Shift+D reviews rejected messages without overwriting a newer draft.
 - Hover or focus an eligible saved session to reveal Archive in place of its timestamp. The footer archive button or Cmd/Ctrl+Shift+H switches lists. Opening an archived session does not restore it; use Unarchive or send a message.
@@ -25,20 +25,33 @@ Use rustup (the toolchain pin is local to `gpui/`) and Bun on `PATH`. On macOS u
 - Use Cmd/Ctrl+Shift+P to switch projects, Cmd/Ctrl+Shift+R to rename a session and Cmd/Ctrl+Shift+U to mark it read or unread. Right-click a project for New Session or Rename Project; a session offers read/unread and Archive when eligible. Shift+F10 opens the focused row’s menu. The palette includes Expand/Collapse Project and Move Project Up/Down. Right-click selected text in a draft, rename dialog or extension field for Cut, Copy and Paste. Drag the divider or use the arrow keys when focused; double-click resets it.
 - Cmd/Ctrl+F searches the active transcript. Enter and Shift+Enter step through matches, Escape closes search. Scroll back to park, or use Jump to Latest to resume following. A muted dot marks a running tool. Hover or keyboard-focus an expandable tool to see its chevron; click to inspect arguments and results. Cmd/Ctrl+Shift+B requests earlier messages when available.
 - Hover a code fence to copy it. A closed `mermaid` fence can become an inline diagram. Expand it to pan by dragging or scrolling and zoom with Cmd/Ctrl+wheel. Click or press Escape to return. Invalid or incomplete diagrams stay readable as code.
-- Extension prompts replace normal composition. A single-line answer submits with Enter; in a multiline editor use Cmd/Ctrl+Enter. Escape cancels a prompt. While a local Pi runtime is disconnected, Retry replaces the composer without discarding its draft. Cmd/Ctrl+Q or +W asks for confirmation when work is in progress, including background sessions.
+- Extension prompts replace normal composition. A single-line answer submits with Enter; in a multiline editor use Cmd/Ctrl+Enter. Escape cancels a prompt. While a local Pi runtime is disconnected, Retry replaces the composer without discarding its draft. Cmd/Ctrl+Q or +W and window close share the quit guard, including background work, unacknowledged sends, attachment reads and settings at risk. Pending operations block confirmation; cancellation restores a still-valid origin rather than focusing behind a modal.
 - `TAU_GPUI_SCENARIO=saved-session-conversation bun run gpui` expects exactly `Explain the fixture` and replies `Deterministic reply.`. Scenarios are strict scripts, not free-form chat. In gated scenarios F8 advances one fixture gate. See [window-check.ts](window-check.ts) for complete sequences.
+
+## M4 reproduction scope
+
+Use synthetic inputs only. [PARITY.md](PARITY.md) distinguishes exercised behavior from source review and unavailable operations.
+
+- **Workspace:** first run and project actions use scoped choices and the shared controller. Removal rejects outstanding drafts, queues, attachment reads and active work. Arbitrary folders, imports, trust escalation and production profiles are not enabled.
+- **Settings:** global Settings can open without an active session. The shell uses `useAgentSettings` for reads and writes; the dialog owns its search, shortlist draft, confirmations and close guard. Isolated genuine reads and model-scope writes are distinct from synthetic-only provider/MCP/package management. No credential entry or live OAuth is provided.
+- **Attachments and files:** the file picker, text excerpts, staging and previews use existing attachment logic. OS paste/drop and rejected-work review still need broader end-to-end coverage. Isolated local path intake and descriptor-safe project file reads are Linux-only. Previews are bounded text/raster views, not arbitrary resource loading or general document/media viewers. New UI and recovery probes do not establish production-file coverage.
+- **Remote:** the dialog uses shared destination/directory state through the disposable loopback adapter. No arbitrary SSH destination or real-host authentication is enabled. Remote-file probes do not establish general remote viewer parity.
+- **Platform:** macOS application-menu wiring is source-level only. Linux windows and Apple-label previews do not verify AppKit, IME, clipboard, gestures, accessibility or Retina behavior.
 
 ## Verification
 
 ```sh
 bun run test:gpui          # TypeScript, controller, projections, formatting, recovery and protocol checks
 bun run test:gpui:window   # real windows via the Kit stdin driver; needs a display
+bun run test:gpui:features # M4 feature probes; real isolated Pi prerequisites below
 (cd gpui && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
 cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
 [check.ts](check.ts) verifies draft isolation and stale actions, delivery, stale runtime output, steering/follow-up/clear/stop, a choice interrupting typing, process failure and retry, and delayed Plan → Implement replacement. Each scripted run must also satisfy the original [Pi scenario](../tests/support/pi-scenario) expectations. The window suite exercises actual keyboard and pointer input, focus, isolation of undo history, queuing, delivery, extension cancellation, recovery with two drafts, and navigating both workflow phases. It also checks sidebar archive eligibility, hover and keyboard focus, queue previews and scrolling at narrow widths, rejected draft recovery, activity labels, selector alignment, two-paragraph spacing and the transition from a full-height new-session editor to a docked composer.
+
+The [extension fixture](extension-success-check.ts) exercises 14 exact answers, cancellation, whitespace and stale prompts with keyboard and pointer input. [Markdown checks](table-check.ts) copy full and partial table ranges in reading order. Simple inline tables use up to 512 separate text views with 128 KiB total cell data. Links, complex cells or larger layouts retain the original Markdown renderer and its single-cell selection limit.
 
 [Presentation checks](mac-check.ts) test compact Rename and Retry padding, expanded session ages and the individual keys in palette shortcuts. Use `TAU_GPUI_MAC_PREVIEW=1 bun run test:gpui:window` to exercise the Mac labels in the driver on Linux; the dispatch modifier remains Ctrl. [Markdown window checks](markdown-check.ts) cover nested task layout, code clipboard round-trips and diagram interactions. [Rendering](rendering-check.ts) and [worker](format-check.ts) checks exercise fixtures without a display.
 
@@ -71,7 +84,7 @@ bun run test:gpui:ssh  # Linux loopback only
 
 - [Host recovery](recovery-check.ts) kills Bun, suspends it while typing and interrupts a queued turn. Restart is explicit. The replacement must preserve both sessions' drafts and make uncertain work reviewable, not automatically submit it. [Native crash](crash-check.ts) also checks competing instances, interrupted streams, child cleanup and a corrupt checkpoint that requires repair before restart.
 - [Stress](stress-check.ts) randomizes the launch and completion order of three concurrent sessions and selects abort and process-kill targets from a repeatable seed. Each run checks 25 real model requests against synthetic answers, over 1,000 model deltas, four interruptions, cold-reopened drafts, JSONL turn order and process exit. This is a bounded fault test, not a long soak or a speed measurement. [Reading position](anchor-check.ts) exercises reflow above a parked reader, wheel input and Jump to Latest.
-- [Loopback SSH](loopback.ts) requires Linux, OpenSSH client/server, Bubblewrap with unprivileged user namespaces and a Node version with `process.execve`. The fixture pins a disposable host key, binds to IPv4 loopback, and uses a fixed private SSH configuration and a separate remote home. No external destination is enabled. [The canary](ssh-check.ts) checks real Pi streaming, queues, dropped SSH, local work while disconnected, explicit Reconnect and cold reopening. [Attachment staging](attachment-check.ts) separately verifies exact file bytes through the real helper without submitting a prompt. This is an opt-in driver probe, not attachment UI.
+- [Loopback SSH](loopback.ts) requires Linux, OpenSSH client/server, Bubblewrap with unprivileged user namespaces and a Node version with `process.execve`. The fixture pins a disposable host key, binds to IPv4 loopback, and uses a fixed private SSH configuration and a separate remote home. No external destination is enabled. [The canary](ssh-check.ts) checks real Pi streaming, queues, dropped SSH, local work while disconnected, explicit Reconnect and cold reopening. [Attachment staging](attachment-check.ts) separately verifies exact file bytes through the real helper without submitting a prompt. That earlier evidence is an opt-in driver probe, not evidence for the new attachment UI. The SSH script also includes [remote dialog](remote-check.ts) and [remote file](remote-files-check.ts) probes; their presence does not establish external-host support.
 
 ## Long histories and desktop benchmarks
 
@@ -80,6 +93,15 @@ At 96 messages the transcript switches to GPUI's variable-height list. It render
 - `bun run test:gpui:bench` checks synthetic fixture equality and Linux process accounting without running a desktop.
 - `bun run test:gpui:history` uses the real-Pi prerequisites on Linux. It exercises 5,000 messages, bounded mounted rows, offscreen search, a draft, session switches, resizing, wheel input and Jump to Latest.
 - [Desktop comparison](bench/README.md) describes the matched release workflows, isolated X11 requirements, measurement limits and adoption criteria. [Milestone 3 results](bench/RESULTS.md) cover Linux only.
+
+### Milestone 4 verification notes
+
+Three **GPUI-only** optimized Linux launches after the feature work used the same scripted desktop workflow as Milestone 3. All completed the 5,000-message round trip, restored draft and process checks. Pooled key-to-drawable p95 was 24.9 ms idle (48 keys), 29.6 ms streaming (48 keys) and 26.4 ms in history (15 keys). Median whole-tree PSS was 418.8 MiB at one session and 690.3 MiB at four. This is a smoke check, not a new paired comparison. Recheck history open and switching on a matched build before drawing conclusions.
+
+The final serial window, features, history, Pi, reliability and loopback SSH suites passed. Keep the following in the soak plan:
+
+- A delayed-host reproduction confirmed that the startup spinner can appear before the session accepts fixture commands. The Retry test now waits for the session title; the restored-attachment test waits for Send to be enabled.
+- Earlier composer-focus timeouts in history and a sandbox window have no confirmed cause. Check launch and navigation under load; do not infer a fix from passing reruns. Also revisit the earlier stress timeout at `round-2/send-2-reply` and sustained wheel latency.
 
 ## Architecture and limits
 
@@ -91,13 +113,23 @@ At 96 messages the transcript switches to GPUI's variable-height list. It render
 - Draft edits identify their owning controller; sends also check runtime generation, session identity and draft text. An acknowledgement means dispatch, **not** Pi completion. Each pipe has contiguous frame numbers and a 32 MiB frame cap. [Protocol checks](protocol-check.ts) inject malformed, premature, dropped and duplicated input. Reader failure or lost reliable delivery closes the host. A half-second heartbeat detects an unresponsive event loop after about six seconds; startup also has a 25-second first-view deadline. Stale callbacks cannot enter a new host epoch. Linux binds direct children to their launching threads; abrupt exit on macOS remains unverified.
 - In isolated mode [the journal](src/drafts.rs) overlays pending native edits on [controller snapshots](drafts.ts). The bridge checkpoints a send as uncertain **before** writing it to Bun. [Storage](src/recovery_file.rs) uses a versioned, 8 MiB, private file with atomic replacement under a single workspace lease. The file is unencrypted and may contain synthetic message text. Invalid checkpoints block recovery rather than being overwritten. An abrupt native crash can recover the last committed checkpoint, not necessarily keystrokes still in memory. The journal covers text drafts, queued and failed messages, not open dialogs, files, or running tasks. Review the persisted history before manually retrying. No recovery across disposal of the launcher's test directory.
 
+### Durable identity and shutdown
+
+Recovery is scoped to the disposable profile, not transient controller keys alone. Attachment records bind project path, connection, working directory and saved-session identity/path (or the explicit phantom identity). [Recovery](attachment-recovery.ts) checks these against the current workspace and history before restoring bytes; unresolved or uncertain work is reviewable, never automatically replayed. [Attachment storage](attachment-drafts.ts) validates the complete bounded private snapshot before exposing entries. Text and attachment checkpoints are separate and unencrypted; they are not a backup after the launcher deletes its directory.
+
+On normal isolated quit, [the bridge](src/bridge.rs) sends a drain **after** the last action, keeping both pipes available for backend replies. [Bun](host.ts) waits for local work and attachment storage, then sends the terminal action ID and a fresh draft snapshot. The window stays open until the reader receives it, the child exits successfully, cleanup completes and the native journal saves. Drain and cleanup have separate three- and five-second deadlines; those do not bound filesystem calls. A [blocked final checkpoint](quit-failure-check.ts) shows a warning and disables Restart. Quitting again requires explicit **Quit Anyway** confirmation.
+
+On host failure, cancellation starts immediately off the UI thread. [Backend teardown](src/backend.rs) closes queues and cancels the shared runtime before joining workers. Only confirmed cleanup permits manual host replacement. [Repeated crash checks](attachment-crash-check.ts) cover two controller failures and a cold reopen with text, original bytes and a separate background draft.
+
 ### Migration checkpoints
 
 - [x] Unpatched native stack, shared controller and repeatable native workflow tests.
 - [x] Open, create, send, queue, interrupt, recover and reopen local Pi sessions through shared Rust code in a disposable profile.
 - [x] Inventory Vue components and correct major workspace, composer, transcript, extension, recovery and interaction deviations in the current local scope.
 - [x] Exercise loopback SSH, host death, restart-safe text drafts, concurrent streaming and fault injection in isolated profiles.
+- [x] Compare complete release processes on Linux ([measurements and limits](bench/RESULTS.md)).
 - [ ] Compare complete release builds on macOS, including Bun. Measure typing during streaming, long transcripts and session switches before deciding whether the gains justify packaging another process.
-- [ ] Close remaining [parity gaps](PARITY.md): first run, trust and project lifecycle, SSH UI, attachments and file viewing, rich rendering, large-list behavior, remaining extension/command variants, settings, updates, reporting and OS integration.
+- [x] Exercise the [M4 isolated workflows](PARITY.md): project lifecycle, loopback SSH, attachments and recovery, file inspection, archive windowing, table selection, prompt and command variants, settings and guarded shutdown.
+- [ ] Resolve adoption gaps: arbitrary project/import and trust workflows, production attachments, authentication, genuine MCP/package management, updates/reporting and macOS integration.
 - [ ] Soak test interruption, cleanup, concurrency, cold restarts and long histories.
 - [ ] Produce an independently installable macOS candidate with isolated storage and rollback. Keep Tauri runnable throughout.
