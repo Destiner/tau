@@ -79,7 +79,7 @@ At 96 messages the transcript switches to GPUI's variable-height list. It render
 
 - `bun run test:gpui:bench` checks synthetic fixture equality and Linux process accounting without running a desktop.
 - `bun run test:gpui:history` uses the real-Pi prerequisites on Linux. It exercises 5,000 messages, bounded mounted rows, offscreen search, a draft, session switches, resizing, wheel input and Jump to Latest.
-- [Desktop comparison](bench/README.md) describes the matched release workflows, isolated X11 requirements, measurement limits and adoption criteria.
+- [Desktop comparison](bench/README.md) describes the matched release workflows, isolated X11 requirements, measurement limits and adoption criteria. [Milestone 3 results](bench/RESULTS.md) cover Linux only.
 
 ## Architecture and limits
 

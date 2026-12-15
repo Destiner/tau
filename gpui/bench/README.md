@@ -2,6 +2,8 @@
 
 This is an opt-in engineering benchmark, not a shipping target or a CI timing gate. It compares **actual optimized Tauri/WebKitGTK and GPUI/Bun windows**, with real Pi and a scripted loopback model. No Kit driver, browser sandbox, instrumentation in the apps, provider calls or production profiles. The GPUI executable still reads source and dependencies from the checkout. It is not a bundled candidate.
 
+[Milestone 3 results and limits](RESULTS.md) · [Side-by-side desktop recording](https://tau-gpui-816bb86c44.pages.dev/#performance)
+
 ## Decision rule
 
 For this investigation, a persuasive result would mean **at least 20% less total proportional resident memory** with one and four live Pi sessions, **p95 key-to-drawable latency ≤50 ms** even while streaming and in a long transcript, and no material regression in startup, switching or stream CPU. Flag a median slowdown if it exceeds both 10% and the noise allowance (10 ms for warm actions, 50 ms for first opens, five percentage points of one core for CPU). Inspect paired variation, stalls, missing processes and correctness failures before interpreting an average. These are screening criteria, not product requirements. A win on Linux is not sufficient for adoption; the relevant macOS release comparison, parity work, reliability soak and rollback remain separate gates.
