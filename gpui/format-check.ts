@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
 
 import type { Block } from './blocks';
 import Formatter from './format';
@@ -218,7 +219,7 @@ await withScreen(async (screen) => {
   assert.equal(
     screen.refreshes,
     2,
-    'Terminated target must not refresh the new target',
+    'Previous target must not refresh the new target',
   );
 });
 
@@ -303,5 +304,26 @@ await withScreen(async (screen) => {
     'Disposed work cannot refresh a later projection',
   );
 });
+
+if (process.platform === 'linux') {
+  await withScreen(async (screen) => {
+    const openFiles = async (): Promise<number> =>
+      (await readdir('/proc/self/fd')).length;
+    let warm = 0;
+    for (let i = 0; i < 16; i++) {
+      const before = screen.refreshes;
+      const target = 'session-' + (i % 2);
+      const [pending] = screen.show([message('repeat', diagram)], target);
+      assert.equal(pending!.details.blocks, undefined);
+      await screen.refreshed(before);
+      assert(code(screen.frame[0]!).diagram);
+      if (i === 3) warm = await openFiles();
+    }
+    assert(
+      (await openFiles()) <= warm + 3,
+      'Switching targets must not accumulate worker descriptors',
+    );
+  });
+}
 
 console.log('GPUI formatter checks passed');

@@ -13,7 +13,12 @@ interface Layout {
 // One job in flight; pending work is rebuilt from the latest visible history.
 export default class Formatter {
   private worker?: Worker;
-  private job?: { timer: ReturnType<typeof setTimeout>; text: string };
+  private job?: {
+    timer: ReturnType<typeof setTimeout>;
+    text: string;
+    stale?: boolean;
+  };
+  private resetCache = false;
   private target?: string;
   private prefix?: { text: string; blocks: Block[]; bytes: number };
   private active = new Map<string, Layout | undefined>();
@@ -25,7 +30,12 @@ export default class Formatter {
 
   project(target: string, messages: MessageView[]): void {
     if (target !== this.target) {
-      this.dispose();
+      // Terminating a Bun worker on every switch leaks event-loop descriptors.
+      // Let the one in-flight job finish, but never apply it to another target.
+      if (this.job) this.job.stale = true;
+      this.active.clear();
+      this.prefix = undefined;
+      this.resetCache = true;
       this.target = target;
     }
     const current = new Map<string, Layout | undefined>();
@@ -86,7 +96,8 @@ export default class Formatter {
           this.worker = worker;
         }
         this.job = { text, timer: setTimeout(() => this.finish(), 5000) };
-        this.worker.postMessage(text);
+        this.worker.postMessage({ text, reset: this.resetCache });
+        this.resetCache = false;
       } catch {
         this.active.set(text, { bytes: 0 });
         this.finish();
@@ -104,7 +115,7 @@ export default class Formatter {
     }
     if (job) {
       clearTimeout(job.timer);
-      if (this.active.has(job.text)) {
+      if (!job.stale && this.active.has(job.text)) {
         this.active.set(job.text, layout ?? { bytes: 0 });
         if (layout?.blocks) {
           if (layout.sealed) {

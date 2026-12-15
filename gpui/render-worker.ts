@@ -52,20 +52,27 @@ async function decorate(
   return result.size;
 }
 
-parentPort?.on('message', async (text: string) => {
-  try {
-    let sealed: { end: number; count: number } | undefined;
-    const blocks = blocksFor(text, (end, count) => {
-      sealed = { end, count };
-    });
-    let remaining = budget;
-    for (const block of blocks ?? []) {
-      if (block.kind === 'code' && remaining > 0)
-        remaining -= await decorate(block, remaining);
+parentPort?.on(
+  'message',
+  async ({ text, reset }: { text: string; reset: boolean }) => {
+    if (reset) {
+      cache.clear();
+      retained = 0;
     }
-    const bytes = blocks ? Buffer.byteLength(JSON.stringify(blocks)) : 0;
-    parentPort!.postMessage({ blocks, bytes, sealed });
-  } catch {
-    parentPort!.postMessage({ bytes: 0 });
-  }
-});
+    try {
+      let sealed: { end: number; count: number } | undefined;
+      const blocks = blocksFor(text, (end, count) => {
+        sealed = { end, count };
+      });
+      let remaining = budget;
+      for (const block of blocks ?? []) {
+        if (block.kind === 'code' && remaining > 0)
+          remaining -= await decorate(block, remaining);
+      }
+      const bytes = blocks ? Buffer.byteLength(JSON.stringify(blocks)) : 0;
+      parentPort!.postMessage({ blocks, bytes, sealed });
+    } catch {
+      parentPort!.postMessage({ bytes: 0 });
+    }
+  },
+);
