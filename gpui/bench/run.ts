@@ -130,6 +130,65 @@ async function verifyReply(path: string): Promise<void> {
   }
 }
 
+async function sustainedScroll(
+  helper: string,
+  pid: number,
+  xid: string,
+  top: number,
+  sample: () => Promise<Snapshot>,
+): Promise<object> {
+  const start = await sample();
+  const { stdout } = await run(
+    helper,
+    [pid, xid, 'sustain', 340, 120 + top, 380, 180, 0, 0, 735, 389 + top].map(
+      String,
+    ),
+    { timeout: 15000 },
+  );
+  const cpu = interval(start, await sample());
+  assert(!cpu.coverage.partial);
+  const observation = JSON.parse(stdout) as Record<string, unknown>;
+  const count = (key: string): number => {
+    const n = observation[key];
+    assert(typeof n === 'number' && Number.isSafeInteger(n) && n >= 0);
+    return n;
+  };
+  assert(
+    count('countRequested') === 160 &&
+      count('countSent') >= 144 &&
+      count('countSent') + count('missed') === 160,
+  );
+  assert(
+    count('changedSamples') >= 16 &&
+      count('samples') >= count('changedSamples') &&
+      count('changedPixels') > 100,
+    'Insufficient transcript motion',
+  );
+  const nonnegative = (n: unknown): n is number =>
+    typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  for (const field of [
+    'elapsedMs',
+    'firstChangeMs',
+    'lastChangeMs',
+    'maxDispatchGapMs',
+    'maxInjectionMs',
+    'maxCaptureMs',
+    'tailUnchangedMs',
+    'maxObservationGapMs',
+    'maxNoChangeDuringDispatchMs',
+  ])
+    assert(nonnegative(observation[field]));
+  for (const field of ['dispatchIntervalsMs', 'changeGapsMs']) {
+    const q = observation[field] as Record<string, unknown>;
+    const values = ['min', 'p50', 'p95', 'max'].map((k) => q[k]);
+    assert(
+      values.every(nonnegative) &&
+        values.every((v, i) => !i || v >= values[i - 1]!),
+    );
+  }
+  return { observation, cpu };
+}
+
 async function measure(shell: Shell, helper: string): Promise<void> {
   stage = 'profile';
   const emitted: number[] = [];
@@ -219,6 +278,7 @@ async function measure(shell: Shell, helper: string): Promise<void> {
           row: number,
           target: Area,
         ): Promise<void> => probe(name, 'tap', target, 78, 82 + row * 29 + top);
+        const identities = new Map<number, number>();
         const sample = async (count: number): Promise<Snapshot> => {
           const launches = await profile.launches(shell);
           assert.equal(launches.length, count);
@@ -232,6 +292,20 @@ async function measure(shell: Shell, helper: string): Promise<void> {
             !shot.coverage.rootMissing && !shot.coverage.unstableProcesses,
           );
           assert.equal(shot.groups.pi.processes, count);
+          assert.equal(
+            new Set(launches.map((item) => item.session)).size,
+            count,
+          );
+          for (const launch of launches) {
+            const child = shot.processes.find(
+              (p) => p.pid === launch.pid && p.group === 'pi',
+            );
+            assert(child);
+            if (identities.has(child.pid))
+              assert.equal(identities.get(child.pid), child.startTicks);
+            identities.set(child.pid, child.startTicks);
+          }
+          assert.equal(identities.size, count);
           assert(
             shot.groups[shell === 'gpui' ? 'bun' : 'webkit'].processes > 0,
           );
@@ -295,13 +369,21 @@ async function measure(shell: Shell, helper: string): Promise<void> {
         const loaded = await sample(4);
         await probe('longType', 'type', composer, 5, 150);
         await wait(450);
-        await probe(
-          'wheel',
-          'wheel',
-          [341, 482, 199, 17, 24, 1500],
-          735,
-          389 + top,
-        );
+        let scroll: object | undefined;
+        if (process.env.TAU_BENCH_SUSTAIN === '1') {
+          stage = 'sustainedScroll';
+          scroll = await sustainedScroll(helper, pid, xid, top, () =>
+            sample(4),
+          );
+        } else {
+          await probe(
+            'wheel',
+            'wheel',
+            [341, 482, 199, 17, 24, 1500],
+            735,
+            389 + top,
+          );
+        }
         await wait(500);
         await choose('leaveLong', 1, navigation);
         await wait(450);
@@ -337,6 +419,11 @@ async function measure(shell: Shell, helper: string): Promise<void> {
             assert(now() - cleanup < 5000);
             await wait(40);
           }
+        }
+        // A different workload must never enter the paired latency summary.
+        if (scroll) {
+          console.log(JSON.stringify({ shell, scroll }));
+          return;
         }
         const memory = ({
           groups,
