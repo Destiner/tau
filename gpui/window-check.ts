@@ -8,10 +8,12 @@ import {
 } from '../tests/support/pi-scenario/saved-session-message-queue';
 
 import { withDriver, type Driver, type Element } from './driver';
+import checkExtensionSuccess from './extension-success-check';
 import checkMac from './mac-check';
 import checkMarkdown from './markdown-check';
 import checkOptions from './options-check';
 import checkPolish from './polish-check';
+import checkTables from './table-check';
 import checkWorkflows from './workflow-check';
 
 async function focusWithTab(
@@ -239,74 +241,106 @@ await withWindow('', async ({ run, expect }) => {
   await expect('role:button label:"Open Navigation review"');
 });
 
-await withWindow('saved-session-message-queue', async ({ run, expect }) => {
-  const steering = `role:button label:"Steering: ${steeringMessage}"`;
-  const follow = `role:button label:"Follow Up 1: ${followUpMessage}"`;
-  await expect('id:composer', { focused: true });
-  await run(`type ${initialPrompt}`);
-  await run('key enter');
-  await expect('id:spinner', { label: 'Working' });
-  const [spinner] = await run('find id:spinner');
-  assert.equal(spinner!.bounds.width, 8);
-  assert.equal(spinner!.bounds.height, 8);
-  await run('move role:button label:Main');
-  await expect('role:button label:"Archive Main"', null);
-  await run('move id:composer');
-  await run('key f8');
-  await run(`type ${steeringMessage}`);
-  await run('key enter');
-  await expect(steering);
-  await expect('id:clear', { disabled: null });
-  await run(`type ${followUpMessage}`);
-  await run('key secondary-enter');
-  await expect(follow);
-  await run('key f8');
-  await expect('id:clear', { disabled: null });
-  const [clear] = await run('find id:clear');
-  const [first] = await run(`find ${steering}`);
-  const [second] = await run(`find ${follow}`);
-  assert.equal(clear!.bounds.width, 22);
-  assert.equal(first!.bounds.y, second!.bounds.y);
-  assert.equal(first!.bounds.width, 180);
-  assert.equal(second!.bounds.x - first!.bounds.x - first!.bounds.width, 9);
-  await run(`move ${steering}`);
-  await expect('id:queue-preview', { label: `Steering: ${steeringMessage}` });
-  const [preview] = await run('find id:queue-preview');
-  assert.equal(preview!.bounds.x, first!.bounds.x);
-  assert.equal(preview!.bounds.y + preview!.bounds.height, first!.bounds.y - 5);
-  await run('move id:queue-preview');
-  await run('wait 100');
-  await expect('id:queue-preview');
-  await run('move id:composer');
-  await expect('id:queue-preview', null);
-  await run('resize 640 475');
-  await run('key shift-tab');
-  await expect(follow, { focused: true });
-  await expect('id:queue-preview', { label: `Follow Up: ${followUpMessage}` });
-  await run('key escape');
-  await expect('id:queue-preview', null);
-  await expect(follow, { focused: true });
-  const [scrolled] = await run(`find ${follow}`);
-  assert(scrolled!.bounds.x < second!.bounds.x);
-  assert(scrolled!.bounds.x + scrolled!.bounds.width <= 640);
-  await run('key shift-tab');
-  await expect(steering, { focused: true });
-  await expect('id:queue-preview', { label: `Steering: ${steeringMessage}` });
-  await run('click id:clear');
-  await expect('id:clear', { disabled: true });
-  await expect('id:queue-status', { label: 'Clearing…' });
-  await run('key f8');
-  await expect('id:message-queue', null);
-  await expect('id:composer', { focused: true });
-  await run(`type ${stopMessage}`);
-  await run('key enter');
-  await expect('id:clear', { disabled: null });
-  await run('key f8');
-  await run('click id:stop');
-  await expect('id:spinner', { label: 'Stopping' });
-  await expect(`role:button label:"Steering: ${stopMessage}"`);
-  await run('key f8');
-});
+await withWindow(
+  'saved-session-message-queue',
+  async ({ run, expect, until }) => {
+    const steering = `role:button label:"Steering: ${steeringMessage}"`;
+    const follow = `role:button label:"Follow Up 1: ${followUpMessage}"`;
+    await expect('id:composer', { focused: true });
+    await run(`type ${initialPrompt}`);
+    await run('key enter');
+    await expect('id:spinner', { label: 'Working' });
+    const [spinner] = await run('find id:spinner');
+    assert.equal(spinner!.bounds.width, 8);
+    assert.equal(spinner!.bounds.height, 8);
+    await run('move role:button label:Main');
+    await expect('role:button label:"Archive Main"', null);
+    await run('move id:composer');
+    await run('key f8');
+    await run(`type ${steeringMessage}`);
+    await run('key enter');
+    await expect(steering);
+    await expect('id:clear', { disabled: null });
+    await run(`type ${followUpMessage}`);
+    await run('key secondary-enter');
+    await expect(follow);
+    await run('key f8');
+    await expect('id:clear', { disabled: null });
+    const [clear] = await run('find id:clear');
+    const [first] = await run(`find ${steering}`);
+    const [second] = await run(`find ${follow}`);
+    assert.equal(clear!.bounds.width, 22);
+    assert.equal(first!.bounds.y, second!.bounds.y);
+    assert.equal(first!.bounds.width, 180);
+    assert.equal(second!.bounds.x - first!.bounds.x - first!.bounds.width, 9);
+    await run(`move ${steering}`);
+    await expect('id:queue-preview', { label: `Steering: ${steeringMessage}` });
+    const [preview] = await run('find id:queue-preview');
+    assert.equal(preview!.bounds.x, first!.bounds.x);
+    assert.equal(
+      preview!.bounds.y + preview!.bounds.height,
+      first!.bounds.y - 5,
+    );
+    await run('move id:queue-preview');
+    await run('wait 100');
+    await expect('id:queue-preview');
+    await run('move id:composer');
+    await expect('id:queue-preview', null);
+    await run('resize 640 475');
+    await until(async () => {
+      const [rail] = await run('find id:pending');
+      return !!rail && rail.bounds.width < 360;
+    }, 'resized queue viewport');
+    await run('key shift-tab');
+    await expect(follow, { focused: true });
+    await expect('id:queue-preview', {
+      label: `Follow Up: ${followUpMessage}`,
+    });
+    await run('key escape');
+    await expect('id:queue-preview', null);
+    await expect(follow, { focused: true });
+    const revealed = async (): Promise<boolean> => {
+      const [rail] = await run('find id:pending');
+      const [scrolled] = await run(`find ${follow}`);
+      return (
+        !!rail &&
+        !!scrolled &&
+        !!scrolled.focused &&
+        scrolled.bounds.x < second!.bounds.x &&
+        scrolled.bounds.x >= rail.bounds.x &&
+        scrolled.bounds.x + scrolled.bounds.width <=
+          Math.min(640, rail.bounds.x + rail.bounds.width)
+      );
+    };
+    await until(revealed, 'focused follow-up revealed in the narrow rail');
+    await run('resize 1100 740');
+    await until(
+      async () =>
+        (await run(`find ${follow}`))[0]?.bounds.x === second!.bounds.x,
+      'queue expanded',
+    );
+    await run('resize 640 475');
+    await until(revealed, 'focused follow-up remains revealed after resize');
+    await expect('id:queue-preview', null);
+    await run('key shift-tab');
+    await expect(steering, { focused: true });
+    await expect('id:queue-preview', { label: `Steering: ${steeringMessage}` });
+    await run('click id:clear');
+    await expect('id:clear', { disabled: true });
+    await expect('id:queue-status', { label: 'Clearing…' });
+    await run('key f8');
+    await expect('id:message-queue', null);
+    await expect('id:composer', { focused: true });
+    await run(`type ${stopMessage}`);
+    await run('key enter');
+    await expect('id:clear', { disabled: null });
+    await run('key f8');
+    await run('click id:stop');
+    await expect('id:spinner', { label: 'Stopping' });
+    await expect(`role:button label:"Steering: ${stopMessage}"`);
+    await run('key f8');
+  },
+);
 
 await withWindow('saved-session-queue-rejection', async ({ run, expect }) => {
   await expect('id:composer', { focused: true });
@@ -590,3 +624,5 @@ await checkPolish(withWindow);
 await checkOptions(withWindow);
 await checkMac(withWindow);
 await checkMarkdown(withWindow);
+await checkTables(withWindow);
+await checkExtensionSuccess(withWindow);
