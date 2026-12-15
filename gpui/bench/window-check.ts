@@ -14,11 +14,29 @@ await withIsolatedPi(
     await withDriver(
       env,
       async ({ run, expect, until }) => {
+        let checkpoint = 0;
+        const composerFocus = async (): Promise<void> => {
+          checkpoint++;
+          try {
+            await expect('id:composer', { focused: true });
+          } catch (cause) {
+            const fields = await run('find id:composer');
+            const state = fields.map(({ visible, focused, disabled }) => ({
+              visible,
+              focused,
+              disabled,
+            }));
+            throw new Error(
+              `History focus checkpoint ${checkpoint}: ${JSON.stringify(state)}`,
+              { cause },
+            );
+          }
+        };
         const select = async (name: string): Promise<void> => {
           await expect(`role:button label:"${name}"`);
           await run(`click role:button label:"${name}"`);
           await expect('id:session-title', { label: name });
-          await expect('id:composer', { focused: true });
+          await composerFocus();
         };
         const see = async (label: string, clearance = 0): Promise<number> => {
           let y = 0;
@@ -39,7 +57,7 @@ await withIsolatedPi(
         const first = 'Check atlas history item 0001.';
         const middle = 'Atlas history item 1249 verified.';
         const last = 'Atlas history item 2500 verified.';
-        await expect('id:composer', { focused: true });
+        await composerFocus();
         await select('History review');
         await see(last);
         await run('click role:button label:"thinking"');

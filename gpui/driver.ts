@@ -114,7 +114,7 @@ async function openWindow(
   env: NodeJS.ProcessEnv,
   check?: (driver: Driver) => Promise<void>,
   timeout = 30000,
-  crash = false,
+  exit: boolean | 'shortcut' = false,
 ): Promise<void> {
   const app = spawn(join(target, 'debug', 'tau-gpui-spike'), [], {
     env,
@@ -136,7 +136,7 @@ async function openWindow(
     if (check) {
       const driver = createDriver(app, pid);
       await check(driver);
-      if (crash) {
+      if (exit === true) {
         assert.equal(env.TAU_GPUI_RUNTIME, 'isolated');
         assert(app.kill('SIGKILL'));
         const [, signal] = await closed;
@@ -163,7 +163,9 @@ async function openWindow(
         }
         return;
       }
-      await driver.run('quit');
+      // A successful quit may close stdout before acknowledging the key.
+      if (exit === 'shortcut') app.stdin.write('key secondary-q\n');
+      else await driver.run('quit');
     }
     const [code] = await closed;
     assert.equal(code, 0);
@@ -181,13 +183,13 @@ async function withDriver(
   env: NodeJS.ProcessEnv,
   check: (driver: Driver) => Promise<void>,
   timeout?: number,
-  crash = false,
+  exit: boolean | 'shortcut' = false,
 ): Promise<void> {
   await openWindow(
     { ...env, GPUI_KIT_DRIVER: 'stdin', GPUI_KIT_DRIVER_SIZE: '1100x740' },
     check,
     timeout,
-    crash,
+    exit,
   );
 }
 
