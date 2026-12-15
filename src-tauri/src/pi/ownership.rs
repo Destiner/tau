@@ -6,13 +6,13 @@ use super::process::{
 #[cfg(all(test, feature = "tauri-app"))]
 use super::process::{wait_for_pi_write, PI_WRITE_TIMEOUT};
 use super::transport::{
-    emit_pi_event, io_error_kind_category, line_drop_reason, pi_exit_message, spawn_stderr_reader,
-    PiEvent, StderrTail, MAX_RPC_LINE_BYTES, STDERR_TAIL_LINES,
+    emit_pi_event, io_error_kind_category, line_drop_reason, pi_exit_message, read_rpc_line,
+    spawn_stderr_reader, PiEvent, StderrTail, MAX_RPC_LINE_BYTES, STDERR_TAIL_LINES,
 };
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
-    io::{BufRead, BufReader},
+    io::BufReader,
     process::{Child, Command},
     sync::{atomic::AtomicBool, Arc, Mutex},
     thread,
@@ -342,20 +342,16 @@ pub(super) fn spawn_stdout_reader<H: Host>(
         let mut reader = BufReader::new(stdout);
         let mut bytes = Vec::new();
         loop {
-            bytes.clear();
-            match reader.read_until(b'\n', &mut bytes) {
+            match read_rpc_line(&mut reader, &mut bytes, MAX_RPC_LINE_BYTES) {
                 Ok(0) => break,
                 Ok(_) => {
-                    if bytes.last() == Some(&b'\n') {
-                        bytes.pop();
-                    }
-                    if bytes.last() == Some(&b'\r') {
-                        bytes.pop();
-                    }
                     if bytes.is_empty() {
                         continue;
                     }
                     if let Some(frame) = bytes.strip_prefix(super::project_trust::PRIVATE_FRAME) {
+                        if bytes.len() > MAX_RPC_LINE_BYTES {
+                            continue;
+                        }
                         if let Ok(mut current) = manager.lock() {
                             if let Some(trust) = current
                                 .processes

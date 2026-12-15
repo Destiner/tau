@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     process::ChildStdin,
     sync::{mpsc, Arc, Mutex},
     thread,
@@ -66,6 +66,65 @@ pub(super) fn line_drop_reason(bytes: &[u8]) -> Option<&'static str> {
         _ => Some("malformed"),
     }
 }
+
+// Cap allocation before parsing. Never let an oversized line's suffix become
+// a new RPC event or expose fragments of a private frame through stderr.
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<usize> {
+    bytes.clear();
+    let len = reader
+        .by_ref()
+        .take(limit as u64)
+        .read_until(b'\n', bytes)?;
+    if len == limit && !bytes.ends_with(b"\n") {
+        reader.skip_until(b'\n')?;
+    }
+    Ok(len)
+}
+
+pub(super) fn read_rpc_line(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<usize> {
+    // Reserve both CR and LF: a truncated prefix ending in CR must still
+    // exceed the limit after trimming. Zero bytes read means EOF, not a blank.
+    let len = read_bounded_line(reader, bytes, limit + 2)?;
+    if bytes.ends_with(b"\n") {
+        bytes.pop();
+    }
+    if bytes.ends_with(b"\r") {
+        bytes.pop();
+    }
+    Ok(len)
+}
+
+fn read_stderr_line<'a>(
+    reader: &mut impl BufRead,
+    bytes: &'a mut Vec<u8>,
+) -> std::io::Result<Option<&'a str>> {
+    // Include at least one extra scalar for the truncation marker.
+    const LIMIT: usize = (STDERR_LINE_CHARS + 1) * 4;
+    let len = read_bounded_line(reader, bytes, LIMIT + 1)?;
+    // Validate only the retained prefix. Ignore an incomplete final scalar
+    // only when there is evidence the cut itself may have split it.
+    bytes.truncate(LIMIT);
+    if len == 0 {
+        return Ok(None);
+    }
+    let line = match std::str::from_utf8(bytes) {
+        Ok(line) => line,
+        Err(error) if len > LIMIT && error.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default()
+        }
+        Err(error) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+    };
+    Ok(Some(line.trim_end_matches(['\n', '\r'])))
+}
+
 pub(super) fn spawn_stdin_writer(mut stdin: ChildStdin) -> Result<PiWriter, String> {
     let (writer, mut receiver) = writer_queue();
     thread::Builder::new()
@@ -94,12 +153,11 @@ pub(super) fn spawn_stderr_reader<H: Host>(
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
+        let mut bytes = Vec::new();
         loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = line.trim_end_matches(['\n', '\r']);
+            match read_stderr_line(&mut reader, &mut bytes) {
+                Ok(None) => break,
+                Ok(Some(line)) => {
                     if line.is_empty()
                         || line
                             .as_bytes()
@@ -167,5 +225,77 @@ pub(super) fn pi_exit_message(code: Option<i32>, stderr: &str) -> String {
         summary
     } else {
         format!("{summary} {stderr}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_prefix_is_bounded_and_rpc_suffix_is_not_a_new_event() {
+        let input = std::io::repeat(b'x')
+            .take(1024 * 1024)
+            .chain(&b"{\"injected\":true}\n{}\r\n[]\nend"[..]);
+        let mut reader = BufReader::with_capacity(7, input);
+        let mut bytes = Vec::new();
+        for expected in [b"xxxx".as_slice(), b"{}\r\n", b"[]\n", b"end", b""] {
+            let len = read_bounded_line(&mut reader, &mut bytes, 4).unwrap();
+            assert_eq!(len, expected.len());
+            assert_eq!(bytes, expected);
+        }
+    }
+
+    #[test]
+    fn rpc_limit_excludes_only_the_line_ending() {
+        for end in ["", "\n", "\r\n"] {
+            for n in [7, 8, 9, 10, 11] {
+                let input = format!("{}{end}", "x".repeat(n));
+                let mut reader = input.as_bytes();
+                let mut bytes = Vec::new();
+                assert_ne!(read_rpc_line(&mut reader, &mut bytes, 8).unwrap(), 0);
+                assert_eq!(bytes.len() > 8, n > 8);
+                assert!(reader.is_empty());
+            }
+        }
+        let mut reader = b"\n\r\n123456789\rmore\n{}\n".as_slice();
+        let mut bytes = Vec::new();
+        for expected in [0, 0, 9, 2] {
+            assert_ne!(read_rpc_line(&mut reader, &mut bytes, 8).unwrap(), 0);
+            assert_eq!(bytes.len(), expected);
+        }
+        assert_eq!(read_rpc_line(&mut reader, &mut bytes, 8).unwrap(), 0);
+    }
+
+    #[test]
+    fn long_stderr_stays_utf8_and_private_fragments_are_drained() {
+        let mut input = super::super::project_trust::PRIVATE_FRAME.to_vec();
+        input.extend("🚲".repeat(STDERR_LINE_CHARS * 2).as_bytes());
+        input.extend(format!("\na{}\nnext\r\n", "🚲".repeat(STDERR_LINE_CHARS * 2)).as_bytes());
+        input.push(0xff);
+        let mut invalid = vec![b'x'; (STDERR_LINE_CHARS + 1) * 4 - 1];
+        invalid.push(0xc2);
+        assert!(read_stderr_line(&mut invalid.as_slice(), &mut Vec::new()).is_err());
+        let mut reader = BufReader::with_capacity(19, input.as_slice());
+        let mut bytes = Vec::new();
+        let private = read_stderr_line(&mut reader, &mut bytes).unwrap().unwrap();
+        assert!(private
+            .as_bytes()
+            .starts_with(super::super::project_trust::PRIVATE_FRAME));
+        let line = read_stderr_line(&mut reader, &mut bytes).unwrap().unwrap();
+        assert_eq!(
+            truncate_stderr_line(line),
+            format!("a{}…", "🚲".repeat(STDERR_LINE_CHARS - 1))
+        );
+        assert_eq!(
+            read_stderr_line(&mut reader, &mut bytes).unwrap(),
+            Some("next")
+        );
+        assert_eq!(
+            read_stderr_line(&mut reader, &mut bytes)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
     }
 }
