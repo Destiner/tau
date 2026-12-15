@@ -590,6 +590,93 @@ describe('local feedback source ordering', () => {
     },
   );
 
+  it('keeps a recovery reply whole when hydration omits the interrupted assistant', async () => {
+    const { handleBridgeEvent, handleRpc, handleResponse, rpc } =
+      await import('./index');
+    const c = controller({ streaming: true, working: true });
+    state.controllers.push(c);
+    state.workspace = {
+      activeProjectPath: c.projectPath,
+      piPath: null,
+      projects: [
+        {
+          path: c.projectPath,
+          name: 'Remote',
+          workingDirectory: '/remote/project',
+          connectionString: 'ssh fixture@example',
+          collapsed: false,
+          selected: true,
+          sessions: [],
+        },
+      ],
+    };
+    await hydrate(c, [user('original question')]);
+    await start(c);
+    await delta(c, 'Reply for ');
+    const interruptedSource = c.messages.at(-1)!.source;
+    await handleBridgeEvent({
+      runtimeId: c.runtimeId,
+      generation: c.generation,
+      kind: 'exited',
+      code: 255,
+    });
+    const notice = c.messages.at(-1)!;
+    expect(notice).toMatchObject({
+      kind: 'notice',
+      text: 'The remote connection was interrupted.',
+      noticeType: 'warning',
+    });
+    c.generation++;
+    c.recoveringRuntime = true;
+    const id = nextRequestId('start-messages');
+    c.startMessagesRequestId = id;
+    await rpc(c, { id, type: 'get_messages' });
+    await handleResponse(c, {
+      id,
+      command: 'get_messages',
+      success: true,
+      data: { messages: [user('original question')] },
+    });
+    expect(rows(c)).toEqual([
+      ['user', 'original question'],
+      ['assistant', 'Reply for '],
+      ['notice', notice.text],
+    ]);
+    await start(c, 'user', 'Remote recovery.');
+    await start(c);
+    await delta(c, 'Reply for ');
+    await delta(c, 'Remote recovery.');
+    await handleRpc(c, {
+      type: 'message_end',
+      message: assistant('Reply for Remote recovery.'),
+    });
+    await handleRpc(c, { type: 'agent_end' });
+    const history = [
+      user('original question'),
+      user('Remote recovery.'),
+      assistant('Reply for Remote recovery.'),
+    ];
+    let ids: string[] | undefined;
+    for (let i = 0; i < 3; i++) {
+      await hydrate(c, history);
+      expect(rows(c)).toEqual([
+        ['user', 'original question'],
+        ['notice', notice.text],
+        ['user', 'Remote recovery.'],
+        ['assistant', 'Reply for Remote recovery.'],
+      ]);
+      expect(c.messages[1]).toMatchObject({
+        id: notice.id,
+        noticeType: 'warning',
+      });
+      expect(c.messages[3]!.source?.message).not.toBe(
+        interruptedSource?.message,
+      );
+      if (ids) expect(c.messages.map((entry) => entry.id)).toEqual(ids);
+      ids = c.messages.map((entry) => entry.id);
+    }
+  });
+
   it.each(['unresolved', 'success', 'error'] as const)(
     'keeps an interrupted remote tool final after reconnect: %s',
     async (result) => {

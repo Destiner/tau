@@ -488,6 +488,22 @@ function assignIds(
       candidates.push({ ...entry });
     }
   }
+  // User turns fence provenance: an omitted reply cannot donate its source
+  // to the assistant after a later, matched user event.
+  const turns = new Map<string, number[]>();
+  const turnKey = (row: TranscriptEntry): string =>
+    row.kind === 'skill' ? 'skill:' + row.skillName : 'user:' + row.text;
+  // Index from the end so repeated prompts can be consumed in order without
+  // rescanning an entire history for each user row.
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const row = candidates[i]!;
+    if (row.kind !== 'user' && row.kind !== 'skill') continue;
+    const key = turnKey(row);
+    const indices = turns.get(key) ?? [];
+    indices.push(i);
+    turns.set(key, indices);
+  }
+  let userCursor = 0;
   const adopted = new Map<number, string>();
   let cursor = 0;
   let projectedMessage: string | undefined;
@@ -500,6 +516,15 @@ function assignIds(
         candidates[cursor]?.source?.message === previousMessage
       )
         cursor++;
+      if (entry.kind === 'user' || entry.kind === 'skill') {
+        const indices = turns.get(turnKey(entry));
+        let match = indices?.pop();
+        while (match !== undefined && match < userCursor)
+          match = indices?.pop();
+        // An unmatched turn owns no previous assistant output.
+        cursor = match ?? candidates.length;
+        if (match !== undefined) userCursor = match + 1;
+      }
       projectedMessage = entry.source?.message;
       const candidate = candidates[cursor];
       const messageKind = (row: TranscriptEntry): string =>
@@ -536,9 +561,7 @@ function assignIds(
 
   const taken = new Set([
     ...adopted.values(),
-    ...previous
-      .filter((entry) => (entry.source?.offset ?? 0) > 0)
-      .map((entry) => entry.id),
+    ...previous.map((entry) => entry.id),
   ]);
   const candidatesById = new Map(
     candidates.map((candidate) => [candidate.id, candidate]),
@@ -664,7 +687,11 @@ function mergeLocalEntries(
   if (locals.length === 0) return entries;
 
   const ordered = locals
-    .map((entry, index) => ({ entry, index, anchor: anchorOf(entry, entries) }))
+    .map((entry, index) => ({
+      entry,
+      index,
+      anchor: anchorOf(entry, entries, previous),
+    }))
     // Entries that share a spot keep the order they arrived in.
     .sort(
       (left, right) => left.anchor - right.anchor || left.index - right.index,
@@ -703,7 +730,11 @@ function mergeLocalEntries(
  * was known has no spot to hold, and neither has one whose spot a compaction
  * has since dropped; both settle at the bottom of the transcript as it stands.
  */
-function anchorOf(entry: TranscriptEntry, entries: TranscriptEntry[]): number {
+function anchorOf(
+  entry: TranscriptEntry,
+  entries: TranscriptEntry[],
+  previous: TranscriptEntry[],
+): number {
   if (entry.afterToolCallId) {
     const tool = entries.findIndex(
       (candidate) =>
@@ -729,6 +760,26 @@ function anchorOf(entry: TranscriptEntry, entries: TranscriptEntry[]): number {
     for (let index = entries.length - 1; index >= 0; index--) {
       if (entries[index]?.source?.message === entry.boundary.message)
         return index + 1;
+    }
+    // If the entire owner vanished, resolve against its surviving predecessors,
+    // not its old row count (which may now point into a later user turn).
+    const owner = previous.findIndex(
+      (candidate) => candidate.source?.message === entry.boundary!.message,
+    );
+    if (owner > 0) {
+      const key = (row: TranscriptEntry): string =>
+        row.source
+          ? `source:${row.source.message}:${row.source.block}`
+          : `row:${row.id}`;
+      const positions = new Map(
+        entries.map((row, index) => [key(row), index + 1]),
+      );
+      for (let index = owner - 1; index >= 0; index--) {
+        const predecessor = previous[index]!;
+        if (isLocalEntry(predecessor)) continue;
+        const position = positions.get(key(predecessor));
+        if (position) return position;
+      }
     }
   }
   return Math.min(entry.anchor ?? entries.length, entries.length);
