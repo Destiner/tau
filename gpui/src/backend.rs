@@ -1,11 +1,14 @@
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
 };
 
 use anyhow::Result;
-use async_channel::{Sender, bounded};
+use async_channel::{Receiver, Sender, bounded};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -22,6 +25,15 @@ pub struct Backend {
     pub runtime: Arc<tau_lib::Runtime>,
     queues: Vec<Sender<Request>>,
     threads: Vec<JoinHandle<()>>,
+    stopping: Arc<AtomicBool>,
+}
+
+fn receive(work: &Receiver<Request>, stopping: &AtomicBool) -> Option<Request> {
+    if stopping.load(Ordering::Acquire) {
+        return None;
+    }
+    let request = work.recv_blocking().ok()?;
+    (!stopping.load(Ordering::Acquire)).then_some(request)
 }
 
 fn publish(out: &Sender<Input>, item: Input) {
@@ -45,15 +57,17 @@ impl Backend {
             runtime: runtime.clone(),
             queues: vec![],
             threads: vec![],
+            stopping: Arc::new(AtomicBool::new(false)),
         };
         for i in 0..7 {
             let (submit, work) = bounded::<Request>(64);
             let out = out.clone();
             let runtime = runtime.clone();
+            let stopping = backend.stopping.clone();
             let task = thread::Builder::new()
                 .name(format!("tau-command-{i}"))
                 .spawn(move || {
-                    while let Ok(request) = work.recv_blocking() {
+                    while let Some(request) = receive(&work, &stopping) {
                         if out.is_closed() {
                             break;
                         }
@@ -75,6 +89,9 @@ impl Backend {
     }
 
     pub fn submit(&self, request: Request) -> bool {
+        if self.stopping.load(Ordering::Acquire) {
+            return false;
+        }
         // FIFO per runtime, independent of storage. A transcript read may
         // block, so its cancellation must never wait behind the read itself.
         let lane = if let Some(id) = request.args["runtimeId"].as_str() {
@@ -95,7 +112,12 @@ impl Backend {
 
 impl Drop for Backend {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        for queue in &self.queues {
+            queue.close();
+        }
         self.queues.clear();
+        self.runtime.shutdown();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -106,6 +128,24 @@ impl Drop for Backend {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shutdown_does_not_drain_queued_commands_into_execution() {
+        let (submit, work) = bounded(2);
+        assert!(
+            submit
+                .try_send(Request {
+                    id: 1,
+                    command: "agent_settings_request".into(),
+                    args: json!({}),
+                })
+                .is_ok()
+        );
+        submit.close();
+        assert!(receive(&work, &AtomicBool::new(true)).is_none());
+        assert_eq!(work.len(), 1);
+        assert!(receive(&work, &AtomicBool::new(false)).is_some());
+    }
 
     #[test]
     fn loss_of_a_protocol_message_fails_the_connection_closed() {

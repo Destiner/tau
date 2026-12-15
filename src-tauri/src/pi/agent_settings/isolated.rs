@@ -239,6 +239,7 @@ pub(super) fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> 
         .map_err(|_| SettingsError::failed())?;
     let mut command = helper_command(cwd.path(), &node, &entry, &agent)?;
     command
+        .env("TAU_AGENT_SETTINGS_FIXTURE_ROOT", &root)
         .env("HOME", cwd.path())
         .env("USERPROFILE", cwd.path())
         .env("TMPDIR", cwd.path())
@@ -252,6 +253,119 @@ pub(super) fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_overtaking_a_queued_request_prevents_read_and_mutation_start() {
+        let state = AgentSettingsState::default();
+        let pi = PiState::default();
+        let owner = uuid::Uuid::new_v4().to_string();
+        let settings = uuid::Uuid::new_v4().to_string();
+        crate::pi::claim_pi_frontend_inner(&pi.inner, owner.clone(), 0).unwrap();
+        assert_eq!(
+            state.invoke(
+                &pi,
+                "agent_settings_close",
+                json!({
+                    "ownerId": owner, "settingsId": settings
+                })
+            ),
+            Ok(Value::Null)
+        );
+        for request in [
+            SettingsRequest::Read {},
+            SettingsRequest::SetModels {
+                target_id: "fixture-target".into(),
+                revision: "fixture-revision".into(),
+                models: vec![],
+            },
+        ] {
+            let result = state.start(owner.clone(), settings.clone(), 1, &request);
+            assert!(matches!(
+                result,
+                Err(SettingsError {
+                    code: ErrorCode::Cancelled
+                })
+            ));
+        }
+        assert!(state.inner.lock().unwrap().operations.is_empty());
+        // The same id in a different claim is not closed by an old claim.
+        let (op, _) = state
+            .start(owner, settings, 2, &SettingsRequest::Read {})
+            .unwrap_or_else(|_| panic!("new claim"));
+        op.finish(Err(SettingsError::cancelled()));
+    }
+
+    #[test]
+    fn tombstone_budget_is_bounded_and_exhaustion_never_reopens_old_ids() {
+        let state = AgentSettingsState::default();
+        let pi = PiState::default();
+        let owner = uuid::Uuid::new_v4().to_string();
+        let first = uuid::Uuid::new_v4().to_string();
+        crate::pi::claim_pi_frontend_inner(&pi.inner, owner.clone(), 0).unwrap();
+        for index in 0..=CLOSED_SETTINGS_LIMIT {
+            let settings = if index == 0 {
+                first.clone()
+            } else {
+                uuid::Uuid::new_v4().to_string()
+            };
+            assert_eq!(
+                state.invoke(
+                    &pi,
+                    "agent_settings_close",
+                    json!({
+                        "ownerId": owner, "settingsId": settings
+                    })
+                ),
+                Ok(Value::Null)
+            );
+        }
+        {
+            let manager = state.inner.lock().unwrap();
+            assert_eq!(manager.closed_settings.len(), CLOSED_SETTINGS_LIMIT);
+        }
+        for settings in [first, uuid::Uuid::new_v4().to_string()] {
+            assert!(matches!(
+                state.start(owner.clone(), settings, 1, &SettingsRequest::Read {}),
+                Err(SettingsError {
+                    code: ErrorCode::Cancelled
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn shutdown_rejects_queued_starts_and_cancels_existing_helpers() {
+        let state = AgentSettingsState::default();
+        let owner = uuid::Uuid::new_v4().to_string();
+        let settings = uuid::Uuid::new_v4().to_string();
+        let (op, _) = state
+            .start(
+                owner.clone(),
+                settings.clone(),
+                1,
+                &SettingsRequest::Read {},
+            )
+            .unwrap_or_else(|_| panic!("start"));
+        let worker = op.clone();
+        let helper = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !worker.cancel.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(POLL);
+            }
+            let cancelled = worker.cancel.load(Ordering::Acquire);
+            worker.finish(Err(SettingsError::cancelled()));
+            cancelled
+        });
+        state.shutdown();
+        assert!(helper.join().unwrap());
+        assert!(op.cancel.load(Ordering::Acquire));
+        assert!(matches!(
+            state.start(owner, settings, 1, &SettingsRequest::Read {}),
+            Err(SettingsError {
+                code: ErrorCode::Cancelled
+            })
+        ));
+    }
 
     #[test]
     fn completed_results_are_private_to_one_claim_and_cancel_does_not_promise_rollback() {

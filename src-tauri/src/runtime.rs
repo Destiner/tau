@@ -134,6 +134,11 @@ impl Runtime {
         }
     }
 
+    /// Abort helper work before the backend waits for its blocking lanes.
+    pub fn shutdown(&self) {
+        self.pi.shutdown();
+    }
+
     pub fn recovery_directory(&self) -> PathBuf {
         self.root.join("tau")
     }
@@ -322,7 +327,7 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        self.pi.shutdown();
+        self.shutdown();
     }
 }
 

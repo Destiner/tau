@@ -462,9 +462,14 @@ impl Drop for CancelOnDrop {
         }
     }
 }
+#[cfg(not(feature = "tauri-app"))]
+const CLOSED_SETTINGS_LIMIT: usize = 1024;
+
 #[derive(Default)]
 struct Manager {
     operations: HashMap<String, Arc<Operation>>,
+    #[cfg(not(feature = "tauri-app"))]
+    closed_settings: HashSet<(String, u64, String)>,
     shutdown: bool,
 }
 #[derive(Default)]
@@ -517,6 +522,16 @@ impl AgentSettingsState {
         }
         let mut manager = self.inner.lock().map_err(|_| SettingsError::failed())?;
         if manager.shutdown {
+            return Err(SettingsError::cancelled());
+        }
+        #[cfg(not(feature = "tauri-app"))]
+        if manager.closed_settings.len() >= CLOSED_SETTINGS_LIMIT
+            || manager.closed_settings.contains(&(
+                owner.clone(),
+                ownership_revision,
+                settings.clone(),
+            ))
+        {
             return Err(SettingsError::cancelled());
         }
         if manager.operations.get(&settings).is_some_and(|op| {
@@ -1160,7 +1175,17 @@ fn closing_operation(
     if op.is_some_and(|op| op.owner_id != owner || op.ownership_revision != revision) {
         return Err(SettingsError::conflict());
     }
-    Ok(op.cloned())
+    let op = op.cloned();
+    #[cfg(not(feature = "tauri-app"))]
+    {
+        let mut manager = manager;
+        let key = (owner.to_owned(), revision, settings.to_owned());
+        // Never evict a tombstone: a queued request can arrive arbitrarily late.
+        if manager.closed_settings.len() < CLOSED_SETTINGS_LIMIT {
+            manager.closed_settings.insert(key);
+        }
+    }
+    Ok(op)
 }
 
 #[cfg(feature = "tauri-app")]
