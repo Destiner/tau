@@ -90,7 +90,13 @@ async function response(driver: Driver, ordinal: number): Promise<void> {
       ),
     'completed synthetic attachment reply',
   );
+  stage = 'verify sent chips and message text';
   await driver.expect('id:attachment-0', null);
+  const paragraphs = await driver.run('find role:paragraph');
+  assert(!paragraphs.some(({ label }) => label.includes('synthetic.bin')));
+  if (ordinal === 2) assert(paragraphs.some(({ label }) => label === draftA));
+  await driver.expect('role:label label:"café 東京.txt"');
+  await driver.expect('role:label label:"synthetic.bin"');
   await driver.expect('id:composer', { value: '' });
   await driver.expect('id:send', { label: 'Send Message' });
   await driver.expect('id:attachment-error', null);
@@ -258,11 +264,16 @@ async function main(): Promise<void> {
           await driver.expect('id:composer', { value: draftA });
           await files(driver);
           await preview(driver);
-          stage = 'send restored files plus Unicode text';
+          // A restored Blob can be previewed before the session accepts sends.
+          stage = 'wait for restored session to accept a send';
+          await driver.expect('id:send', { disabled: null });
           await driver.run('click id:composer');
+          await driver.expect('id:composer', { value: draftA, focused: true });
+          stage = 'send restored files plus Unicode text';
           await driver.run('key enter');
           await response(driver, 2);
           assert.equal(seen.length, 2);
+          stage = 'verify independent draft after submission';
           await select(driver, navigation);
           await driver.expect('id:composer', { value: draftB });
           await files(driver);

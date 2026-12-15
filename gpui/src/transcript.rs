@@ -534,7 +534,15 @@ impl Tau {
             )
             .when(user, |d| d.bg(rgb(theme.user)).py(px(9.)).rounded(px(7.)))
             .when(user && message.details.pending, |d| d.opacity(0.88));
+        if user && !message.details.files.is_empty() {
+            body = body.child(Self::sent_attachments(
+                &message.details.files,
+                theme,
+                structured,
+            ));
+        }
         body = match kind {
+            "user" if display.is_empty() && !message.details.files.is_empty() => body,
             "user" | "assistant" if structured => body.child(crate::markdown::marked_block(
                 self.markdown_blocks(&id, blocks, user, theme, window, cx),
                 theme,
@@ -560,19 +568,6 @@ impl Tau {
         };
         if kind == "assistant" && !message.details.links.is_empty() {
             body = body.child(self.file_links(&id, &message.details.links, theme, window, cx));
-        }
-        if user && !message.details.files.is_empty() {
-            body = body.child(div().flex().flex_wrap().gap(px(4.)).children(
-                message.details.files.iter().map(|file| {
-                    div()
-                        .bg(rgb(theme.panel))
-                        .rounded(px(4.))
-                        .px(px(5.))
-                        .text_size(px(11.))
-                        .truncate()
-                        .child(file.name.clone())
-                }),
-            ));
         }
         let compact = is_activity(message)
             && self

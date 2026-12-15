@@ -16,7 +16,6 @@ import {
   type HeldSession,
 } from '../src/lib/session-order';
 
-import { transcriptAttachments } from './attachments';
 import { createAttachments, type AttachmentsAction } from './attachments';
 import choicesView from './choices';
 import {
@@ -158,21 +157,10 @@ function createSession(scenario?: string, native?: NativeTransport) {
   // File references depend on the transcript and project, not on the editor.
   const messages = computed(() =>
     tau.messages.value.map((entry) => {
-      const row = messageView(entry);
+      const row = messageView(entry, tau.activeController.value?.key);
       if (native && entry.kind === 'assistant' && entry.text.includes('](')) {
         const links = fileLinks(tau, entry.text);
         if (links.length) row.details.links = links;
-      }
-      if (
-        native &&
-        entry.kind === 'user' &&
-        row.details.display !== undefined
-      ) {
-        const files = transcriptAttachments(
-          entry.text,
-          tau.activeController.value?.key,
-        );
-        if (files.length) row.details.files = files;
       }
       return row;
     }),

@@ -11,7 +11,72 @@ pub(super) fn attachment_focus_key(target: &str, owner: &str, id: &str) -> Strin
     format!("chip-focus-{:?}", (target, owner, id))
 }
 
+fn file_badge(file: &AttachmentFileView, theme: Theme) -> Div {
+    let extension = file
+        .name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 4
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+        .unwrap_or("FILE")
+        .to_uppercase();
+
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .min_w(px(16.))
+        .h(px(16.))
+        .px(px(2.))
+        .rounded(px(2.))
+        .bg(rgb(if rgb(theme.canvas).r < 0.5 {
+            0x080b11
+        } else {
+            0xebeef0
+        }))
+        .text_color(rgb(theme.muted))
+        .child(extension)
+}
+
 impl Tau {
+    pub(crate) fn sent_attachments(
+        files: &[AttachmentFileView],
+        theme: Theme,
+        structured: bool,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .py(px(4.))
+            .when(structured, |d| d.px(px(12.)))
+            .children(files.iter().enumerate().map(|(index, file)| {
+                div()
+                    .id(("sent-attachment", index))
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(file.name.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .p(px(2.))
+                    .max_w(px(180.))
+                    .min_w_0()
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(px(4.))
+                    .bg(rgb(theme.canvas))
+                    .text_size(px(10.))
+                    .line_height(px(16.))
+                    .child(file_badge(file, theme))
+                    .child(div().min_w_0().truncate().child(file.name.clone()))
+            }))
+    }
+
     pub(crate) fn attachment_rows(
         &self,
         theme: Theme,
@@ -130,17 +195,6 @@ impl Tau {
                 let remove = attachments.action(Op::Remove, &file.id);
                 let disabled = !ready || attachments.sending.is_some();
                 let preview_disabled = disabled || file.pending || !file.error.is_empty();
-                let extension = file
-                    .name
-                    .rsplit_once('.')
-                    .map(|(_, extension)| extension)
-                    .filter(|extension| {
-                        !extension.is_empty()
-                            && extension.len() <= 4
-                            && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                    })
-                    .unwrap_or("FILE")
-                    .to_uppercase();
                 let trigger = window
                     .use_keyed_state(
                         attachment_focus_key(&attachments.target, &attachments.owner, &file.id),
@@ -166,24 +220,7 @@ impl Tau {
                     .when(disabled, |button| button.opacity(0.55))
                     .hover(move |style| style.bg(rgba(theme.hover)))
                     .focus_visible(move |style| style.shadow(vec![theme.focus_ring()]))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .min_w(px(16.))
-                            .h(px(16.))
-                            .px(px(2.))
-                            .rounded(px(2.))
-                            .bg(rgb(if rgb(theme.canvas).r < 0.5 {
-                                0x080b11
-                            } else {
-                                0xebeef0
-                            }))
-                            .text_color(rgb(theme.muted))
-                            .child(extension),
-                    )
+                    .child(file_badge(file, theme))
                     .child(div().min_w(px(24.)).truncate().child(file.name.clone()));
                 if !preview_disabled && !file.excerpt.is_empty() {
                     let key =

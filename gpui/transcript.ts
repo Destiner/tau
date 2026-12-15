@@ -2,6 +2,7 @@ import type useTau from '../src/composables/useTau';
 import { displayAttachmentText } from '../src/lib/attachment-references';
 import type { TranscriptEntry } from '../src/lib/pi/transcript';
 
+import { transcriptAttachments } from './attachments';
 import type { Block } from './blocks';
 
 interface Details {
@@ -39,15 +40,13 @@ function preview(text?: string): string | undefined {
   return `${start}\n… [truncated] …\n${end}`;
 }
 
-function detailsOf(entry: TranscriptEntry): Details {
+function detailsOf(entry: TranscriptEntry, controllerKey?: string): Details {
   switch (entry.kind) {
-    case 'user': {
-      const display = displayAttachmentText(entry.text);
+    case 'user':
       return {
         pending: entry.pending,
-        display: display === entry.text ? undefined : display,
+        ...transcriptAttachments(entry.text, controllerKey),
       };
-    }
     case 'assistant':
     case 'thinking':
       return {};
@@ -76,9 +75,12 @@ function detailsOf(entry: TranscriptEntry): Details {
   }
 }
 
-function messageView(entry: TranscriptEntry): MessageView {
+function messageView(
+  entry: TranscriptEntry,
+  controllerKey?: string,
+): MessageView {
   const { id, kind, text } = entry;
-  return { id, kind, text, details: detailsOf(entry) };
+  return { id, kind, text, details: detailsOf(entry, controllerKey) };
 }
 
 // Projection values are acyclic data, not runtime objects or authorization.

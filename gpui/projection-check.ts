@@ -48,7 +48,7 @@ function transcriptChecks(): void {
       historyLoading: false,
     },
   ];
-  const initial = entries.map(messageView);
+  const initial = entries.map((entry) => messageView(entry));
   for (let index = 0; index < entries.length; index++) {
     assert(sameMessage(initial[index]!, messageView({ ...entries[index]! })));
   }
@@ -113,11 +113,19 @@ function transcriptChecks(): void {
     '/tmp/tau-attachments-123-ABC/12345678-1234-4123-8123-123456789abc';
   const text = `Review this\n\nAttached files:\n${root}/1-report.txt\n${root}/2-image.png`;
   const user = messageView({ id: 'attachment', kind: 'user', text });
-  assert.equal(
-    user.details.display,
-    'Review this\n\n1-report.txt, 2-image.png',
+  assert.equal(user.details.display, 'Review this');
+  assert.deepEqual(
+    user.details.files?.map((file) => file.name),
+    ['1-report.txt', '2-image.png'],
   );
-  assert(!user.details.display.includes('/tmp/'));
+  const filesOnly = messageView({
+    id: 'files-only',
+    kind: 'user',
+    text: text.slice(text.indexOf('Attached files:')),
+  });
+  assert.equal(filesOnly.details.display, '');
+  assert.deepEqual(filesOnly.details.files, user.details.files);
+  assert(!JSON.stringify(filesOnly.details).includes('/tmp/'));
   // Raw transcript text is retained for identity; only the presentation is redacted.
   assert.equal(user.text, text);
   assert.equal(
@@ -127,7 +135,7 @@ function transcriptChecks(): void {
       text: '',
       skillPrompt: text,
     }).details.prompt,
-    user.details.display,
+    'Review this\n\n1-report.txt, 2-image.png',
   );
   assert.equal(
     messageView({ id: 'ordinary', kind: 'user', text: '/tmp/ordinary.txt' })

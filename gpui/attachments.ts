@@ -276,11 +276,13 @@ function revalidateAttachmentSend(
 function transcriptAttachments(
   text: string,
   controllerKey?: string,
-): AttachmentFileView[] {
-  return (
-    attachmentReferences(text, controllerKey)?.files.map(attachmentFileView) ??
-    []
-  );
+): { display: string; files: AttachmentFileView[] } | undefined {
+  const references = attachmentReferences(text, controllerKey);
+  if (!references) return;
+  return {
+    display: references.text,
+    files: references.files.map(attachmentFileView),
+  };
 }
 
 function createAttachments(
