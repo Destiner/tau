@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { watch } from 'vue';
 
 import {
+  extensionSuccessCases,
+  composerDraft,
+} from '../tests/support/pi-scenario/extension-success';
+import {
   initialPrompt,
   steeringMessage,
   followUpMessage,
@@ -21,6 +25,7 @@ const cases = [
   'saved-session-stale-generation',
   'saved-session-message-queue',
   'saved-session-extension-select-while-typing',
+  'extension-success',
   'saved-session-prompt-process-exit',
   'plan-implement-replacement',
 ];
@@ -230,6 +235,40 @@ async function replay(name: string): Promise<void> {
       assert.equal(snapshot().draft, text);
       assert.deepEqual(snapshot().failedDrafts, []);
       await release('submission-rejected');
+      break;
+    }
+    case 'extension-success': {
+      await edit(composerDraft);
+      for (const { key, title, method, answer } of extensionSuccessCases) {
+        await release('before-' + key);
+        const prompt = snapshot().prompt!;
+        assert.equal(prompt.title, title);
+        await release('stale-' + key);
+        await until(() => snapshot().title === 'Ready ' + key);
+        assert.equal(snapshot().prompt?.id, prompt.id);
+        const owner = { target: snapshot().target, dialog: prompt.id };
+        if (
+          answer.variant === 'cancelled' ||
+          (method === 'select' && answer.variant === 'value')
+        ) {
+          await dispatch({
+            type: 'answer',
+            ...owner,
+            value: answer.variant === 'cancelled' ? null : answer.value,
+          });
+        } else {
+          await dispatch({
+            type: 'extension',
+            ...owner,
+            edit: false,
+            value:
+              answer.variant === 'confirmed' ? answer.confirmed : answer.value,
+          });
+        }
+        await until(() => snapshot().title === 'Answered ' + key);
+        assert.equal(snapshot().prompt, undefined);
+        assert.equal(snapshot().draft, composerDraft);
+      }
       break;
     }
     case 'saved-session-extension-select-while-typing': {

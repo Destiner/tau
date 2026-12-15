@@ -31,9 +31,9 @@ export default async function checkExtensionSuccess(
         item.method === 'input' || item.method === 'editor'
           ? 'id:extension-input'
           : item.method === 'confirm'
-            ? 'id:extension-Confirm'
+            ? 'role:button label:Confirm within=question'
             : item.key === 'empty-select'
-              ? 'id:extension-Cancel'
+              ? 'role:button label:Cancel within=question'
               : 'label:patch';
       await expect(initial, { focused: true, disabled: null });
 
@@ -92,7 +92,7 @@ export default async function checkExtensionSuccess(
           break;
         case 'input-click':
         case 'editor-click':
-          await run('click id:extension-Submit');
+          await run('click role:button label:Submit within=question');
           break;
         case 'editor-secondary':
           await run('key secondary-enter');
@@ -118,19 +118,23 @@ export default async function checkExtensionSuccess(
         case 'confirm-enter':
           await run('key space');
           await expect('id:question', { label: item.title });
-          await expect('id:extension-Confirm', { focused: true });
+          await expect('role:button label:Confirm within=question', {
+            focused: true,
+          });
           await run('key enter');
           break;
         case 'confirm-no':
           await run('key down');
-          await expect('id:extension-No', { focused: true });
+          await expect('role:button label:No within=question', {
+            focused: true,
+          });
           await run('key enter');
           break;
         case 'confirm-shift':
           await run('key secondary-shift-enter');
           break;
         case 'confirm-click':
-          await run('click id:extension-Confirm');
+          await run('click role:button label:Confirm within=question');
           break;
         case 'empty-select':
           await expect('id:extension-options');
@@ -138,9 +142,11 @@ export default async function checkExtensionSuccess(
           assert.equal((await run('find label:minor')).length, 0);
           assert.equal((await run('find label:major')).length, 0);
           await run('key up down space');
-          await expect('id:extension-Cancel', { focused: true });
+          await expect('role:button label:Cancel within=question', {
+            focused: true,
+          });
           await expect('id:question', { label: item.title });
-          await run('click id:extension-Cancel');
+          await run('click role:button label:Cancel within=question');
           break;
         case 'input-dismiss':
           await run('key escape');

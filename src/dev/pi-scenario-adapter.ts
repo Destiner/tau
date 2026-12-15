@@ -18,6 +18,7 @@ import {
   findPiScenario,
   piScenarioCatalogue,
 } from '../../tests/support/pi-scenario/catalogue';
+import { extensionSuccessCases } from '../../tests/support/pi-scenario/extension-success';
 import {
   iosRemoteChild,
   iosRemoteHome,
@@ -185,6 +186,12 @@ const iosRemoteSession = {
 };
 
 const REQUIRED_NATIVE_COUNTS = {
+  'extension-success': {
+    load_workspace: 1,
+    read_model_scope: 1,
+    register_session: 1 + 2 * extensionSuccessCases.length,
+    set_active_session: 0,
+  },
   'reload-resources': {
     load_workspace: 1,
     read_model_scope: 2,
@@ -1757,6 +1764,14 @@ function expectedRegisteredSession(
   scenarioName: string,
   invocation: number,
 ): NativeSessionIdentity {
+  if (scenarioName === 'extension-success' && invocation > 1) {
+    const item = extensionSuccessCases[Math.floor((invocation - 2) / 2)];
+    if (!item) throw new Error('Unexpected extension registration');
+    return {
+      ...MAIN_SESSION,
+      name: `${invocation % 2 === 0 ? 'Ready' : 'Answered'} ${item.key}`,
+    };
+  }
   if (scenarioName === 'attachments-command' && invocation === 2)
     return { ...MAIN_SESSION, adopted: true };
   if (scenarioName === 'attachments-navigation' && invocation === 2)
