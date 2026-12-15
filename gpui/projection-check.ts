@@ -162,7 +162,12 @@ function transcriptChecks(): void {
       blocks: [
         { kind: 'markdown', text: 'Text' },
         { kind: 'heading', text: '# Heading', level: 1 },
-        { kind: 'table', text: '| A | B |' },
+        {
+          kind: 'table',
+          text: '| A | B |',
+          align: [null, null],
+          rows: [['A', 'B']],
+        },
         {
           kind: 'list',
           rows: [

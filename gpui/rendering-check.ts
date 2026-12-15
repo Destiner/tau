@@ -238,10 +238,25 @@ function tableAndLooseListChecks(): void {
       const text = source.replaceAll('\n', newline);
       assert(hasBlocks(text), 'Tables without headings enter the formatter');
       const sealed: number[] = [];
-      assert.deepEqual(
-        blocksFor(text, (end) => sealed.push(end)),
-        [{ kind: 'table', text }],
-      );
+      const rendered = blocksFor(text, (end) => sealed.push(end));
+      assert.equal(rendered?.length, 1);
+      const [table] = rendered!;
+      assert(table?.kind === 'table');
+      assert.equal(table.text, text);
+      if (source.startsWith('| Left')) {
+        assert.deepEqual(table.align, ['left', 'center', 'right']);
+        assert.deepEqual(table.rows, [
+          ['Left', 'Center', 'Right'],
+          ['**bold**', '`code`', 'λ🙂'],
+        ]);
+      } else if (source.startsWith('Left')) {
+        assert.deepEqual(table.rows, [
+          ['Left', 'Right'],
+          ['A|B', '<script>not executable</script>'],
+        ]);
+      } else {
+        assert.deepEqual(table.rows, [['Single'], ['Cell']]);
+      }
       assert.deepEqual(
         sealed,
         [],
@@ -305,6 +320,20 @@ function tableAndLooseListChecks(): void {
       ),
     ].join('\n');
   assert.equal(blocksFor(table(65, 1)), undefined, 'Column bound');
+  assert.equal(blocksFor(table(8, 64)), undefined, 'Independent view bound');
+  for (const cell of [
+    '# Heading',
+    '> Quote',
+    '- Item',
+    '---',
+    '[URL](https://example.invalid)',
+  ]) {
+    assert.equal(
+      blocksFor('| Name |\n| --- |\n| ' + cell + ' |'),
+      undefined,
+      'Keep block-like cells and links in the original table',
+    );
+  }
   assert.equal(blocksFor(table(2, 257)), undefined, 'Row bound');
   assert.equal(
     blocksFor(table(64, 64)),
@@ -346,7 +375,15 @@ function tableAndLooseListChecks(): void {
       );
       assert.deepEqual(blocksFor(prefix), result.slice(0, boundary.count));
       assert.deepEqual(blocksFor(source.slice(boundary.end)), [
-        { kind: 'table', text: tail },
+        {
+          kind: 'table',
+          text: tail,
+          align: [null, null],
+          rows: [
+            ['Column', 'Column'],
+            ['Cell', 'Cell'],
+          ],
+        },
       ]);
       const appended = blocks(`${source}${newline}More | Cells`);
       assert.deepEqual(
@@ -356,6 +393,12 @@ function tableAndLooseListChecks(): void {
       assert.deepEqual(appended[1], {
         kind: 'table',
         text: `${tail}${newline}More | Cells`,
+        align: [null, null],
+        rows: [
+          ['Column', 'Column'],
+          ['Cell', 'Cell'],
+          ['More', 'Cells'],
+        ],
       });
     }
   }

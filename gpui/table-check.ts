@@ -48,8 +48,12 @@ export default async function checkTables(
     for (const appearance of ['light', 'dark']) {
       await run(`appearance ${appearance}`);
       await run('resize 640 740');
+      await until(async () => {
+        const [port] = await run('find id:transcript-viewport');
+        return !!port && port.bounds.x + port.bounds.width <= 640;
+      }, 'narrow transcript viewport');
       const tables = await run('find id:markdown-table');
-      const [viewport] = await run('find id:transcript');
+      const [viewport] = await run('find id:transcript-viewport');
       assert(viewport);
       assert.equal(tables.length, 2);
       for (const table of tables) {
@@ -68,6 +72,12 @@ export default async function checkTables(
       await expect('id:composer', { focused: true, value: draft });
       await expect('id:palette', null);
       await run('resize 1100 740');
+      await until(
+        async () =>
+          ((await run('find id:transcript-viewport'))[0]?.bounds.width ?? 0) >
+          640,
+        'wide transcript viewport',
+      );
       await expect('id:composer', { focused: true, value: draft });
     }
     // A stale clipboard must not make a missed table selection pass.
@@ -84,10 +94,51 @@ export default async function checkTables(
     await run('key secondary-a secondary-v');
     const [composer] = await run('find id:composer');
     assert(composer && composer.value !== null);
-    assert(composer.value.includes('Alpha') && composer.value.includes('Beta'));
+    const selected = composer.value.trim().split(/\n+/);
+    assert.deepEqual(selected.slice(0, 7), [
+      'Name',
+      'State',
+      'Description',
+      'Alpha',
+      'ready',
+      'A wide synthetic description without external resources',
+      'Beta',
+    ]);
     assert(
       !composer.value.includes('**Alpha**'),
       'Copy uses rendered plain text',
     );
+    // A reverse drag starting in the first column must not select later cells.
+    const reset = async (): Promise<void> => {
+      await run('key secondary-a');
+      await run(`type ${JSON.stringify(draft)}`);
+      await expect('id:composer', { value: draft });
+      await run('key secondary-a secondary-c right');
+      await until(
+        async () =>
+          (await run('find id:markdown-table nth=0'))[0]?.bounds.y ===
+          table.bounds.y,
+        'table restored after a multiline paste',
+      );
+    };
+    await reset();
+    const { x, y, height } = table.bounds;
+    await run(
+      `drag ${x + 37} ${y + height - 17} ${x + 13} ${y + height / 2} steps=10`,
+    );
+    await run('key secondary-c');
+    await run('click id:composer');
+    await run('key secondary-a secondary-v');
+    const [reverse] = await run('find id:composer');
+    assert.deepEqual(reverse?.value?.trim().split(/\n+/), selected.slice(3, 7));
+    await reset();
+    await run(
+      `drag ${x + 13} ${y + height / 2} ${x + 59} ${y + height / 2} steps=8`,
+    );
+    await run('key secondary-c');
+    await run('click id:composer');
+    await run('key secondary-a secondary-v');
+    const [cell] = await run('find id:composer');
+    assert.equal(cell?.value?.trim(), 'Alpha');
   });
 }

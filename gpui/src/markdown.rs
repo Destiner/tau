@@ -1,6 +1,6 @@
 use gpui_kit::{
     AnyElement, Context, FontWeight, HighlightStyle, ImageSource, Overflow, StyleRefinement,
-    TestSupportExt, Window,
+    Window,
     base::text::{SelectionFormat, TextView, TextViewStyle},
     div,
     prelude::*,
@@ -12,6 +12,8 @@ use crate::{
     theme::{MONO, Theme},
     ui::paragraph,
 };
+
+mod table;
 
 // Only a routing hint. Let Kit parse the whole document, including nested
 // blocks, reference definitions and incomplete fences during streaming.
@@ -291,6 +293,10 @@ pub enum Block {
     },
     Table {
         text: String,
+        #[serde(default)]
+        rows: Vec<Vec<String>>,
+        #[serde(default)]
+        align: Vec<Option<table::Align>>,
     },
     Code {
         text: String,
@@ -338,14 +344,16 @@ impl Tau {
                     fragment(&key, text, user, theme)
                 }
                 Block::List { rows } => checklist::list(&key, rows, user, theme),
-                Block::Table { text } => {
+                Block::Table { text, rows, align } => {
                     inset = false;
                     div()
-                        .id("markdown-table")
-                        .test_support()
+                        .id(format!("grid:{key}"))
                         .min_w_0()
                         .max_w_full()
-                        .child(fragment(&key, text, user, theme))
+                        .child(
+                            table::render(&key, rows, align, user, theme, window)
+                                .unwrap_or_else(|| fragment(&key, text, user, theme)),
+                        )
                         .into_any_element()
                 }
                 Block::Code {
@@ -443,7 +451,7 @@ mod tests {
         let source = "| A | B |\n| :--- | ---: |\n| **bold** | λ🙂 |";
         let wire = serde_json::json!({ "kind": "table", "text": source });
         let block = serde_json::from_value::<Block>(wire).expect("synthetic table");
-        let Block::Table { text } = block else {
+        let Block::Table { text, .. } = block else {
             panic!("table variant expected");
         };
         assert_eq!(text, source);

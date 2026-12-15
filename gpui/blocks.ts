@@ -5,7 +5,12 @@ import type { Span } from './highlights';
 type Block =
   | { kind: 'markdown'; text: string }
   | { kind: 'heading'; text: string; level: number }
-  | { kind: 'table'; text: string }
+  | {
+      kind: 'table';
+      text: string;
+      rows: string[][];
+      align: Tokens.Table['align'];
+    }
   | {
       kind: 'list';
       rows: {
@@ -134,6 +139,23 @@ function listRows(
   return append(list, 0) && rows.length > 0 ? rows : undefined;
 }
 
+// Each independent selection participant is a complete Markdown document.
+// Keep block-like cells and link/image markup in Kit's original table path.
+function inlineCell({ text, tokens }: Tokens.TableCell): boolean {
+  if (!text) return true;
+  if (
+    text.length > 8192 ||
+    tokens.some((token) => token.type === 'link' || token.type === 'image')
+  )
+    return false;
+  const parts = marked.lexer(text, { gfm: true, breaks: true });
+  // Raw HTML remains inert: the view disables HTML and image sources.
+  return (
+    parts.length === 1 &&
+    (parts[0]?.type === 'paragraph' || parts[0]?.type === 'html')
+  );
+}
+
 function hasBlocks(source: string): boolean {
   return (
     source.length <= 128 * 1024 &&
@@ -218,16 +240,22 @@ function blocksFor(
         };
       } else if (token.type === 'table' && !references) {
         const table = token as Tokens.Table;
-        // Kit owns column layout, alignment and cross-cell selection. Retain
-        // escaped pipes and inline syntax rather than rebuilding cell source.
+        // Keep the exact source for fallback. Kit confines selection inside
+        // a table cell, so project independent, inline Markdown fragments.
         if (
           table.header.length <= 64 &&
           table.rows.length <= MAX_ROWS &&
-          (table.rows.length + 1) * table.header.length <= 4096
+          (table.rows.length + 1) * table.header.length <= 512 &&
+          table.header.every(inlineCell) &&
+          table.rows.every((row) => row.every(inlineCell))
         ) {
           block = {
             kind: 'table',
             text: trimBlankLines(original(position, end)),
+            rows: [table.header, ...table.rows].map((row) =>
+              row.map((cell) => cell.text),
+            ),
+            align: table.align,
           };
         }
       } else if (token.type === 'code') {
