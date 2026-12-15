@@ -4,6 +4,7 @@ import commandListScrolling from './command-list-scrolling';
 import crossProjectSidebarMetadataActions from './cross-project-sidebar-metadata-actions';
 import delayedSuccessorVerification from './delayed-successor-verification';
 import emptyWorkspace from './empty-workspace';
+import extensionSuccess from './extension-success';
 import {
   fixtureModels,
   fixtureThinkingLevels,
@@ -256,6 +257,7 @@ const scenarios = [
   savedSessionHistory,
   savedSessionShortHistory,
   savedSessionLongHistory,
+  extensionSuccess,
   savedSessionExtensionPrompt,
   savedSessionExtensionPromptProjectSwitching,
   savedSessionExtensionPromptCycling,
