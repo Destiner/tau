@@ -1,0 +1,405 @@
+use gpui_kit::{
+    AnyElement, Context, FontWeight, HighlightStyle, ImageSource, Overflow, StyleRefinement,
+    Window,
+    base::text::{TextView, TextViewStyle},
+    div,
+    prelude::*,
+    px, relative, rems, rgb, rgba,
+};
+
+use crate::{
+    Tau, checklist, code, diagram,
+    theme::{MONO, Theme},
+    ui::paragraph,
+};
+
+// Only a routing hint. Let Kit parse the whole document, including nested
+// blocks, reference definitions and incomplete fences during streaming.
+fn needs_markdown(text: &str) -> bool {
+    // Leave image references readable without requesting local or remote
+    // assets. Avoid mistaking ordinary Rust macros like vec![1] for images.
+    if text.contains("![") && (text.contains("](") || text.contains("][") || text.contains("]:")) {
+        return false;
+    }
+    text.contains('`')
+        || text.contains("~~")
+        || text.contains("](")
+        || text.contains("][")
+        || text.contains("]:")
+        || text.contains("https://")
+        || text.contains("http://")
+        || text.contains("www.")
+        || structured(text)
+        || text.lines().any(|line| {
+            ['*', '_'].into_iter().any(|mark| {
+                line.match_indices(mark).any(|(i, _)| {
+                    !line[..i].ends_with(char::is_alphanumeric) && line[i + 1..].contains(mark)
+                })
+            })
+        })
+}
+
+// Vue gives block content the full transcript column, but fits short
+// paragraphs (including inline code and emphasis) to their contents.
+pub fn structured(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        line.starts_with('>')
+            || line.starts_with("```")
+            || line.starts_with("~~~")
+            || (line.starts_with('#')
+                && line
+                    .trim_start_matches('#')
+                    .starts_with(char::is_whitespace))
+            || line.starts_with("- ")
+            || line.starts_with("+ ")
+            || line.starts_with("* ")
+            || line.starts_with("---")
+            || line.starts_with("===")
+            || (line.contains('|')
+                && line.contains('-')
+                && line.trim_matches([' ', '\t', ':', '-', '|']).is_empty())
+            || (numbered.len() < line.len()
+                && (numbered.starts_with(". ") || numbered.starts_with(") ")))
+    })
+}
+
+// Only explicit web destinations can reach the system URL opener. In
+// particular, file paths and custom protocols are not native app actions.
+fn web_link(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !url.contains(|c: char| c.is_control() || c.is_whitespace() || c == '\\')
+}
+
+fn heading_scale(level: u8) -> f32 {
+    match level {
+        1 => 1.35,
+        2 => 1.2,
+        3 => 1.08,
+        4 => 1.,
+        5 => 0.95,
+        _ => 0.9,
+    }
+}
+
+fn prose_style(theme: Theme, user: bool) -> TextViewStyle {
+    let size = theme.prose_size;
+    let code_size = size * 0.88;
+    let dark = rgb(theme.canvas).r < 0.5;
+    // Markdown has separate link and sunk tokens in Vue; neither is the
+    // application accent or sidebar panel color.
+    let link = if dark { 0x59c2ff } else { 0x22a4e6 };
+    let sunk = if user {
+        theme.raised
+    } else if dark {
+        0x080b11
+    } else {
+        0xebeef0
+    };
+    let mut table = StyleRefinement::default()
+        .text_size(size * 0.94)
+        .rounded(px(8.));
+    table.overflow.x = Some(Overflow::Scroll);
+    TextViewStyle::default()
+        .with_dark(dark)
+        .with_foreground(rgb(theme.text).into())
+        .with_muted_foreground(rgb(theme.muted).into())
+        .with_selection(rgba(theme.selection).into())
+        .with_link(rgb(link).into())
+        .with_border(theme.border.into())
+        .with_paragraph_gap(rems(9. / 16.))
+        .with_heading(move |level| {
+            let scale = heading_scale(level);
+            let heading = StyleRefinement::default()
+                .text_size(size * scale)
+                .line_height(relative(1.25))
+                .font_weight(FontWeight(if level <= 4 { 650. } else { 600. }));
+            if level == 6 {
+                heading.text_color(rgb(theme.muted))
+            } else {
+                heading
+            }
+        })
+        .with_code_background(rgb(sunk).into())
+        .with_code_block(
+            StyleRefinement::default()
+                .font_family(MONO)
+                .text_size(code_size)
+                .line_height(relative(1.5))
+                .px(px(11.))
+                .py(px(11.))
+                .rounded(px(9.)),
+        )
+        .with_inline_code(HighlightStyle {
+            background_color: Some(rgb(sunk).into()),
+            ..Default::default()
+        })
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .font_family(MONO)
+                .text_size(code_size)
+                .bg(rgb(sunk))
+                // CSS em padding resolves against the code's reduced font size.
+                .px(code_size * 0.3)
+                .py(code_size * 0.12)
+                .rounded(px(4.)),
+        )
+        .with_list_style(StyleRefinement::default().text_color(rgb(theme.faint)))
+        .with_blockquote_style(StyleRefinement::default().pl(px(14.)))
+        .with_table(table)
+        .with_table_head(
+            StyleRefinement::default()
+                .bg(rgb(sunk))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .with_table_cell(StyleRefinement::default().px(px(12.)).py(px(6.)))
+}
+
+pub type Mark = (std::ops::Range<usize>, HighlightStyle);
+
+pub fn rich_text(id: &str, text: &str, theme: Theme) -> impl IntoElement {
+    marked_text(id, text, theme, false, &[])
+}
+
+pub fn fragment(id: &str, text: &str, user: bool, theme: Theme) -> AnyElement {
+    marked_text(id, text, theme, user, &[]).into_any_element()
+}
+
+pub fn marked_text(
+    id: &str,
+    text: &str,
+    theme: Theme,
+    user: bool,
+    marks: &[Mark],
+) -> impl IntoElement + use<> {
+    if !needs_markdown(text) {
+        let mut offset = 0;
+        return div()
+            .id(format!("prose:{id}"))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .max_w_full()
+            .children(text.split_inclusive("\n\n").enumerate().map(|(i, part)| {
+                let start = offset;
+                offset += part.len();
+                let left = marks.partition_point(|(range, _)| range.end <= start);
+                let spans = marks[left..]
+                    .iter()
+                    .take_while(|(range, _)| range.start < offset)
+                    .map(|(range, style)| {
+                        (
+                            range.start.saturating_sub(start)..range.end.min(offset) - start,
+                            *style,
+                        )
+                    });
+                paragraph(i, part, theme, spans)
+            }))
+            .into_any_element();
+    }
+
+    let view = TextView::markdown(format!("markdown:{id}"), text.to_owned())
+        .markdown_raw_html(false)
+        // Nested and streamed fallback code should not acquire a language header.
+        .code_block_actions(|_, _, _| div())
+        .image_source(|_| ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
+        .link(|link, _| web_link(&link.url).then(|| link.clone()))
+        .style(prose_style(theme, user))
+        .min_w_0()
+        .max_w_full()
+        .text_size(theme.prose_size)
+        .line_height(px(21.));
+    marked_block(view.into_any_element(), theme, marks)
+}
+
+pub fn marked_block(view: AnyElement, theme: Theme, marks: &[Mark]) -> AnyElement {
+    if marks.is_empty() {
+        return view;
+    }
+    // Rendered Markdown offsets differ from the source. Indicate the
+    // matching block rather than painting a misaligned source range.
+    let active = marks.iter().any(|(_, style)| style.color.is_some());
+    div()
+        .min_w_0()
+        .max_w_full()
+        .rounded(px(4.))
+        .bg(rgb(theme.accent).opacity(if active { 0.20 } else { 0.09 }))
+        .child(view)
+        .into_any_element()
+}
+
+#[derive(PartialEq, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Block {
+    Markdown {
+        text: String,
+    },
+    Heading {
+        text: String,
+        level: u8,
+    },
+    List {
+        rows: Vec<checklist::Row>,
+    },
+    Code {
+        text: String,
+        language: String,
+        #[serde(default)]
+        highlights: Vec<code::Span>,
+        diagram: Option<diagram::Source>,
+    },
+}
+
+impl Block {
+    fn heading_size(&self) -> Option<f32> {
+        match self {
+            Self::Heading { level, .. } => Some(13. * heading_scale(*level)),
+            _ => None,
+        }
+    }
+    // The built Vue heading rule wins over the lower-specificity :where()
+    // for adjacent headings. Match its measured 1.2em section margin.
+    fn gap(&self, previous: &Block) -> f32 {
+        match (self.heading_size(), previous.heading_size()) {
+            (Some(size), _) => size * 1.2,
+            (_, Some(size)) => (size * 0.55).max(9.1),
+            _ => 9.1,
+        }
+    }
+}
+
+impl Tau {
+    pub fn markdown_blocks(
+        &self,
+        id: &str,
+        blocks: &[Block],
+        user: bool,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut body = div().w_full().min_w_0().flex().flex_col();
+        for (i, block) in blocks.iter().enumerate() {
+            let key = format!("{id}:block:{i}");
+            let mut inset = true;
+            let child = match block {
+                Block::Heading { text, .. } | Block::Markdown { text } => {
+                    fragment(&key, text, user, theme)
+                }
+                Block::List { rows } => checklist::list(&key, rows, user, theme),
+                Block::Code {
+                    text,
+                    language,
+                    highlights,
+                    diagram,
+                } => {
+                    if let Some(drawing) = diagram
+                        .as_ref()
+                        .and_then(|source| self.diagram_preview(&key, source, theme, window, cx))
+                    {
+                        inset = false;
+                        drawing
+                    } else {
+                        inset = user;
+                        code::fence(&key, text, language, highlights, user, theme)
+                    }
+                }
+            };
+            body = body.child(
+                div()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .when(inset, |d| d.px(px(12.)))
+                    .when(i > 0, |d| d.mt(px(block.gap(&blocks[i - 1]))))
+                    .when(i == 0 && user && matches!(block, Block::Code { .. }), |d| {
+                        d.mt(px(9.1))
+                    })
+                    .when(
+                        i + 1 == blocks.len() && user && matches!(block, Block::Code { .. }),
+                        |d| d.mb(px(9.1)),
+                    )
+                    .child(child),
+            );
+        }
+        body.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_messages_keep_the_exact_paragraph_copy_path() {
+        for text in [
+            "First line\nnext\n\nSecond paragraph.",
+            "a_b_c.rs\n\n42.1",
+            "5 * 3",
+            "λ\n\n🙂",
+            "![alt](https://example.org/image)",
+        ] {
+            assert!(!needs_markdown(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn short_prompts_fit_but_block_messages_use_the_shared_rails() {
+        for prompt in ["**Hello**", "See `inline`", "First\n\nSecond", "a_b.rs"] {
+            assert!(!structured(prompt));
+        }
+        for prompt in [
+            "## Heading",
+            "Intro\n\n- One",
+            "```ts\nconst n = 2",
+            "|:-|--|",
+        ] {
+            assert!(structured(prompt));
+        }
+    }
+
+    #[test]
+    fn routes_whole_documents_to_the_native_renderer() {
+        for text in [
+            "## Title",
+            "**strong**",
+            "_em_",
+            "~~old~~",
+            "1. item",
+            "- [x] done",
+            "> quote",
+            "[web](https://example.org)",
+            "Use `x`",
+            "`vec![1]`",
+            "Before\n\n```rust\nfn main() {",
+            "| a | b |\n| --- | --- |",
+        ] {
+            assert!(needs_markdown(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn untrusted_links_cannot_launch_other_handlers() {
+        assert!(web_link("https://example.org/a?q=1#part"));
+        for url in [
+            "file:///tmp/test",
+            "javascript:alert(1)",
+            "data:text/plain,test",
+            "//host",
+            "https:///path",
+            "https://a@b",
+            "https://a\nb",
+            "https://\\host",
+        ] {
+            assert!(!web_link(url), "{url}");
+        }
+    }
+}
