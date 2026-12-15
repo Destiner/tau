@@ -41,6 +41,7 @@ import {
   applyHistoryTail,
   mergeLiveStreamSuffix,
   mergeReconnectedStream,
+  reconcileActiveStream,
   reanchorCompactionLocalEntries,
 } from './history';
 import {
@@ -254,6 +255,25 @@ async function reduceResponse(
     Boolean(controller.replacementProbeRequestId) &&
     responseId === controller.replacementProbeRequestId;
   if (resolvesReplacementProbe) controller.replacementProbeRequestId = '';
+  // agent_start cancels idle probes, but their replies can still be the
+  // first indication that Pi replaced the session. Only ignore a retired
+  // probe if it does not report a different saved identity.
+  if (
+    command === 'get_state' &&
+    responseId &&
+    !resolvesReplacementProbe &&
+    pendingResult.dispatchSnapshot?.replacementProbeRequestId === responseId
+  ) {
+    const data = asRecord(response.data);
+    const id = stringValue(data?.sessionId);
+    const path = stringValue(data?.sessionFile);
+    if (
+      !id ||
+      !path ||
+      (id === controller.sessionId && path === controller.sessionPath)
+    )
+      return;
+  }
   const resolvesSessionNameState =
     command === 'get_state' &&
     Boolean(controller.sessionNameStateRequestId) &&
@@ -275,6 +295,15 @@ async function reduceResponse(
   const resolvesPendingSetting =
     Boolean(controller.pendingSettingRequestId) &&
     responseId === controller.pendingSettingRequestId;
+  if (
+    (command === 'set_model' ||
+      command === 'set_thinking_level' ||
+      (command === 'get_state' && responseId.startsWith('tau-model-state-'))) &&
+    (!responseDispatchStillCurrent ||
+      (!resolvesPendingSetting &&
+        responseId !== controller.pendingPrompt?.settingsRequestId))
+  )
+    return;
   const resolvesHistory =
     command === 'get_entries' &&
     Boolean(controller.historyRequestId) &&
@@ -710,13 +739,25 @@ async function reduceResponse(
     if (resolvesAdmissionState && controller.submittedPrompt) {
       controller.submittedPrompt.admissionStateRequestId = '';
     }
-    if (data.isCompacting === true) {
+    // agent_start retires the preceding settlement request, not its ability
+    // to reveal a replacement or reconcile the preceding transcript.
+    const staleSettlement =
+      !sessionChanged &&
+      controller.streaming &&
+      !resolvesMaterializationState &&
+      Boolean(responseId) &&
+      pendingResult.dispatchSnapshot?.materializationStateRequestId ===
+        responseId;
+    if (!staleSettlement && data.isCompacting === true) {
       if (!controller.compacting) {
         controller.compactionReason = undefined;
         controller.compactionStartedWhileStreaming = false;
       }
       controller.compacting = true;
-    } else if (data.isCompacting === false || !nowStreaming) {
+    } else if (
+      !staleSettlement &&
+      (data.isCompacting === false || !nowStreaming)
+    ) {
       controller.compacting = false;
       controller.compactionReason = undefined;
       controller.compactionStartedWhileStreaming = false;
@@ -792,6 +833,7 @@ async function reduceResponse(
       // any completed transcript from the outgoing identity.
       controller.messages = replacementPromptRows;
       controller.streamMessage = undefined;
+      controller.activeStream = undefined;
       resetHistory(controller);
       controller.models = [];
       controller.efforts = [];
@@ -814,15 +856,17 @@ async function reduceResponse(
       controller.materializationVerified = true;
       controller.provisionalReplacement = undefined;
     }
+    const preserveRun =
+      materializationBarrierForCurrentSession || staleSettlement;
     setControllerLifecycle(
       controller,
       {
         ready: true,
-        streaming: materializationBarrierForCurrentSession
+        streaming: preserveRun
           ? controller.streaming || nowStreaming
           : nowStreaming,
-        stopping: false,
-        working: materializationBarrierForCurrentSession
+        stopping: staleSettlement && controller.stopping,
+        working: preserveRun
           ? controller.working || controller.streaming || nowStreaming
           : nowStreaming ||
             Boolean(controller.commandPromptRequestId) ||
@@ -991,7 +1035,15 @@ async function reduceResponse(
             previousTail,
             !controller.bootstrapSessionPath,
           )
-        : hydrated;
+        : controller.streaming
+          ? reconcileActiveStream(
+              controller,
+              hydrated,
+              previousTail,
+              pendingResult.dispatchSnapshot?.streamSequence ??
+                controller.streamSequence,
+            )
+          : hydrated;
     if (reconcilingCompaction) {
       reanchorCompactionLocalEntries(
         reconciled,
@@ -1163,20 +1215,23 @@ async function reduceResponse(
       await applyPendingSessionEffort(controller, true);
       return;
     }
+    if (!resolvesPendingSetting) return;
+    const identity = captureConnectedSessionIdentity(controller);
     const stateRequestId = nextRequestId('model-state');
-    if (resolvesPendingSetting) {
-      controller.pendingSettingRequestId = stateRequestId;
-    }
+    controller.pendingSettingRequestId = stateRequestId;
     try {
       await rpc(controller, {
         id: stateRequestId,
         type: 'get_state',
       });
     } catch {
-      if (controller.pendingSettingRequestId === stateRequestId) {
-        controller.pendingSettingRequestId = '';
-        clearSettingRequestWatch(controller);
-      }
+      if (
+        !controllerIdentityMatches(controller, identity) ||
+        controller.pendingSettingRequestId !== stateRequestId
+      )
+        return;
+      controller.pendingSettingRequestId = '';
+      clearSettingRequestWatch(controller);
       setControllerError(controller, errorCopy.modelChange);
     }
     return;

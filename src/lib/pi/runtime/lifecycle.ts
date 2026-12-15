@@ -502,6 +502,8 @@ function captureRpcDispatchSnapshot(
     sessionId: controller.sessionId,
     sessionPath: controller.sessionPath,
     messagesHydrationSequence: controller.messagesHydrationSequence,
+    streamSequence: controller.streamSequence,
+    replacementProbeRequestId: controller.replacementProbeRequestId,
     sessionNameRevision: controller.sessionNameRevision,
     materializationBarrierRequestId: controller.materializationBarrierRequestId,
     materializationStateRequestId: controller.materializationStateRequestId,
@@ -591,12 +593,8 @@ function cleanupRejectedRpcDispatch(
     controller.historyRequestId = '';
     setHistoryLoading(controller, false);
   }
-  if (controller.pendingSettingRequestId === requestId) {
-    controller.pendingSettingRequestId = '';
-    controller.pendingEffort = '';
-    clearSettingRequestWatch(controller);
-  }
-
+  // Setting dispatchers clear their own pending ID alongside feedback. Clearing
+  // it here would make a current failure indistinguishable from a stale one.
   const pending = snapshot.pendingPrompt;
   const rejectsPendingPrompt = Boolean(
     pending &&
@@ -1095,7 +1093,8 @@ async function probeSessionReplacement(
   try {
     await rpc(controller, { id: requestId, type: 'get_state' });
   } catch {
-    controller.replacementProbeRequestId = '';
+    if (controller.replacementProbeRequestId === requestId)
+      controller.replacementProbeRequestId = '';
   }
 }
 

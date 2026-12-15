@@ -8,6 +8,10 @@ import {
   recoverSetupModel,
   watchSettingRequest,
 } from '../../lib/pi/runtime';
+import {
+  captureConnectedSessionIdentity,
+  controllerIdentityMatches,
+} from '../../lib/pi/runtime/registration';
 import { startActionSpan } from '../../lib/telemetry';
 import {
   activeController,
@@ -44,6 +48,7 @@ async function selectModel(value: string): Promise<void> {
       controller.currentModelName = model.name;
       return;
     }
+    const identity = captureConnectedSessionIdentity(controller);
     const requestId = nextRequestId('set-model');
     controller.pendingSettingRequestId = requestId;
     watchSettingRequest(controller);
@@ -59,10 +64,13 @@ async function selectModel(value: string): Promise<void> {
         actionSpan.context,
       );
     } catch {
-      if (controller.pendingSettingRequestId === requestId) {
-        controller.pendingSettingRequestId = '';
-        clearSettingRequestWatch(controller);
-      }
+      if (
+        !controllerIdentityMatches(controller, identity) ||
+        controller.pendingSettingRequestId !== requestId
+      )
+        return;
+      controller.pendingSettingRequestId = '';
+      clearSettingRequestWatch(controller);
       setControllerError(controller, errorCopy.modelChange);
     }
   } finally {
@@ -80,6 +88,7 @@ async function renameSession(name: string): Promise<void> {
     controllerTelemetryScope(controller),
   );
   try {
+    const identity = captureConnectedSessionIdentity(controller);
     const requestId = nextRequestId('session-name');
     controller.pendingSessionRename = {
       requestId,
@@ -102,19 +111,25 @@ async function renameSession(name: string): Promise<void> {
         actionSpan.context,
       );
     } catch {
+      if (!controllerIdentityMatches(controller, identity)) return;
       const pending = controller.pendingSessionRename;
-      if (pending?.requestId === requestId) {
-        controller.sessionNameRevision += 1;
-        applySessionName(
-          controller,
-          pending.previousName,
-          pending.previousTitle,
-          pending.previousTitleMarkdown,
-        );
-        controller.pendingSessionRename = undefined;
-      }
+      if (pending?.requestId !== requestId) return;
+      controller.sessionNameRevision += 1;
+      applySessionName(
+        controller,
+        pending.previousName,
+        pending.previousTitle,
+        pending.previousTitleMarkdown,
+      );
+      controller.pendingSessionRename = undefined;
+      const revision = controller.sessionNameRevision;
       await requestSessionNameRefresh(controller);
-      setControllerError(controller, errorCopy.sessionRename);
+      if (
+        controllerIdentityMatches(controller, identity) &&
+        controller.sessionNameRevision === revision
+      ) {
+        setControllerError(controller, errorCopy.sessionRename);
+      }
     }
   } finally {
     actionSpan.end();
@@ -139,6 +154,7 @@ async function selectEffort(level: ThinkingLevel): Promise<void> {
       controller.currentEffort = level;
       return;
     }
+    const identity = captureConnectedSessionIdentity(controller);
     const requestId = nextRequestId('set-effort');
     controller.pendingEffort = level;
     controller.pendingSettingRequestId = requestId;
@@ -154,11 +170,14 @@ async function selectEffort(level: ThinkingLevel): Promise<void> {
         actionSpan.context,
       );
     } catch {
-      if (controller.pendingSettingRequestId === requestId) {
-        controller.pendingSettingRequestId = '';
-        controller.pendingEffort = '';
-        clearSettingRequestWatch(controller);
-      }
+      if (
+        !controllerIdentityMatches(controller, identity) ||
+        controller.pendingSettingRequestId !== requestId
+      )
+        return;
+      controller.pendingSettingRequestId = '';
+      controller.pendingEffort = '';
+      clearSettingRequestWatch(controller);
       setControllerError(controller, errorCopy.effortChange);
     }
   } finally {

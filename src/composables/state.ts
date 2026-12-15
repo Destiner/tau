@@ -347,6 +347,7 @@ interface SessionController {
   disposed: boolean;
   streamSequence: number;
   streamMessage?: string;
+  activeStream?: { firstSequence: number; promptId?: string };
 }
 
 type ControllerLifecycleField =

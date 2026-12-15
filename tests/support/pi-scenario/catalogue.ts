@@ -27,6 +27,7 @@ import savedSessionCompactionNotifications from './saved-session-compaction-noti
 import compactionQueueScenarios, {
   compactionQueueNativeProfile,
 } from './saved-session-compaction-queue';
+import savedSessionDelayedHydration from './saved-session-delayed-hydration';
 import savedSessionExtensionPrompt, {
   emptySessionExtensionPrompt,
   escapeCancellationPrompt,
@@ -232,6 +233,7 @@ const scenarios = [
   ...attachmentScenarios,
   savedSessionAutoRetry,
   savedSessionConversation,
+  savedSessionDelayedHydration,
   savedSessionCompaction,
   savedSessionCompactionNotifications,
   savedSessionNoticeBoundaries,
