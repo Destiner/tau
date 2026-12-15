@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+#[cfg(feature = "tauri-app")]
 use std::sync::LazyLock;
 
 #[cfg(not(all(desktop, dev)))]
@@ -9,7 +10,7 @@ pub const SESSION_REGISTRY_FILENAME: &str = ".tau-dev.json";
 #[cfg(not(all(desktop, dev)))]
 pub const SESSION_REGISTRY_FILENAME: &str = ".tau.json";
 
-#[cfg(dev)]
+#[cfg(all(dev, feature = "tauri-app"))]
 pub const ENVIRONMENT_NAME: &str = "development";
 #[cfg(not(dev))]
 pub const ENVIRONMENT_NAME: &str = "production";
@@ -17,7 +18,7 @@ pub const ENVIRONMENT_NAME: &str = "production";
 pub struct StorageProfile {
     data_dir: PathBuf,
     session_root: Option<PathBuf>,
-    #[cfg(any(all(desktop, dev), test))]
+    #[cfg(any(all(desktop, dev, feature = "tauri-app"), test))]
     temporary: Option<tempfile::TempDir>,
 }
 
@@ -32,7 +33,7 @@ impl StorageProfile {
         }
     }
 
-    #[cfg(any(all(desktop, dev), test))]
+    #[cfg(any(all(desktop, dev, feature = "tauri-app"), test))]
     pub(crate) fn ephemeral() -> Result<Self, String> {
         let temporary = tempfile::Builder::new()
             .prefix("tau-dev-")
@@ -65,12 +66,13 @@ impl StorageProfile {
         root.join(format!("--{safe_path}--"))
     }
 
-    #[cfg(any(all(desktop, dev), test))]
+    #[cfg(any(all(desktop, dev, feature = "tauri-app"), test))]
     pub fn temporary_root(&self) -> Option<&Path> {
         self.temporary.as_ref().map(tempfile::TempDir::path)
     }
 }
 
+#[cfg(feature = "tauri-app")]
 static PROFILE: LazyLock<Result<StorageProfile, String>> = LazyLock::new(|| {
     #[cfg(all(desktop, dev))]
     {
@@ -84,10 +86,73 @@ static PROFILE: LazyLock<Result<StorageProfile, String>> = LazyLock::new(|| {
     }
 });
 
+#[cfg(feature = "tauri-app")]
 pub fn current() -> Result<&'static StorageProfile, String> {
     PROFILE.as_ref().map_err(Clone::clone)
 }
 
+#[cfg(not(feature = "tauri-app"))]
+static ISOLATED: std::sync::OnceLock<StorageProfile> = std::sync::OnceLock::new();
+
+#[cfg(not(feature = "tauri-app"))]
+pub fn current() -> Result<&'static StorageProfile, String> {
+    if let Some(profile) = ISOLATED.get() {
+        return Ok(profile);
+    }
+    #[cfg(test)]
+    {
+        static UNIT_TEST: std::sync::LazyLock<Result<StorageProfile, String>> =
+            std::sync::LazyLock::new(StorageProfile::ephemeral);
+        UNIT_TEST.as_ref().map_err(Clone::clone)
+    }
+    #[cfg(not(test))]
+    Err("No isolated workspace has been installed.".into())
+}
+
+/// The runner owns this directory across application restarts. No fallback
+/// to system paths, and no reseeding over an existing workspace.
+#[cfg(not(feature = "tauri-app"))]
+pub(crate) fn initialize_isolated(root: &Path, resume: bool) -> Result<(), String> {
+    let profile = StorageProfile {
+        data_dir: root.join("tau"),
+        session_root: Some(root.join("sessions")),
+        #[cfg(test)]
+        temporary: None,
+    };
+    let installed = ISOLATED.get();
+    if installed.is_some_and(|active| active.data_dir != profile.data_dir) {
+        return Err("Cannot switch isolated workspaces.".into());
+    }
+    if resume || installed.is_some() {
+        for path in [
+            root.join("sessions"),
+            root.join("tau"),
+            root.join("tau/projects.json"),
+        ] {
+            if path.canonicalize().as_ref().ok() != Some(&path) {
+                return Err("The isolated workspace is missing or unsafe.".into());
+            }
+        }
+    } else {
+        std::fs::create_dir(root).map_err(|_| "Expected a fresh test workspace.")?;
+        std::fs::create_dir(&profile.data_dir).map_err(|_| "Cannot create workspace data.")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&profile.data_dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| "Cannot secure workspace data.")?;
+        }
+        crate::dev_workspace::seed(&profile)?;
+    }
+    if installed.is_some() {
+        return Ok(());
+    }
+    ISOLATED
+        .set(profile)
+        .map_err(|_| "Workspace already installed.".into())
+}
+
+#[cfg(feature = "tauri-app")]
 pub fn app_data_dir() -> PathBuf {
     current()
         .expect("storage profile must be initialized")
@@ -95,6 +160,7 @@ pub fn app_data_dir() -> PathBuf {
         .clone()
 }
 
+#[cfg(feature = "tauri-app")]
 pub fn initialize() -> Result<(), String> {
     let _profile = current()?;
     // Prepare the app-container folder before cloud or telemetry use it.
@@ -112,6 +178,7 @@ pub fn initialize() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "tauri-app")]
 pub fn cleanup() {
     #[cfg(all(desktop, dev))]
     if let Ok(profile) = current() {

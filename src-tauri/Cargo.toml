@@ -10,24 +10,48 @@ edition = "2021"
 name = "tau_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "tau"
+path = "src/main.rs"
+required-features = ["tauri-app"]
+
+[features]
+default = ["tauri-app"]
+tauri-app = [
+    "dep:tauri-build",
+    "dep:tauri",
+    "dep:tauri-plugin-clipboard-manager",
+    "dep:opentelemetry",
+    "dep:opentelemetry-semantic-conventions",
+    "dep:opentelemetry_sdk",
+    "dep:reqwest",
+    "dep:tauri-plugin-opener",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-window-state",
+    "dep:flate2",
+    "dep:tar",
+    "dep:security-framework",
+]
+
 [build-dependencies]
 serde_json = "1"
-tauri-build = { version = "2", features = [] }
+tauri-build = { optional = true, version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
-tauri = { version = "2", features = ["protocol-asset"] }
-tauri-plugin-clipboard-manager = "2"
+tauri = { optional = true, version = "2", features = ["protocol-asset"] }
+tauri-plugin-clipboard-manager = { optional = true, version = "2" }
 dirs = "6"
-opentelemetry = "0.32"
-opentelemetry-semantic-conventions = { version = "0.32", features = ["semconv_experimental"] }
-opentelemetry_sdk = "0.32"
+opentelemetry = { optional = true, version = "0.32" }
+opentelemetry-semantic-conventions = { optional = true, version = "0.32", features = ["semconv_experimental"] }
+opentelemetry_sdk = { optional = true, version = "0.32" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "json", "blocking"] }
+reqwest = { optional = true, version = "0.13.4", default-features = false, features = ["rustls", "json", "blocking"] }
 shell-words = "1"
 sha2 = "0.10"
-tauri-plugin-opener = "2"
+tauri-plugin-opener = { optional = true, version = "2" }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
@@ -37,16 +61,16 @@ time = { version = "0.3", features = ["formatting"] }
 libc = "0.2"
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
-tauri-plugin-dialog = "2"
-tauri-plugin-updater = "=2.10.1"
-tauri-plugin-window-state = "2.4.1"
+tauri-plugin-dialog = { optional = true, version = "2" }
+tauri-plugin-updater = { optional = true, version = "=2.10.1" }
+tauri-plugin-window-state = { optional = true, version = "2.4.1" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # WKWebView background colors need this on macOS; iOS must not link private WebKit APIs.
-tauri = { version = "2", features = ["macos-private-api"] }
-flate2 = "1"
-tar = "0.4"
-security-framework = "3.7"
+tauri = { optional = true, version = "2", features = ["macos-private-api"] }
+flate2 = { optional = true, version = "1" }
+tar = { optional = true, version = "0.4" }
+security-framework = { optional = true, version = "3.7" }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 russh = { version = "=0.65.4", default-features = false, features = ["ring"] }

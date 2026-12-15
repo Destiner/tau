@@ -10,7 +10,6 @@ fn remote_start_checks_ownership_before_the_probe_and_again_before_spawn() {
     let (app, _) = fixture.app_and_events();
     let handle = app.handle().clone();
     let state = handle.state::<PiState>();
-    let telemetry = handle.state::<Telemetry>();
     claim_for_test(&state, "owner-a");
 
     let ssh = fixture._root.path().join("ssh");
@@ -42,8 +41,6 @@ fn remote_start_checks_ownership_before_the_probe_and_again_before_spawn() {
     assert!(spawn_command(
         handle.clone(),
         &state,
-        &telemetry,
-        None,
         "owner-a".into(),
         "runtime-a".into(),
         command,
@@ -64,14 +61,11 @@ fn frontend_takeover_stops_stale_runtime_before_replacement_starts() {
     let (app, events) = fixture.app_and_events();
     let handle = app.handle().clone();
     let state = handle.state::<PiState>();
-    let telemetry = handle.state::<Telemetry>();
     claim_for_test(&state, "owner-a");
 
     let first_generation = start_pi_with(
         handle.clone(),
         &state,
-        &telemetry,
-        None,
         "owner-a".into(),
         "runtime-a".into(),
         fixture.project_string(),
@@ -94,8 +88,6 @@ fn frontend_takeover_stops_stale_runtime_before_replacement_starts() {
     let second_generation = start_pi_with(
         handle.clone(),
         &state,
-        &telemetry,
-        None,
         "owner-b".into(),
         "runtime-b".into(),
         fixture.project_string(),

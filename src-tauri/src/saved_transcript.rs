@@ -37,45 +37,16 @@ pub struct SavedTranscript {
     messages: Option<Vec<Value>>,
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn read_saved_transcript(
     project_path: String,
     session_id: String,
     session_path: String,
 ) -> SavedTranscript {
-    let generation = READ_GENERATION
-        .fetch_add(1, Ordering::AcqRel)
-        .wrapping_add(1);
+    let generation = begin_read();
     let messages = tauri::async_runtime::spawn_blocking(move || {
-        let current = || READ_GENERATION.load(Ordering::Acquire) == generation;
-        // Only the newest navigation may hold the read slot. While an old
-        // transport is being reaped, stale waiters exit rather than launching
-        // another SSH child or parsing another large local file.
-        let _slot = loop {
-            if !current() {
-                return None;
-            }
-            match READ_SLOT.try_lock() {
-                Ok(slot) => break slot,
-                Err(std::sync::TryLockError::Poisoned(_)) => return None,
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    thread::sleep(Duration::from_millis(10))
-                }
-            }
-        };
-        let source = registered_source(&project_path, &session_id, &session_path)?;
-        if !current() {
-            return None;
-        }
-        let bytes = match source {
-            Source::Local(path) => read_local(&path)?,
-            Source::Remote { connection, path } => read_remote(&connection, &path, &current)?,
-        };
-        if !current() {
-            return None;
-        }
-        let messages = project(&bytes, &session_id)?;
-        current().then_some(messages)
+        read_messages(project_path, session_id, session_path, generation)
     })
     .await
     .ok()
@@ -83,8 +54,61 @@ pub async fn read_saved_transcript(
     SavedTranscript { messages }
 }
 
+#[cfg(not(feature = "tauri-app"))]
+pub(crate) fn read_saved_transcript(
+    project_path: String,
+    session_id: String,
+    session_path: String,
+) -> SavedTranscript {
+    let generation = begin_read();
+    SavedTranscript {
+        messages: read_messages(project_path, session_id, session_path, generation),
+    }
+}
+
+fn begin_read() -> u64 {
+    READ_GENERATION
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1)
+}
+
+fn read_messages(
+    project_path: String,
+    session_id: String,
+    session_path: String,
+    generation: u64,
+) -> Option<Vec<Value>> {
+    let current = || READ_GENERATION.load(Ordering::Acquire) == generation;
+    // Only the newest navigation may hold the read slot. While an old
+    // transport is being reaped, stale waiters exit rather than launching
+    // another SSH child or parsing another large local file.
+    let _slot = loop {
+        if !current() {
+            return None;
+        }
+        match READ_SLOT.try_lock() {
+            Ok(slot) => break slot,
+            Err(std::sync::TryLockError::Poisoned(_)) => return None,
+            Err(std::sync::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let source = registered_source(&project_path, &session_id, &session_path)?;
+    if !current() {
+        return None;
+    }
+    let bytes = match source {
+        Source::Local(path) => read_local(&path)?,
+        Source::Remote { connection, path } => read_remote(&connection, &path, &current)?,
+    };
+    if !current() {
+        return None;
+    }
+    let messages = project(&bytes, &session_id)?;
+    current().then_some(messages)
+}
+
 /// Call when leaving a saved preview without opening another one (e.g. a live session).
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn cancel_saved_transcript() {
     READ_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
@@ -446,6 +470,15 @@ fn project(bytes: &[u8], session_id: &str) -> Option<Vec<Value>> {
 mod tests {
     use super::*;
     use std::fs::File;
+
+    #[test]
+    fn cancellation_rejects_stale_reads_before_waiting_for_the_read_slot() {
+        let _slot = READ_SLOT.lock().unwrap();
+        let generation = begin_read();
+        cancel_saved_transcript();
+        assert!(read_messages(String::new(), String::new(), String::new(), generation).is_none());
+    }
+
     fn fixture(entries: Vec<Value>) -> Vec<u8> {
         let mut data = format!("{}\n", json!({"type":"session","version":3,"id":"s"})).into_bytes();
         for entry in entries {

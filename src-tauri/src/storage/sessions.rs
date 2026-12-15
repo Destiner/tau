@@ -68,7 +68,6 @@ pub(super) fn mutate_session_archive(
     })
 }
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn register_session_inner(
     project_path: String,

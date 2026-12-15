@@ -1,6 +1,17 @@
+#[cfg(feature = "tauri-app")]
 use serde_json::{json, Value};
+#[cfg(feature = "tauri-app")]
 use std::env;
 
+#[cfg(not(feature = "tauri-app"))]
+fn main() {
+    // The alternate host is always disposable, including optimized test builds.
+    println!("cargo:rustc-check-cfg=cfg(desktop, mobile, dev)");
+    println!("cargo:rustc-cfg=desktop");
+    println!("cargo:rustc-cfg=dev");
+}
+
+#[cfg(feature = "tauri-app")]
 const DEV_ICON_PATHS: [&str; 5] = [
     "icons-dev/32x32.png",
     "icons-dev/128x128.png",
@@ -9,6 +20,7 @@ const DEV_ICON_PATHS: [&str; 5] = [
     "icons-dev/icon.ico",
 ];
 
+#[cfg(feature = "tauri-app")]
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").expect("missing Cargo target OS");
     if tauri_build::is_dev() && !matches!(target_os.as_str(), "ios" | "android") {
@@ -17,6 +29,7 @@ fn main() {
     tauri_build::build()
 }
 
+#[cfg(feature = "tauri-app")]
 fn configure_dev_profile() {
     let mut config = env::var("TAURI_CONFIG")
         .ok()

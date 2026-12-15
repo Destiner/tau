@@ -1,4 +1,5 @@
 use crate::models::{RemoteDirectoryEntry, RemoteDirectoryListing, SshDestination};
+#[cfg(feature = "tauri-app")]
 use crate::telemetry::{trace_context::TraceContext, Telemetry};
 #[cfg(any(not(target_os = "ios"), test))]
 use std::io::Read;
@@ -19,9 +20,10 @@ use std::{
     thread,
     time::Instant,
 };
+#[cfg(feature = "tauri-app")]
 use tauri::State;
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
 pub(crate) mod embedded;
 
 const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -67,6 +69,19 @@ impl SshConnection {
         supported: bool,
     ) -> Result<Self, String> {
         check_ssh_support(supported)?;
+        #[cfg(not(feature = "tauri-app"))]
+        if crate::runtime::loopback::enabled() {
+            let fixture = crate::runtime::loopback::Loopback::from_env()?;
+            if connection_string != "tau-loopback" {
+                return Err("Only the isolated loopback destination is enabled.".into());
+            }
+            return Ok(Self {
+                executable: fixture.executable(),
+                arguments: vec!["tau-loopback".into()],
+                #[cfg(not(target_os = "ios"))]
+                connection_string: connection_string.into(),
+            });
+        }
         let connection_string = connection_string.trim();
         let mut words = ssh_words(connection_string)?;
         if words.is_empty() {
@@ -143,6 +158,7 @@ impl SshConnection {
         config
     }
 
+    #[cfg(any(feature = "tauri-app", test))]
     pub(crate) fn trust_command(&self, remote_command: &str) -> Command {
         // Keep runtime transport options while suppressing interactive features and forwarding.
         let mut command = self.pi_command_with_options(
@@ -310,7 +326,7 @@ fn normalize_ssh_arguments(words: Vec<String>) -> Result<Vec<String>, String> {
     Ok(options)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(all(feature = "tauri-app", not(target_os = "ios")))]
 #[tauri::command]
 pub async fn probe_remote_project(
     telemetry: State<'_, Telemetry>,
@@ -325,7 +341,7 @@ pub async fn probe_remote_project(
         .map_err(|error| format!("Could not test the SSH connection: {error}"))?
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(all(feature = "tauri-app", target_os = "ios"))]
 #[tauri::command]
 pub async fn probe_remote_project(
     telemetry: State<'_, Telemetry>,
@@ -340,6 +356,7 @@ pub async fn probe_remote_project(
 }
 
 #[cfg(target_os = "ios")]
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn ios_ssh_host(
     telemetry: State<'_, Telemetry>,
@@ -353,6 +370,7 @@ pub async fn ios_ssh_host(
 }
 
 #[cfg(target_os = "ios")]
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn ios_ssh_public_key(
     telemetry: State<'_, Telemetry>,
@@ -365,6 +383,7 @@ pub async fn ios_ssh_public_key(
 }
 
 #[cfg(target_os = "ios")]
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn ios_ssh_setup(
     telemetry: State<'_, Telemetry>,
@@ -376,6 +395,7 @@ pub async fn ios_ssh_setup(
     embedded::setup::read_setup()
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn list_remote_directories(
     telemetry: State<'_, Telemetry>,
@@ -403,7 +423,7 @@ pub async fn list_remote_directories(
 }
 
 #[cfg(not(target_os = "ios"))]
-fn inspect_remote_directory(
+pub(crate) fn inspect_remote_directory(
     connection_string: &str,
     working_directory: Option<&str>,
 ) -> Result<RemoteDirectoryListing, String> {
@@ -519,7 +539,7 @@ fn remote_directory_command(working_directory: Option<&str>) -> String {
     directory_command(working_directory, false)
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
 fn remote_home_directory_command() -> String {
     directory_command(None, true)
 }
@@ -670,6 +690,7 @@ pub fn remote_login_shell_command(command: &str) -> String {
 }
 
 /// csh interprets neither multiline arguments nor history markers safely.
+#[cfg(any(feature = "tauri-app", test))]
 pub(crate) fn remote_posix_login_command(script: &str, args: &[&str]) -> String {
     let mut command = format!("exec /bin/sh -c {} tau", shell_words::quote(script));
     for arg in args {

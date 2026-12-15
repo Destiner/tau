@@ -1,15 +1,14 @@
+use super::host::{DiagnosticValue, Host, Observation};
 use super::process::{
     queue_pi_line, spawn_child, stop_all_processes, stop_process, stop_processes, wait_for_child,
     PiProcess, RuntimeHandle,
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-app"))]
 use super::process::{wait_for_pi_write, PI_WRITE_TIMEOUT};
 use super::transport::{
     emit_pi_event, io_error_kind_category, line_drop_reason, pi_exit_message, spawn_stderr_reader,
     PiEvent, StderrTail, MAX_RPC_LINE_BYTES, STDERR_TAIL_LINES,
 };
-use crate::telemetry::Telemetry;
-use opentelemetry::Value as TelemetryValue;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
@@ -18,7 +17,6 @@ use std::{
     sync::{atomic::AtomicBool, Arc, Mutex},
     thread,
 };
-use tauri::{AppHandle, Manager, Runtime};
 
 #[derive(Default)]
 pub struct PiState {
@@ -32,7 +30,7 @@ impl PiState {
             .lock()
             .map(|mut manager| {
                 manager.ownership = PiOwnership::ShuttingDown;
-                #[cfg(any(target_os = "ios", test))]
+                #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
                 manager.opening.clear();
                 manager
                     .processes
@@ -57,7 +55,7 @@ pub(super) struct PiManager {
     pub(super) ownership: PiOwnership,
     pub(super) generation: u64,
     pub(super) processes: HashMap<String, PiProcess>,
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
     pub(super) opening: HashMap<String, super::embedded::PendingOpen>,
 }
 
@@ -88,8 +86,8 @@ impl PiManager {
         }
     }
 }
-pub(super) struct PiReaderContext<R: Runtime> {
-    pub(super) app: AppHandle<R>,
+pub(super) struct PiReaderContext<H: Host> {
+    pub(super) app: H,
     pub(super) manager: Arc<Mutex<PiManager>>,
     pub(super) child: Arc<Mutex<Child>>,
     pub(super) runtime_id: String,
@@ -194,12 +192,9 @@ pub(super) fn validate_owner_id(owner_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_command<R: Runtime>(
-    app: AppHandle<R>,
+pub(super) fn spawn_command<H: Host>(
+    app: H,
     state: &PiState,
-    telemetry: &Telemetry,
-    span_context: Option<&opentelemetry::trace::SpanContext>,
     owner_id: String,
     runtime_id: String,
     mut command: Command,
@@ -213,17 +208,16 @@ pub(super) fn spawn_command<R: Runtime>(
     let replaced_generation = manager.processes.get(&runtime_id).map(|p| p.generation);
     stop_runtime_process(&mut manager, &runtime_id)?;
     if let Some(generation) = replaced_generation {
-        telemetry.record_process_lifecycle(
-            "pi.process.stopped",
-            &runtime_id,
-            Some(generation),
-            span_context,
-            &[(
+        app.observe(Observation::Process {
+            event: "pi.process.stopped",
+            runtime_id: &runtime_id,
+            generation: Some(generation),
+            attributes: &[(
                 "tau.process.stop_reason",
-                TelemetryValue::String("replaced".into()),
+                DiagnosticValue::String("replaced"),
             )],
-        );
-        telemetry.record_pi_process_exit(true);
+        });
+        app.observe(Observation::Exited { intentional: true });
     }
     manager.generation = manager.generation.wrapping_add(1).max(1);
     let generation = manager.generation;
@@ -258,14 +252,13 @@ pub(super) fn spawn_command<R: Runtime>(
         Arc::clone(&stderr_tail),
     );
     spawn_stdout_reader(reader_context, stdout, stderr_tail, stderr_reader);
-    telemetry.record_process_lifecycle(
-        "pi.process.started",
-        &runtime_id,
-        Some(generation),
-        span_context,
-        &[],
-    );
-    telemetry.record_pi_process_start();
+    app.observe(Observation::Process {
+        event: "pi.process.started",
+        runtime_id: &runtime_id,
+        generation: Some(generation),
+        attributes: &[],
+    });
+    app.observe(Observation::Started);
     emit_pi_event(
         &app,
         PiEvent {
@@ -284,7 +277,7 @@ pub(super) fn stop_runtime_process(
     manager: &mut PiManager,
     runtime_id: &str,
 ) -> Result<(), String> {
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
     manager.opening.remove(runtime_id);
     let Some(process) = manager.processes.remove(runtime_id) else {
         return Ok(());
@@ -299,7 +292,7 @@ pub(super) fn stop_runtime_process(
 pub(super) fn stop_stale_processes(
     manager: &mut PiManager,
 ) -> Result<Vec<StoppedRuntime>, (String, Vec<StoppedRuntime>)> {
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
     manager.opening.clear();
     let runtimes = manager
         .processes
@@ -332,8 +325,8 @@ pub(super) fn stop_stale_processes(
         None => Ok(stopped),
     }
 }
-pub(super) fn spawn_stdout_reader<R: Runtime>(
-    context: PiReaderContext<R>,
+pub(super) fn spawn_stdout_reader<H: Host>(
+    context: PiReaderContext<H>,
     stdout: impl std::io::Read + Send + 'static,
     stderr_tail: StderrTail,
     stderr_reader: thread::JoinHandle<()>,
@@ -376,15 +369,15 @@ pub(super) fn spawn_stdout_reader<R: Runtime>(
                         continue;
                     }
                     if let Some(reason) = line_drop_reason(&bytes) {
-                        app.state::<Telemetry>().record_reader_event(
-                            "pi.reader.line_dropped",
-                            &runtime_id,
-                            Some(generation),
-                            &[(
+                        app.observe(Observation::Reader {
+                            event: "pi.reader.line_dropped",
+                            runtime_id: &runtime_id,
+                            generation,
+                            attributes: &[(
                                 "tau.reader.drop_reason",
-                                TelemetryValue::String(reason.into()),
+                                DiagnosticValue::String(reason),
                             )],
-                        );
+                        });
                         continue;
                     }
                     let line = String::from_utf8_lossy(&bytes);
@@ -402,17 +395,16 @@ pub(super) fn spawn_stdout_reader<R: Runtime>(
                 }
                 Err(error) => {
                     let message = error.to_string();
-                    let telemetry = app.state::<Telemetry>();
-                    telemetry.record_reader_event(
-                        "pi.reader.failed",
-                        &runtime_id,
-                        Some(generation),
-                        &[(
+                    app.observe(Observation::Reader {
+                        event: "pi.reader.failed",
+                        runtime_id: &runtime_id,
+                        generation,
+                        attributes: &[(
                             "tau.reader.error_kind",
-                            TelemetryValue::String(io_error_kind_category(error.kind()).into()),
+                            DiagnosticValue::String(io_error_kind_category(error.kind())),
                         )],
-                    );
-                    telemetry.force_flush_logs();
+                    });
+                    app.observe(Observation::FlushLogs);
                     emit_pi_event(
                         &app,
                         PiEvent {
@@ -451,8 +443,8 @@ pub(super) fn spawn_stdout_reader<R: Runtime>(
     });
 }
 
-pub(super) fn finish_runtime<R: Runtime>(
-    app: &AppHandle<R>,
+pub(super) fn finish_runtime<H: Host>(
+    app: &H,
     manager: &Mutex<PiManager>,
     runtime_id: &str,
     generation: u64,
@@ -472,7 +464,7 @@ pub(super) fn finish_runtime<R: Runtime>(
         }
         if let Some(process) = current.processes.remove(runtime_id) {
             process.close_stdin();
-            #[cfg(any(target_os = "ios", test))]
+            #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
             if let RuntimeHandle::Embedded(handle) = &process.handle {
                 if handle.stopping.load(std::sync::atomic::Ordering::Acquire) {
                     return;
@@ -491,22 +483,20 @@ pub(super) fn finish_runtime<R: Runtime>(
             },
         );
     }
-    let exit_attributes: Vec<(&'static str, TelemetryValue)> = code
-        .map(|code| vec![("tau.process.exit_code", TelemetryValue::I64(code as i64))])
+    let exit_attributes = code
+        .map(|code| vec![("tau.process.exit_code", DiagnosticValue::I64(code as i64))])
         .unwrap_or_default();
-    let telemetry = app.state::<Telemetry>();
-    telemetry.record_process_lifecycle(
-        "pi.process.exited",
+    app.observe(Observation::Process {
+        event: "pi.process.exited",
         runtime_id,
-        Some(generation),
-        None,
-        &exit_attributes,
-    );
-    telemetry.record_pi_process_exit(false);
-    telemetry.force_flush_logs();
+        generation: Some(generation),
+        attributes: &exit_attributes,
+    });
+    app.observe(Observation::Exited { intentional: false });
+    app.observe(Observation::FlushLogs);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-app"))]
 pub(super) fn send_pi_to_state(
     state: &PiState,
     owner_id: &str,

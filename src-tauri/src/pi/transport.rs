@@ -1,5 +1,4 @@
-use crate::telemetry::Telemetry;
-use opentelemetry::Value as TelemetryValue;
+use super::host::{DiagnosticValue, Host, Observation};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -9,7 +8,6 @@ use std::{
     sync::{mpsc, Arc, Mutex},
     thread,
 };
-use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 pub(super) const MAX_RPC_LINE_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const STDERR_TAIL_LINES: usize = 8;
@@ -40,27 +38,8 @@ pub(super) struct PiEvent<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) code: Option<i32>,
 }
-/// Emits a `pi-event`, recording (and force-flushing) a `pi.reader`
-/// telemetry log if the emission itself fails — e.g. the webview is gone.
-/// `app.emit`'s own error is never recorded: only the bounded, reviewed
-/// event kind that failed to reach the frontend.
-pub(super) fn emit_pi_event<R: Runtime>(app: &AppHandle<R>, event: PiEvent<'_>) {
-    let runtime_id = event.runtime_id.to_string();
-    let generation = event.generation;
-    let kind = event.kind;
-    if app.emit("pi-event", event).is_err() {
-        let telemetry = app.state::<Telemetry>();
-        telemetry.record_reader_event(
-            "pi.event.emit_failed",
-            &runtime_id,
-            Some(generation),
-            &[(
-                "tau.event.kind",
-                TelemetryValue::String(kind.to_string().into()),
-            )],
-        );
-        telemetry.force_flush_logs();
-    }
+pub(super) fn emit_pi_event<H: Host>(host: &H, event: PiEvent<'_>) {
+    host.emit(event);
 }
 
 /// Maps an `io::ErrorKind` a Pi stdout/stderr reader can observe to the
@@ -106,8 +85,8 @@ pub(super) fn spawn_stdin_writer(mut stdin: ChildStdin) -> Result<PiWriter, Stri
         })?;
     Ok(writer)
 }
-pub(super) fn spawn_stderr_reader<R: Runtime>(
-    app: AppHandle<R>,
+pub(super) fn spawn_stderr_reader<H: Host>(
+    app: H,
     runtime_id: String,
     generation: u64,
     stderr: impl std::io::Read + Send + 'static,
@@ -148,17 +127,16 @@ pub(super) fn spawn_stderr_reader<R: Runtime>(
                     );
                 }
                 Err(error) => {
-                    let telemetry = app.state::<Telemetry>();
-                    telemetry.record_reader_event(
-                        "pi.reader.failed",
-                        &runtime_id,
-                        Some(generation),
-                        &[(
+                    app.observe(Observation::Reader {
+                        event: "pi.reader.failed",
+                        runtime_id: &runtime_id,
+                        generation,
+                        attributes: &[(
                             "tau.reader.error_kind",
-                            TelemetryValue::String(io_error_kind_category(error.kind()).into()),
+                            DiagnosticValue::String(io_error_kind_category(error.kind())),
                         )],
-                    );
-                    telemetry.force_flush_logs();
+                    });
+                    app.observe(Observation::FlushLogs);
                     break;
                 }
             }

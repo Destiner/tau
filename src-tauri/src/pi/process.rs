@@ -27,12 +27,12 @@ pub(super) struct PiProcess {
 #[derive(Clone)]
 pub(super) enum RuntimeHandle {
     Child(Arc<Mutex<Child>>),
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
     Embedded(super::embedded::EmbeddedHandle),
 }
 
 impl PiProcess {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "tauri-app"))]
     pub(super) fn child(&self) -> &Arc<Mutex<Child>> {
         match &self.handle {
             RuntimeHandle::Child(child) => child,
@@ -48,7 +48,7 @@ impl PiProcess {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
-        #[cfg(any(target_os = "ios", test))]
+        #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
         if let RuntimeHandle::Embedded(handle) = &self.handle {
             handle.close_input.notify_one();
         }
@@ -62,6 +62,8 @@ pub(super) fn spawn_child(command: &mut Command) -> Result<SpawnedChild, String>
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    #[cfg(all(target_os = "linux", not(feature = "tauri-app")))]
+    crate::Runtime::bind_child_lifetime(command);
     let mut child = crate::host_process::spawn(command)
         .map_err(|error| format!("Could not start pi: {error}"))?;
     let stdin = child
@@ -211,7 +213,7 @@ fn stop_handles(handles: &[&RuntimeHandle], grace_period: Duration) -> Vec<Resul
                             Some(Err("Pi process state is unavailable. Try again.".into()));
                     }
                 },
-                #[cfg(any(target_os = "ios", test))]
+                #[cfg(any(target_os = "ios", all(feature = "tauri-app", test)))]
                 RuntimeHandle::Embedded(handle) => {
                     if handle.finished.load(Ordering::Acquire) {
                         results[index] = Some(Ok(()));

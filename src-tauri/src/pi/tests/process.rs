@@ -13,7 +13,6 @@ fn replacing_a_runtime_waits_for_eof_before_starting_its_successor() {
     let (app, _events) = fixture.app_and_events();
     let handle = app.handle().clone();
     let state = handle.state::<PiState>();
-    let telemetry = handle.state::<Telemetry>();
     claim_for_test(&state, "owner-a");
     let start = || {
         let mut command = Command::new("sh");
@@ -21,8 +20,6 @@ fn replacing_a_runtime_waits_for_eof_before_starting_its_successor() {
         spawn_command(
             handle.clone(),
             &state,
-            &telemetry,
-            None,
             "owner-a".into(),
             "runtime-a".into(),
             command,
