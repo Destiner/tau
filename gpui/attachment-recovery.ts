@@ -7,7 +7,12 @@ import {
 import type { AttachmentDraft } from '../src/lib/attachments';
 
 import { openIsolatedAttachmentDrafts } from './attachment-drafts';
-import { restoreDrafts, validDraft, type Draft } from './drafts';
+import {
+  recoverySessionIdentity,
+  restoreDrafts,
+  validDraft,
+  type Draft,
+} from './drafts';
 
 type Recovered = Awaited<ReturnType<AttachmentDraftStore['restore']>>[number];
 
@@ -152,7 +157,20 @@ export default async function recoverAttachments(
     const recovered = await installed.store.restore();
     if (state.workspace !== workspace) blocked();
     restore(records, recovered, installed.store);
-    observeAttachmentDrafts(() => state.controllers, attachmentIdentity);
+    observeAttachmentDrafts(
+      () => state.controllers,
+      (controller) => {
+        const identity = attachmentIdentity(controller);
+        if (!identity) return;
+        const recovery = recoverySessionIdentity(controller);
+        return {
+          ...identity,
+          sessionId: recovery.session,
+          sessionPath: recovery.path,
+          phantom: recovery.phantom,
+        };
+      },
+    );
     await installed.store.flush();
     return { stop: installed.stop };
   } catch {

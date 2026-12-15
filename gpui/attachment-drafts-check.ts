@@ -492,7 +492,9 @@ async function recoverPhantoms(): Promise<void> {
     state.ephemeralSessions.push(phantom);
     const original = createController(project, phantom, key);
     attach(original);
-    original.draft = '';
+    original.draft = 'phantom edit';
+    state.activeControllerKey = original.key;
+    const oldJournal = captureDrafts();
     await live.stop();
     const saved = setup().controller;
     const recovered = await recoverAttachments([]);
@@ -511,18 +513,38 @@ async function recoverPhantoms(): Promise<void> {
     const storage = await open();
     const stored = await storage.read();
     assert.equal(stored.length, 1);
-    assert.equal(stored[0]?.identity.sessionId, recreated.sessionId);
+    assert.equal(stored[0]?.identity.sessionId, original.sessionId);
+    assert.notEqual(stored[0]?.identity.sessionId, recreated.sessionId);
+    assert.equal(
+      journal.find((item) => item.phantom)?.session,
+      original.sessionId,
+    );
     await storage.close();
-    setup();
-    const restart = await recoverAttachments(journal);
-    assert.equal(state.controllers.length, 2);
-    const active = state.controllers.find(
-      (item) => item.key === state.activeControllerKey,
-    )!;
-    assert.equal(active.phantom, true);
-    assert.equal(active.draft, 'phantom edit');
-    assert.equal(active.attachments.length, 1);
-    await restart.stop();
+    let previousId = recreated.sessionId;
+    for (let launch = 0; launch < 3; launch++) {
+      setup();
+      // The attachment observer committed adopted storage, but the old native
+      // journal survived a crash before its next checkpoint on every launch.
+      const restart = await recoverAttachments(oldJournal);
+      assert.equal(state.controllers.length, 2);
+      const active = state.controllers.find(
+        (item) => item.key === state.activeControllerKey,
+      )!;
+      assert.equal(active.phantom, true);
+      assert.notEqual(active.sessionId, previousId);
+      assert.notEqual(active.sessionId, original.sessionId);
+      previousId = active.sessionId;
+      assert.equal(active.draft, 'phantom edit');
+      assert.equal(active.attachments.length, 1);
+      assert.equal(active.attachmentReviews.length, 0);
+      assert.equal(captureDrafts()[0]?.session, original.sessionId);
+      await restart.stop();
+      const adopted = await open();
+      const records = await adopted.read();
+      assert.equal(records.length, 1);
+      assert.equal(records[0]?.identity.sessionId, original.sessionId);
+      await adopted.close();
+    }
   });
 }
 
@@ -579,7 +601,28 @@ async function recoverConflicts(): Promise<void> {
     assert.equal(phantom.attachments.length, 0);
     assert.equal(phantom.queueFailedDrafts.length, 0);
     assert.equal(phantom.attachmentReviews[0]?.uncertain, true);
+    const reviewJournal = captureDrafts();
+    assert.equal(reviewJournal[0]?.session, 'saved');
+    assert.equal(reviewJournal[0]?.phantom, false);
     await recovered.stop();
+    for (let launch = 0; launch < 3; launch++) {
+      const fresh = setup();
+      fresh.project.sessions[0]!.id = 'different';
+      fresh.project.sessions[0]!.path = '/synthetic/different.jsonl';
+      fresh.controller.sessionId = 'different';
+      fresh.controller.sessionPath = '/synthetic/different.jsonl';
+      const restarted = await recoverAttachments(reviewJournal);
+      assert.equal(state.controllers.length, 2);
+      assert.equal(fresh.controller.attachments.length, 0);
+      assert.equal(fresh.controller.attachmentReviews.length, 0);
+      const review = state.controllers.find((item) => item.phantom)!;
+      assert.equal(review.draft, '');
+      assert.equal(review.attachments.length, 0);
+      assert.equal(review.attachmentReviews.length, 1);
+      assert.equal(review.attachmentReviews[0]?.uncertain, true);
+      assert.equal(captureDrafts()[0]?.session, 'saved');
+      await restarted.stop();
+    }
   });
 }
 

@@ -24,6 +24,27 @@ interface Draft {
   uncertain: string[];
 }
 
+type RecoverySessionIdentity = Pick<Draft, 'session' | 'path' | 'phantom'>;
+
+// Recovery identity is durable; live phantom IDs and controller keys are not.
+const recoveryAliases = new WeakMap<
+  SessionController,
+  RecoverySessionIdentity
+>();
+
+function recoverySessionIdentity(
+  controller: SessionController,
+): RecoverySessionIdentity {
+  if (!controller.phantom) recoveryAliases.delete(controller);
+  return (
+    recoveryAliases.get(controller) ?? {
+      session: controller.sessionId,
+      path: controller.sessionPath || '',
+      phantom: controller.phantom,
+    }
+  );
+}
+
 const reviewMessage =
   'Recovered messages need review. Some may already have been submitted or delivered; delivery is uncertain. Nothing was resent.';
 
@@ -65,9 +86,7 @@ function captureDrafts(): Draft[] {
     const record: Draft = {
       owner: controller.key,
       project: controller.projectPath,
-      session: controller.sessionId,
-      path: controller.sessionPath || '',
-      phantom: controller.phantom,
+      ...recoverySessionIdentity(controller),
       active: controller.key === state.activeControllerKey,
       draft: controller.draft,
       failed: [...controller.queueFailedDrafts],
@@ -273,6 +292,12 @@ function restoreDrafts(records: Draft[]): Map<Draft, SessionController> {
       controller = createController(project, session, nextControllerKey());
     }
     if (!controller) fail();
+    if (controller.phantom)
+      recoveryAliases.set(controller, {
+        session: record.session,
+        path: record.path,
+        phantom: record.phantom,
+      });
     if (
       (record.phantom || plan.session) &&
       !record.uncertain.some((text) => text.trim() === record.draft.trim())
@@ -289,4 +314,10 @@ function restoreDrafts(records: Draft[]): Map<Draft, SessionController> {
   return restored;
 }
 
-export { type Draft, captureDrafts, restoreDrafts, valid as validDraft };
+export {
+  type Draft,
+  captureDrafts,
+  recoverySessionIdentity,
+  restoreDrafts,
+  valid as validDraft,
+};

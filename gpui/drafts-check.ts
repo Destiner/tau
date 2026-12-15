@@ -151,6 +151,41 @@ assert.notEqual(state.controllers[0]!.key, key);
 assert.notEqual(state.controllers[0]!.sessionId, phantom.id);
 assert.equal(state.controllers[0]!.phantom, true);
 assert.equal(state.controllers[0]!.draft, 'synthetic phantom');
+for (let launch = 0; launch < 3; launch++) {
+  const liveId = state.controllers[0]!.sessionId;
+  const durable = captureDrafts();
+  assert.equal(durable[0]!.session, phantom.id);
+  assert.notEqual(durable[0]!.owner, phantomRecord[0]!.owner);
+  reset();
+  restoreDrafts(durable);
+  assert.notEqual(state.controllers[0]!.sessionId, liveId);
+  assert.equal(state.controllers[0]!.draft, 'synthetic phantom');
+}
+// Materialization ends the alias; saved sessions use their exact live identity.
+controller = state.controllers[0]!;
+controller.phantom = false;
+controller.sessionId = 'materialized';
+controller.sessionPath = '/synthetic/materialized.jsonl';
+assert.equal(captureDrafts()[0]!.session, 'materialized');
+assert.equal(captureDrafts()[0]!.phantom, false);
+
+// Equal text never establishes identity between unrelated recovered phantoms.
+reset();
+restoreDrafts([
+  record({ session: 'one', path: '', phantom: true, active: true }),
+  record({
+    owner: 'second-owner',
+    session: 'two',
+    path: '',
+    phantom: true,
+    active: false,
+  }),
+]);
+assert.equal(state.controllers.length, 2);
+assert.deepEqual(
+  captureDrafts().map((item) => item.session),
+  ['one', 'two'],
+);
 
 // Pending admission and disposed late edits remain recoverable, never replayed.
 project = reset();
@@ -194,6 +229,27 @@ assert.equal(
   JSON.stringify(state.controllers[0]!.queueFailedDrafts),
   JSON.stringify(['synthetic draft', 'synthetic in-flight']),
 );
+
+// Missing saved identities keep their original recovery scope across restarts,
+// never adopting another saved session.
+let missingCheckpoint = captureDrafts();
+for (let launch = 0; launch < 3; launch++) {
+  project = reset();
+  const unrelated = saved(project);
+  restoreDrafts(missingCheckpoint);
+  assert.equal(unrelated.draft, '');
+  assert.equal(unrelated.queueFailedDrafts.length, 0);
+  const review = state.controllers.find((item) => item.phantom)!;
+  assert.equal(review.draft, '');
+  assert.deepEqual(
+    [...review.queueFailedDrafts],
+    ['synthetic draft', 'synthetic in-flight'],
+  );
+  missingCheckpoint = captureDrafts();
+  assert.equal(missingCheckpoint[0]!.session, 'unregistered');
+  assert.equal(missingCheckpoint[0]!.path, '/synthetic/new.jsonl');
+  assert.equal(missingCheckpoint[0]!.phantom, false);
+}
 
 // Fail closed before *any* mutation; host must retain the checkpoint on error.
 for (const invalid of [
