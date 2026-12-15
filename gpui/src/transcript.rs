@@ -20,6 +20,8 @@ use crate::{
 #[derive(Default, PartialEq, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Details {
+    links: Vec<crate::files::FileLink>,
+    files: Vec<crate::attachments::AttachmentFileView>,
     pending: bool,
     pub display: Option<String>,
     pub blocks: Vec<crate::markdown::Block>,
@@ -442,7 +444,10 @@ impl Tau {
                 if loading { "loading…" } else { "compacted" },
                 theme,
             ))
-            .on_click(cx.listener(move |this, _, _, cx| this.dispatch(action.clone(), cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.dispatch(action.clone(), cx);
+                this.focus_editor(window, cx);
+            }));
         row.child(self.hints.button(
             button,
             &format!("history-{id}"),
@@ -553,6 +558,22 @@ impl Tau {
                 cx,
             )),
         };
+        if kind == "assistant" && !message.details.links.is_empty() {
+            body = body.child(self.file_links(&id, &message.details.links, theme, window, cx));
+        }
+        if user && !message.details.files.is_empty() {
+            body = body.child(div().flex().flex_wrap().gap(px(4.)).children(
+                message.details.files.iter().map(|file| {
+                    div()
+                        .bg(rgb(theme.panel))
+                        .rounded(px(4.))
+                        .px(px(5.))
+                        .text_size(px(11.))
+                        .truncate()
+                        .child(file.name.clone())
+                }),
+            ));
+        }
         let compact = is_activity(message)
             && self
                 .view

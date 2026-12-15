@@ -145,6 +145,7 @@ mod tests {
             &Action::Send {
                 target: "a".into(),
                 text: "check delivery".into(),
+                attachment_revision: String::new(),
                 follow_up: false
             },
             &a

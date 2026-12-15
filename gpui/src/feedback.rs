@@ -302,7 +302,9 @@ impl Tau {
         let host_failed = self.host.is_none();
         let state = &self.view.feedback_state;
         let incident = state.incident.as_ref();
-        let title = if host_failed {
+        let title = if self.host_phase == HostPhase::Quitting {
+            "Closing Tau"
+        } else if host_failed {
             "Session Host Stopped"
         } else {
             incident.map_or("Operation Failed", |i| i.title.as_str())
@@ -310,6 +312,7 @@ impl Tau {
         let message = if host_failed {
             match self.host_phase {
                 HostPhase::Stopping => "Closing the interrupted session processes…",
+                HostPhase::Quitting => "Saving drafts…",
                 HostPhase::Unsafe => {
                     "Tau couldn’t confirm shutdown or save the latest drafts. Reopen Tau and check your session history before sending again."
                 }
@@ -425,6 +428,8 @@ impl Tau {
                             div()
                                 .id("feedback-message")
                                 .test_support()
+                                .role(Role::Label)
+                                .aria_label(message.to_owned())
                                 .track_scroll(&self.feedback_ui.scroll)
                                 .overflow_y_scroll()
                                 .min_h_0()

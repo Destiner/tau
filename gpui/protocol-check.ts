@@ -348,6 +348,8 @@ async function main(): Promise<void> {
   });
   for (const [name, value] of [
     ['repeated restore', { restore: [] }],
+    ['drain outside isolated mode', { drain: 0 }],
+    ['ambiguous drainage', { drain: 1, ping: true }],
     ['unknown reply', { reply: 1, ok: true, value: null }],
     ['out-of-order unsolicited reply', { reply: 2, ok: true, value: null }],
     ['invalid reply id', { reply: 0, ok: true, value: null }],

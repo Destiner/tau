@@ -66,6 +66,9 @@ impl Render for Tau {
             }))
             .capture_key_down(cx.listener(Self::key))
             .on_key_down(cx.listener(|this, event, window, cx| {
+                if this.feature_modal() {
+                    return;
+                }
                 this.session_key(event, None, window, cx);
                 this.new_session_key(event, None, window, cx);
             }));
@@ -92,6 +95,7 @@ impl Render for Tau {
                                 .h_full()
                                 .window_control_area(WindowControlArea::Drag),
                         )
+                        .child(self.open_project_button(theme, window, cx))
                         .child(self.commands_button(theme, window, cx)),
                 )
                 .child(
@@ -178,11 +182,16 @@ impl Render for Tau {
             .children(self.projects_overlay(theme, window, cx))
             .children(self.context_menu(theme, window, cx))
             .children(self.diagram_viewer(theme, window, cx))
+            .children(self.workspace_overlay(theme, window, cx))
+            .children(self.remote_overlay(theme, window, cx))
+            .children(self.settings_overlay(theme, window, cx))
+            .children(self.attachments_overlay(theme, window, cx))
+            .children(self.files_overlay(theme, window, cx))
             .children(self.feedback_overlay(theme, window, cx))
             .children(self.quit_overlay(theme, window, cx));
         if self.picker.is_none() || self.quit_open() || self.feedback_modal_open() {
             root = root.children(self.hints.overlay(theme, window, cx));
         }
-        root
+        self.app_menu_root(root, window, cx)
     }
 }

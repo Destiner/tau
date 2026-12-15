@@ -40,6 +40,7 @@ pub struct ComposerView {
 pub struct ComposerUi {
     cursor: usize,
     dismissed: bool,
+    attachment_hint: bool,
     scroll: ScrollHandle,
 }
 
@@ -61,6 +62,9 @@ impl Tau {
         if next.target != self.view.target {
             self.composer_ui = ComposerUi::default();
             return;
+        }
+        if next.draft != self.view.draft || next.attachments.files.is_empty() {
+            self.composer_ui.attachment_hint = false;
         }
         if next.draft != self.view.draft || next.composer.commands != self.view.composer.commands {
             self.composer_ui.cursor = 0;
@@ -87,6 +91,11 @@ impl Tau {
             || !self.view.can_draft
             || self.view.prompt.is_some()
         {
+            return;
+        }
+        if !complete && !self.view.attachments.files.is_empty() {
+            self.composer_ui.attachment_hint = true;
+            cx.notify();
             return;
         }
         if complete && let Some(name) = &command {
@@ -481,7 +490,13 @@ impl Tau {
                 )
             },
         ));
-        if !view.streaming || !self.editor.read(cx).value().trim().is_empty() {
+        if let Some(button) = self.attach_button(theme, window, cx) {
+            toolbar = toolbar.child(button);
+        }
+        if !view.streaming
+            || !self.editor.read(cx).value().trim().is_empty()
+            || !view.attachments.files.is_empty()
+        {
             let action = if view.streaming {
                 ComposerAction::Queue
             } else {
@@ -546,6 +561,11 @@ impl Tau {
             .pb(px(8.))
             .when(view.empty, |area| area.flex_1().min_h_0())
             .when(!view.empty, |area| area.flex_shrink_0())
+            .capture_action(
+                cx.listener(|this, _: &gpui_kit::base::input::Paste, window, cx| {
+                    this.paste_attachments(window, cx);
+                }),
+            )
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 this.slash_key(MenuKey::Move(-1), window, cx)
             }))
@@ -592,7 +612,20 @@ impl Tau {
             .when(!view.empty, |s| {
                 s.flex_shrink_0().border_t_1().border_color(theme.border)
             })
+            .map(|s| self.attachment_drop_zone(s, theme, cx))
             .child(self.composer_notices(theme, window, cx))
+            .when(self.composer_ui.attachment_hint, |s| {
+                s.child(
+                    div()
+                        .id("attachment-command-hint")
+                        .role(Role::Alert)
+                        .px(px(10.))
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.muted))
+                        .child("Complete the command with Tab, then send your attachments."),
+                )
+            })
+            .children(self.attachment_rows(theme, window, cx))
             .child(area)
     }
 }

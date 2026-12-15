@@ -4,6 +4,7 @@ import { state } from '../src/composables/state';
 import type { NativeTransport } from '../src/lib/native-transport';
 import type { PiBridgeEvent } from '../src/lib/pi/bridge';
 
+import recoverAttachments from './attachment-recovery';
 import { captureDrafts, type Draft, restoreDrafts } from './drafts';
 import Formatter from './format';
 import createSession, { type Action } from './session';
@@ -24,6 +25,31 @@ const pending = new Map<number, Pending>();
 let nextId = 0;
 let receive: ((event: PiBridgeEvent) => void) | undefined;
 let blocked = false;
+let closing = false;
+let sealed = false;
+const localWork = new Set<Promise<unknown>>();
+const mutations = new Set([
+  'import_project',
+  'remove_project',
+  'import_remote_project',
+  'forget_ssh_destination',
+  'set_active_session',
+  'set_active_project',
+  'set_project_collapsed',
+  'register_session',
+  'archive_session',
+  'unarchive_session',
+  'rename_project',
+  'reorder_projects',
+]);
+
+function track(task: Promise<unknown>): void {
+  localWork.add(task);
+  const done = (): void => {
+    localWork.delete(task);
+  };
+  void task.then(done, done);
+}
 
 const maxFrame = 32 * 1024 * 1024;
 let outputSeq = 0;
@@ -42,13 +68,16 @@ function write(frame: object): void {
 
 const native: NativeTransport = {
   invoke<T>(command: string, args = {}): Promise<T> {
+    if (sealed) return Promise.reject(new Error('Session closed'));
     if (pending.size >= 256)
       return Promise.reject(new Error('Native bridge is busy'));
     const id = ++nextId;
-    return new Promise<unknown>((resolve, reject) => {
+    const result = new Promise<unknown>((resolve, reject) => {
       pending.set(id, { resolve, reject });
       write({ kind: 'invoke', id, command, args });
     }) as Promise<T>;
+    if (mutations.has(command)) track(result);
+    return result;
   },
   listen(handler) {
     receive = handler;
@@ -66,7 +95,11 @@ let ready = false;
 let dirty = false;
 let previous: typeof session.view.value | undefined;
 
-const formatter = new Formatter(schedule);
+let projectedSource: typeof session.view.value.messages | undefined;
+const formatter = new Formatter(() => {
+  projectedSource = undefined;
+  schedule();
+});
 function schedule(): void {
   if (!dirty) setImmediate(flush);
   dirty = true;
@@ -75,19 +108,27 @@ function schedule(): void {
 // Only coalesce render frames. Native commands, RPC events and acknowledgements
 // must remain ordered even when a large transcript fills the pipe.
 function flush(): void {
-  if (blocked || !dirty) return;
+  if (blocked || closing || !dirty) return;
   dirty = false;
   const snapshot = session.view.value;
+  // Editor-only acknowledgements retain the computed, immutable transcript.
+  // Worker completion invalidates it even when the source itself did not change.
+  const reuse =
+    previous?.target === snapshot.target &&
+    projectedSource === snapshot.messages;
   const view = {
     ...snapshot,
-    messages: snapshot.messages.map((m) => ({
-      ...m,
-      details: { ...m.details },
-    })),
+    messages: reuse
+      ? previous!.messages
+      : snapshot.messages.map((m) => ({
+          ...m,
+          details: { ...m.details },
+        })),
   };
-  formatter.project(view.target, view.messages);
-  let keep = 0;
-  if (previous?.target === view.target) {
+  if (!reuse) formatter.project(view.target, view.messages);
+  projectedSource = snapshot.messages;
+  let keep = reuse ? view.messages.length : 0;
+  if (!reuse && previous?.target === view.target) {
     while (keep < view.messages.length) {
       const a = previous.messages[keep];
       const b = view.messages[keep]!;
@@ -108,9 +149,11 @@ function flush(): void {
   previous = view;
 }
 
+let attachmentStore: Awaited<ReturnType<typeof recoverAttachments>> | undefined;
 async function start(drafts: Draft[]): Promise<void> {
   await session.initialize();
-  if (drafts.length) {
+  const persistFiles = isolated && process.platform === 'linux';
+  if (drafts.length || persistFiles) {
     if (!isolated) process.exit(1);
     // initialize can resolve after process launch but before Pi's identity
     // arrives. Only attach saved work to a settled bootstrap identity.
@@ -127,8 +170,9 @@ async function start(drafts: Draft[]): Promise<void> {
           }
         });
       });
-    restoreDrafts(drafts);
-    await session.resumeActive();
+    if (persistFiles) attachmentStore = await recoverAttachments(drafts);
+    else restoreDrafts(drafts);
+    if (drafts.length) await session.resumeActive();
   }
   ready = true;
   watchEffect(() => {
@@ -141,6 +185,7 @@ async function start(drafts: Draft[]): Promise<void> {
 
 type Input = { seq: number } & (
   | { restore: Draft[] }
+  | { drain: number }
   | { ping: true }
   | Reply
   | { event: PiBridgeEvent }
@@ -155,6 +200,14 @@ function read(line: string): void {
     if (count !== 2 || !('restore' in item) || !Array.isArray(item.restore))
       process.exit(1);
     void start(item.restore).catch(() => process.exit(1));
+  } else if (
+    'drain' in item &&
+    count === 2 &&
+    isolated &&
+    ready &&
+    item.drain === ack.value
+  ) {
+    void finish(true).catch(() => process.exit(1));
   } else if ('ping' in item && item.ping === true && count === 2) {
     write({ kind: 'pong' });
   } else if (
@@ -178,7 +231,19 @@ function read(line: string): void {
     item.action &&
     typeof item.action.type === 'string'
   ) {
-    void session.dispatch(item.action).catch(() => process.exit(1));
+    const task = session.dispatch(item.action).catch(() => process.exit(1));
+    // Keep local work ordered through shutdown, but never await a model turn.
+    switch (item.action.type) {
+      case 'attachments':
+      case 'settings':
+      case 'projects':
+      case 'workspace':
+      case 'toggle':
+      case 'archive':
+      case 'unarchive':
+      case 'archiveActive':
+        track(task);
+    }
     ack.value = item.id;
   } else process.exit(1);
 }
@@ -206,8 +271,38 @@ process.stdin.on('data', (chunk: Buffer) => {
     process.exit(1);
   }
 });
-process.stdin.on('end', () => {
+async function finish(ordered: boolean): Promise<void> {
+  closing = true;
+  ready = false;
   formatter.dispose();
-  session.dispose();
+  let drafts: Draft[] = [];
+  try {
+    // Dispatch may enqueue a second registry write after its first reply.
+    while (localWork.size) await Promise.all(localWork);
+    await attachmentStore?.stop();
+    if (ordered) drafts = captureDrafts();
+  } finally {
+    sealed = true;
+    session.dispose();
+  }
+  if (ordered) {
+    const line =
+      JSON.stringify({
+        seq: ++outputSeq,
+        kind: 'drained',
+        ack: ack.value,
+        drafts,
+      }) + '\n';
+    if (Buffer.byteLength(line) > maxFrame) process.exit(1);
+    await new Promise<void>((resolve, reject) =>
+      process.stdout.write(line, (error) =>
+        error ? reject(error) : resolve(),
+      ),
+    );
+  }
   process.exit(bytes ? 1 : 0);
+}
+
+process.stdin.on('end', () => {
+  if (!closing) void finish(false).catch(() => process.exit(1));
 });

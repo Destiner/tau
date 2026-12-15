@@ -2,7 +2,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -24,6 +24,11 @@ use crate::{
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    pub workspace: crate::workspace::WorkspaceView,
+    pub remote: crate::remote::RemoteView,
+    pub settings: crate::settings::SettingsView,
+    pub attachments: crate::attachments::AttachmentsView,
+    pub files: crate::files::FilesView,
     pub ack: u64,
     pub drafts: Vec<Draft>,
     pub owner: String,
@@ -135,6 +140,11 @@ pub struct Choice {
     rename_all_fields = "camelCase"
 )]
 pub enum Action {
+    Workspace(crate::workspace::WorkspaceAction),
+    Remote(crate::remote::RemoteAction),
+    Settings(crate::settings::SettingsAction),
+    Attachments(crate::attachments::AttachmentsAction),
+    Files(crate::files::FilesAction),
     AdvanceGate,
     Projects {
         target: String,
@@ -215,6 +225,7 @@ pub enum Action {
     },
     Send {
         target: String,
+        attachment_revision: String,
         text: String,
         follow_up: bool,
     },
@@ -263,6 +274,9 @@ pub enum Input {
     Ping {
         ping: bool,
     },
+    Drain {
+        drain: u64,
+    },
     #[serde(skip)]
     Save(Arc<Vec<Draft>>),
     Reply {
@@ -279,6 +293,7 @@ pub enum Input {
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Output {
     Pong,
+    Drained { ack: u64, drafts: Vec<Draft> },
     Invoke(Request),
     View { keep: usize, value: Box<View> },
 }
@@ -331,11 +346,12 @@ struct Sequence {
     ack: u64,
     invoke: u64,
     pongs: u64,
+    drained: bool,
 }
 
 impl Sequence {
     fn accept(&mut self, frame: &Packet, sent: u64, pings: u64) -> bool {
-        if frame.seq != self.seq + 1 {
+        if self.drained || frame.seq != self.seq + 1 {
             return false;
         }
         self.seq = frame.seq;
@@ -345,6 +361,7 @@ impl Sequence {
             }
             Output::Invoke(request) if request.id == self.invoke + 1 => self.invoke = request.id,
             Output::Pong if self.pongs < pings => self.pongs += 1,
+            Output::Drained { ack, .. } if *ack == sent => self.drained = true,
             _ => return false,
         }
         true
@@ -371,6 +388,8 @@ struct Health {
     pings: AtomicU64,
     pongs: AtomicU64,
     ready: AtomicBool,
+    draining: AtomicBool,
+    final_drafts: OnceLock<Vec<Draft>>,
 }
 
 type Vault = (Arc<RecoveryFile>, Journal);
@@ -504,6 +523,12 @@ impl Host {
                                 break;
                             }
                             match frame.message {
+                                Output::Drained { drafts, .. } => {
+                                    if events.draining.load(Ordering::Acquire) {
+                                        let _ = events.final_drafts.set(drafts);
+                                    }
+                                    break;
+                                }
                                 Output::Invoke(request) => {
                                     if !backend.as_ref().is_some_and(|b| b.submit(request)) {
                                         break;
@@ -513,8 +538,12 @@ impl Host {
                                     events.pongs.store(sequence.pongs, Ordering::Release)
                                 }
                                 Output::View { keep, mut value } => {
+                                    if events.draining.load(Ordering::Acquire) {
+                                        continue;
+                                    }
                                     if !transcript.merge(keep, &mut value)
-                                        || tx.force_send(*value).is_err()
+                                        || (tx.force_send(*value).is_err()
+                                            && !events.draining.load(Ordering::Acquire))
                                     {
                                         break;
                                     }
@@ -533,7 +562,9 @@ impl Host {
                 .name("session-heartbeat".into())
                 .spawn(move || {
                     let start = Instant::now();
-                    while !commands.is_closed() && !watch.is_closed() {
+                    while !commands.is_closed()
+                        && (!watch.is_closed() || health.draining.load(Ordering::Acquire))
+                    {
                         thread::park_timeout(Duration::from_millis(500));
                         let sent = health.pings.fetch_add(1, Ordering::Release);
                         if sent.saturating_sub(health.pongs.load(Ordering::Acquire)) >= 12
@@ -590,11 +621,46 @@ impl Host {
         }
     }
 
+    pub fn begin_drain(&self) {
+        if self.vault.is_some() && self.health.ready.load(Ordering::Acquire) {
+            self.health.draining.store(true, Ordering::Release);
+        }
+    }
+
     pub fn finish(&mut self) -> bool {
         if self.finished {
             return true;
         }
         self.finished = true;
+        // The terminal frame acknowledges the last action after local writes.
+        // Keep both pipes alive for backend requests and replies until then.
+        let mut drained = true;
+        if self.health.draining.load(Ordering::Acquire) {
+            drained = false;
+            if self
+                .commands
+                .try_send(Input::Drain { drain: self.sent })
+                .is_ok()
+            {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    match self.child.try_wait() {
+                        // A clean exit can precede the reader consuming buffered stdout.
+                        Ok(Some(status)) if !status.success() => break,
+                        Ok(Some(_)) if self.health.final_drafts.get().is_some() => {
+                            drained = true;
+                            break;
+                        }
+                        Ok(Some(_)) if self.commands.is_closed() => {
+                            drained = self.health.final_drafts.get().is_some();
+                            break;
+                        }
+                        Err(_) => break,
+                        Ok(_) => thread::sleep(Duration::from_millis(10)),
+                    }
+                }
+            }
+        }
         self.cancel();
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.threads.iter().any(|t| !t.is_finished())
@@ -606,16 +672,27 @@ impl Host {
             thread::sleep(Duration::from_millis(10));
         }
         let joined = self.threads.drain(..).all(|thread| thread.join().is_ok());
+        if drained
+            && let Some(drafts) = self.health.final_drafts.get()
+            && let Some((_, journal)) = &mut self.vault
+        {
+            journal.project(&View {
+                ack: self.sent,
+                drafts: drafts.clone(),
+                ..Default::default()
+            });
+        }
         let saved = self
             .vault
             .as_ref()
             .is_none_or(|(file, journal)| !journal.dirty || file.save(&journal.records()).is_ok());
-        joined && saved
+        drained && joined && saved
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
+        self.begin_drain();
         self.finish();
     }
 }
@@ -676,6 +753,30 @@ mod tests {
         assert!(seq.accept(&invoke(1, 1), 0, 0));
         assert!(!seq.accept(&invoke(2, 1), 0, 0));
         assert!(!seq.accept(&invoke(3, 3), 0, 0));
+    }
+
+    #[test]
+    fn terminal_frame_must_cover_the_last_action_and_end_the_stream() {
+        let frame = |seq, ack| Packet {
+            seq,
+            message: Output::Drained {
+                ack,
+                drafts: vec![],
+            },
+        };
+        assert!(!Sequence::default().accept(&frame(1, 1), 2, 0));
+        assert!(!Sequence::default().accept(&frame(1, 3), 2, 0));
+        let mut sequence = Sequence::default();
+        assert!(sequence.accept(&frame(1, 2), 2, 0));
+        assert!(!sequence.accept(&frame(2, 2), 2, 0));
+        assert!(!sequence.accept(
+            &Packet {
+                seq: 2,
+                message: Output::Pong
+            },
+            2,
+            1
+        ));
     }
 
     #[test]

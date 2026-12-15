@@ -6,7 +6,6 @@ import installBrowserSandbox from '../src/dev/browser-sandbox';
 import installPiScenarioAdapter from '../src/dev/pi-scenario-adapter';
 import { groupArchivedByTime } from '../src/lib/archived-groups';
 import { displayAttachmentText } from '../src/lib/attachment-references';
-import { hasAttachmentWork } from '../src/lib/attachments';
 import {
   installNativeTransport,
   type NativeTransport,
@@ -17,6 +16,8 @@ import {
   type HeldSession,
 } from '../src/lib/session-order';
 
+import { transcriptAttachments } from './attachments';
+import { createAttachments, type AttachmentsAction } from './attachments';
 import choicesView from './choices';
 import {
   composerView,
@@ -33,19 +34,29 @@ import {
   dispatchFeedback,
   type FeedbackAction,
 } from './feedback';
+import { fileLinks } from './files';
+import { createFiles, type FilesAction } from './files';
 import { headerView, dispatchHeader, type HeaderAction } from './header';
 import {
   projectsView,
   dispatchProjects,
   type ProjectsAction,
 } from './projects';
+import { createRemote, type RemoteAction } from './remote';
+import { createSettings, type SettingsAction } from './settings';
 import {
   messageView,
   dispatchTranscript,
   type TranscriptAction,
 } from './transcript';
+import { createWorkspace, type WorkspaceAction } from './workspace';
 
 type Action =
+  | WorkspaceAction
+  | RemoteAction
+  | SettingsAction
+  | AttachmentsAction
+  | FilesAction
   | ComposerAction
   | ExtensionAction
   | FeedbackAction
@@ -64,7 +75,13 @@ type Action =
     }
   | { type: 'toggle' | 'new' | 'activateProject'; project: string }
   | { type: 'edit'; owner: string; text: string; afterSend?: boolean }
-  | { type: 'send'; target: string; text: string; followUp: boolean }
+  | {
+      type: 'send';
+      target: string;
+      text: string;
+      followUp: boolean;
+      attachmentRevision?: string;
+    }
   | { type: 'model' | 'effort'; target: string; value: string }
   | { type: 'answer'; target: string; dialog: string; value: string | null }
   | { type: 'restoreQueueDraft'; target: string; index: number; text: string }
@@ -82,6 +99,15 @@ function createSession(scenario?: string, native?: NativeTransport) {
   }
 
   const tau = useTau();
+  const remote = createRemote(tau, !!native);
+  const settings = createSettings(!!native);
+  const attachments = createAttachments(tau, !!native);
+  const workspace = createWorkspace(tau, !!native, {
+    // The host accepts no actions until durable drafts have been restored.
+    ready: () => !tau.state.initializing,
+    pendingAttachmentReads: attachments.pendingAttachmentReads,
+  });
+  const files = createFiles(tau, !!native);
   const target = computed(() => {
     const c = tau.activeController.value;
     return c ? JSON.stringify([c.key, c.generation, c.sessionId]) : '';
@@ -128,6 +154,29 @@ function createSession(scenario?: string, native?: NativeTransport) {
       }),
     }));
   });
+
+  // File references depend on the transcript and project, not on the editor.
+  const messages = computed(() =>
+    tau.messages.value.map((entry) => {
+      const row = messageView(entry);
+      if (native && entry.kind === 'assistant' && entry.text.includes('](')) {
+        const links = fileLinks(tau, entry.text);
+        if (links.length) row.details.links = links;
+      }
+      if (
+        native &&
+        entry.kind === 'user' &&
+        row.details.display !== undefined
+      ) {
+        const files = transcriptAttachments(
+          entry.text,
+          tau.activeController.value?.key,
+        );
+        if (files.length) row.details.files = files;
+      }
+      return row;
+    }),
+  );
 
   const view = computed(() => {
     const c = tau.activeController.value;
@@ -185,7 +234,12 @@ function createSession(scenario?: string, native?: NativeTransport) {
           };
         }),
       })),
-      messages: tau.messages.value.map(messageView),
+      workspace: workspace.view.value,
+      remote: remote.view.value,
+      settings: settings.view.value,
+      attachments: attachments.view.value,
+      files: files.view.value,
+      messages: messages.value,
       draft: tau.draft.value,
       loading: tau.sessionLoading.value,
       empty:
@@ -197,7 +251,10 @@ function createSession(scenario?: string, native?: NativeTransport) {
       canDraft: tau.canDraft.value,
       canSend:
         !!c &&
-        !hasAttachmentWork(c) &&
+        !attachments.view.value.reading &&
+        !c.attachmentSend &&
+        (!c.attachments.length || attachments.view.value.canSend) &&
+        (!c.attachmentError || !!c.attachmentRetry) &&
         (tau.streaming.value
           ? tau.canQueue.value && !tau.extensionCommandDraft.value
           : tau.canCompose.value),
@@ -318,6 +375,26 @@ function createSession(scenario?: string, native?: NativeTransport) {
       else controller.draft = action.text;
       return;
     }
+    if (action.type === 'workspace') {
+      if (action.target === target.value) await workspace.dispatch(action);
+      return;
+    }
+    if (action.type === 'remote') {
+      if (action.target === target.value) await remote.dispatch(action);
+      return;
+    }
+    if (action.type === 'settings') {
+      if (action.target === target.value) await settings.dispatch(action);
+      return;
+    }
+    if (action.type === 'attachments') {
+      if (action.target === target.value) await attachments.dispatch(action);
+      return;
+    }
+    if (action.type === 'files') {
+      if (action.target === target.value) await files.dispatch(action);
+      return;
+    }
     if (action.type === 'projects') {
       if (action.target === target.value) await dispatchProjects(tau, action);
       return;
@@ -350,7 +427,13 @@ function createSession(scenario?: string, native?: NativeTransport) {
         if (
           action.text === tau.draft.value &&
           !tau.activeExtensionDialog.value &&
-          view.value.canSend
+          view.value.canSend &&
+          (action.attachmentRevision === undefined
+            ? !tau.activeController.value?.attachments.length
+            : attachments.validateSend({
+                ...action,
+                attachmentRevision: action.attachmentRevision,
+              }))
         )
           await tau.sendMessage(action.followUp ? 'followUp' : 'steer');
         break;
@@ -405,6 +488,11 @@ function createSession(scenario?: string, native?: NativeTransport) {
     },
     dispose(): void {
       clearInterval(clock);
+      workspace.dispose();
+      remote.dispose();
+      settings.dispose();
+      attachments.dispose();
+      files.dispose();
       return tau.dispose();
     },
   };

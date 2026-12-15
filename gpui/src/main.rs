@@ -1,3 +1,5 @@
+mod app_menu;
+mod attachments;
 mod backend;
 mod bridge;
 mod checklist;
@@ -7,6 +9,7 @@ mod diagram;
 mod drafts;
 mod extension;
 mod feedback;
+mod files;
 mod find;
 mod header;
 mod markdown;
@@ -17,7 +20,9 @@ mod queue;
 mod quit;
 mod raster;
 mod recovery_file;
+mod remote;
 mod scroll;
+mod settings;
 mod shortcuts;
 mod sidebar;
 mod spinner;
@@ -26,6 +31,7 @@ mod tooltip;
 mod transcript;
 mod ui;
 mod viewer;
+mod workspace;
 
 use bridge::{Action, Host, View};
 use gpui_kit::{
@@ -44,6 +50,7 @@ enum HostPhase {
     Starting,
     Running,
     Stopping,
+    Quitting,
     Stopped,
     Unsafe,
 }
@@ -79,6 +86,11 @@ struct Tau {
     composer_ui: composer::ComposerUi,
     find_ui: find::FindUi,
     header_ui: header::HeaderUi,
+    workspace_ui: workspace::WorkspaceUi,
+    remote_ui: remote::RemoteUi,
+    settings_ui: settings::SettingsUi,
+    attachments_ui: attachments::AttachmentsUi,
+    files_ui: files::FilesUi,
 }
 
 impl Tau {
@@ -194,6 +206,11 @@ impl Tau {
             composer_ui: Default::default(),
             find_ui: find::FindUi::new(window, cx),
             header_ui: header::HeaderUi::new(window, cx),
+            workspace_ui: workspace::WorkspaceUi::new(window, cx),
+            remote_ui: remote::RemoteUi::new(window, cx),
+            settings_ui: settings::SettingsUi::new(window, cx),
+            attachments_ui: attachments::AttachmentsUi::new(window, cx),
+            files_ui: files::FilesUi::new(window, cx),
         };
         this.launch(window, cx);
         this
@@ -255,6 +272,11 @@ impl Tau {
         self.find_ui = find::FindUi::new(window, cx);
         self.projects_ui = projects::ProjectsUi::new(window, cx);
         self.header_ui = header::HeaderUi::new(window, cx);
+        self.workspace_ui = workspace::WorkspaceUi::new(window, cx);
+        self.remote_ui = remote::RemoteUi::new(window, cx);
+        self.settings_ui = settings::SettingsUi::new(window, cx);
+        self.attachments_ui = attachments::AttachmentsUi::new(window, cx);
+        self.files_ui = files::FilesUi::new(window, cx);
         self.picker_ui = picker::PickerUi::new(cx);
         self.queue_ui = queue::QueueUi::new(cx);
         self.extension_ui = Default::default();
@@ -268,11 +290,23 @@ impl Tau {
     }
 
     fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.shutdown_host(false, cx);
+    }
+
+    fn shutdown_host(&mut self, quit: bool, cx: &mut Context<Self>) {
         let Some(mut host) = self.host.take() else {
+            if quit && !matches!(self.host_phase, HostPhase::Stopping | HostPhase::Quitting) {
+                cx.quit();
+            }
             return;
         };
-        self.host_phase = HostPhase::Stopping;
-        host.cancel();
+        if quit {
+            self.host_phase = HostPhase::Quitting;
+            host.begin_drain();
+        } else {
+            self.host_phase = HostPhase::Stopping;
+            host.cancel();
+        }
         self.editor
             .update(cx, |editor, cx| editor.set_disabled(true, cx));
         self.viewer = None;
@@ -288,6 +322,10 @@ impl Tau {
         cx.spawn(async move |this, cx| {
             let clean = shutdown.await;
             let _ = this.update(cx, |this, cx| {
+                if quit && clean {
+                    cx.quit();
+                    return;
+                }
                 this.host_phase = if clean {
                     HostPhase::Stopped
                 } else {
@@ -304,6 +342,7 @@ impl Tau {
         if self.host_phase != HostPhase::Running {
             return;
         }
+        self.track_quit_action(&action);
         let Some(host) = self.host.as_mut() else {
             return;
         };
@@ -360,6 +399,11 @@ impl Tau {
         self.sync_composer(&next);
         self.sync_find(&next, window, cx);
         self.sync_picker(&next, window, cx);
+        self.sync_workspace(&next, window, cx);
+        self.sync_remote(&next, window, cx);
+        self.sync_settings(&next, window, cx);
+        self.sync_attachments(&next, window, cx);
+        self.sync_files(&next, window, cx);
         let disabled = !next.can_draft || next.ack < self.pending_navigation;
         self.editor.update(cx, |e, cx| e.set_disabled(disabled, cx));
         self.sync_queue(&next, window, cx);
@@ -389,6 +433,7 @@ impl Tau {
         self.view = next;
         self.keep_picker_selection(highlighted);
         if need_root_focus
+            && !self.feature_modal()
             && self.viewer.is_none()
             && self.picker.is_none()
             && !self.quit_open()
@@ -398,6 +443,7 @@ impl Tau {
             self.root_focus.focus(window, cx);
         }
         if (prompt_changed || loaded)
+            && !self.feature_modal()
             && self.viewer.is_none()
             && self.picker.is_none()
             && !self.view.loading
@@ -416,7 +462,17 @@ impl Tau {
             self.focus_extension(window, cx);
         } else if self.view.can_draft && !self.view.feedback_state.recovering() {
             self.editor.update(cx, |e, cx| e.focus(window, cx));
+        } else if !self.feature_modal() && !self.feedback_modal_open() && !self.quit_open() {
+            self.root_focus.focus(window, cx);
         }
+    }
+
+    fn feature_modal(&self) -> bool {
+        self.workspace_open()
+            || self.remote_open()
+            || self.settings_open()
+            || self.attachments_open()
+            || self.files_open()
     }
 
     fn can_send(&self, cx: &App) -> bool {
@@ -424,7 +480,9 @@ impl Tau {
             && self.view.can_send
             && self.pending_send <= self.view.ack
             && self.pending_navigation <= self.view.ack
-            && !self.editor.read(cx).value().trim().is_empty()
+            && !self.feature_modal()
+            && (!self.editor.read(cx).value().trim().is_empty()
+                || !self.view.attachments.files.is_empty())
     }
 
     fn submit(&mut self, follow_up: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -439,6 +497,7 @@ impl Tau {
         self.dispatch(
             Action::Send {
                 target: self.view.target.clone(),
+                attachment_revision: self.view.attachments.revision.clone(),
                 text: self.editor.read(cx).value().to_string(),
                 follow_up,
             },
@@ -451,6 +510,7 @@ impl Tau {
     fn composing(&self, cx: &App) -> bool {
         self.search.read(cx).is_composing()
             || self.editor.read(cx).is_composing()
+            || self.settings_composing(cx)
             || self.header_ui.composing(cx)
             || self.find_ui.composing(cx)
             || self.extension_ui.composing(cx)
@@ -459,6 +519,11 @@ impl Tau {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.quit_key(event, window, cx)
             || self.feedback_key(event, window, cx)
+            || self.workspace_key(event, window, cx)
+            || self.remote_key(event, window, cx)
+            || self.settings_key(event, window, cx)
+            || self.attachments_key(event, window, cx)
+            || self.files_key(event, window, cx)
             || self.viewer_key(event, window, cx)
             || self.menu_key(event, window, cx)
             || self.projects_key(event, window, cx)
@@ -495,6 +560,19 @@ impl Tau {
                 "[" if command && self.picker_back(window, cx) => {}
                 "k" if command && self.picker.is_some() => self.close_picker(window, cx),
                 _ if self.picker.is_some() || key.modifiers.number_of_modifiers() > 2 => return,
+                "o" if key.modifiers.alt && !event.is_held && self.view.remote.enabled => {
+                    self.open_remote(window, cx)
+                }
+                "o" if command || (key.modifiers.shift && !event.is_held) => {
+                    self.open_workspace(window, cx)
+                }
+                "," | "comma" if command => self.open_settings(window, cx),
+                "c" if key.modifiers.shift
+                    && !event.is_held
+                    && self.view.attachments.can_attach =>
+                {
+                    self.open_attachments(window, cx)
+                }
                 "." if !event.is_held
                     && key.modifiers.number_of_modifiers() == 1
                     && self.picker.is_none()
@@ -568,6 +646,7 @@ impl Tau {
 fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
+        app_menu::install(cx);
         if theme::fonts(cx).is_err() {
             eprintln!("Could not load Tau's bundled typeface.");
         }
