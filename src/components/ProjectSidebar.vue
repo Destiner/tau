@@ -262,14 +262,16 @@
         >
           <UiIcon name="archive" />
         </UiIconButton>
-        <UiButton
+        <UiIconButton
           v-if="!isIosTarget"
           label="Settings"
-          :tooltip="false"
-          variant="ghost"
+          size="lg"
+          :tooltip="{ shortcut: 'Mod+,' }"
           :disabled="!commandHint?.('app.settings')?.available"
           @click="openSettings"
-        />
+        >
+          <UiIcon name="gear" />
+        </UiIconButton>
         <IssueReportPopover
           v-if="adminMode"
           ref="issueReporter"
@@ -347,7 +349,6 @@ import ArchivedSessionsList from './ArchivedSessionsList.vue';
 import IssueReportPopover from './IssueReportPopover.vue';
 import UpdateStatus from './UpdateStatus.vue';
 import MarkdownText from './ui/MarkdownText.vue';
-import UiButton from './ui/UiButton.vue';
 import UiContextMenu from './ui/UiContextMenu.vue';
 import UiIcon from './ui/UiIcon.vue';
 import UiIconButton from './ui/UiIconButton.vue';

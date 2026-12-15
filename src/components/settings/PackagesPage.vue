@@ -11,47 +11,69 @@
         type="search"
         aria-label="Search Packages"
         placeholder="Search packages"
+        :disabled="affected.length > 0"
       />
       <UiButton
         label="Update All"
         :tooltip="false"
         :disabled="
-          unavailable ||
-          updatingAll ||
-          !eligible.length ||
-          Boolean(confirmation || updateConfirmation)
+          unavailable || updatingAll || !eligible.length || affected.length > 0
         "
         @click="askUpdateAll"
       />
     </div>
     <div
-      v-if="updateConfirmation"
+      v-if="affected.length"
       class="inline-confirmation"
       role="group"
-      aria-label="Confirm Update"
+      :aria-label="confirmation ? 'Confirm Removal' : 'Confirm Update'"
     >
-      <p>
-        Updating packages may execute third-party code. Update these packages?
-      </p>
-      <ul>
-        <li
-          v-for="item in updateConfirmation"
-          :key="item.id"
+      <strong>{{
+        confirmation
+          ? 'Remove this source?'
+          : affected.length === 1
+            ? 'Update this source?'
+            : 'Update these sources?'
+      }}</strong>
+      <div
+        v-for="item in affected"
+        :key="item.id"
+      >
+        <div class="path">{{ item.source }}</div>
+        <span
+          v-if="item.extensions.length"
+          class="muted"
+          >{{
+            packageRows(item)
+              .map((row) => row.name)
+              .join(', ')
+          }}</span
         >
-          {{ item.name }} ({{ item.source }})
-        </li>
-      </ul>
+      </div>
+      <p v-if="confirmation">
+        Remove this package and its extensions from configuration? Local source
+        files are never deleted.
+      </p>
+      <p v-else>Updating packages may execute third-party code.</p>
       <div class="actions">
         <UiButton
-          label="Yes"
+          v-if="confirmation"
+          label="Remove"
+          :tooltip="false"
+          variant="primary"
+          :disabled="blocked(confirmation.id)"
+          @click="remove"
+        />
+        <UiButton
+          v-else
+          label="Update"
           :tooltip="false"
           variant="primary"
           @click="confirmUpdate"
         />
         <UiButton
-          label="No"
+          label="Cancel"
           :tooltip="false"
-          variant="ghost"
           @click="close"
         />
       </div>
@@ -68,128 +90,104 @@
         @click="store.refresh"
       />
     </div>
-    <div class="package-list">
+    <div
+      class="package-list settings-list"
+      :inert="affected.length > 0"
+    >
       <CollapsibleRoot
-        v-for="item in filtered"
-        :key="item.id"
-        v-model:open="expanded[item.id]"
+        v-for="{ item, extension, key, name, summary, error } in filtered"
+        :key="key"
+        v-model:open="expanded[key]"
         class="package"
         :aria-busy="operation(item.id)?.pending || undefined"
       >
-        <div class="package-header">
-          <CollapsibleTrigger as-child
-            ><UiButton
-              :label="item.name"
-              :tooltip="false"
+        <div class="package-header settings-row interactive">
+          <UiCheckbox
+            v-if="extension"
+            label=""
+            :aria-label="`Enable ${name} from ${summary}`"
+            :tooltip="false"
+            :model-value="
+              pendingExtensions[item.id]?.[extension.id] ?? extension.enabled
+            "
+            :disabled="blocked(item.id)"
+            @update:model-value="
+              (enabled) =>
+                run(item.id, {
+                  kind: 'setExtension',
+                  package: item.id,
+                  extension: extension.id,
+                  enabled,
+                })
+            "
+          />
+          <CollapsibleTrigger as-child>
+            <UiButton
               variant="plain"
               class="package-disclosure"
-              ><template #caption
-                ><strong>{{ item.name }}</strong
-                ><UiIcon
-                  :name="expanded[item.id] ? 'chevron-down' : 'chevron-right'"
-                  class="package-chevron" /></template></UiButton
-          ></CollapsibleTrigger>
+              :label="name"
+              :aria-label="`${name} from ${summary}`"
+              :tooltip="false"
+            >
+              <template #caption>
+                <span class="caption">
+                  <strong>{{ name }}</strong>
+                  <span class="muted">{{ summary }}</span>
+                </span>
+                <UiIcon
+                  class="package-chevron"
+                  :name="expanded[key] ? 'chevron-down' : 'chevron-right'"
+                />
+              </template>
+            </UiButton>
+          </CollapsibleTrigger>
         </div>
         <CollapsibleContent class="package-details">
-          <div class="detail-summary">
-            <p class="muted">
-              {{ item.source }} ·
-              {{
-                !item.installed
-                  ? 'Missing'
-                  : item.kind === 'local'
-                    ? 'Local'
-                    : (item.version ?? 'Unknown version')
-              }}{{ item.pinned ? ' · Pinned' : '' }}
-            </p>
-            <div
-              v-if="!isStandalone(item)"
-              class="actions"
+          <dl>
+            <dt>Source</dt>
+            <dd class="path">{{ item.source }}</dd>
+            <template v-if="extension">
+              <dt>Extension</dt>
+              <dd class="path">{{ extension.name }}</dd>
+            </template>
+          </dl>
+          <div
+            v-if="!isStandalone(item)"
+            class="actions"
+          >
+            <span
+              v-if="item.extensions.length > 1"
+              class="muted"
+              >Shared by {{ item.extensions.length }} extensions</span
             >
-              <UiButton
-                v-if="canUpdate(item)"
-                label="Update"
-                :tooltip="false"
-                :disabled="
-                  blocked(item.id) ||
-                  Boolean(confirmation || updateConfirmation) ||
-                  updatingAll
-                "
-                @click="() => askUpdate([item])"
-              /><UiButton
-                label="Remove"
-                :tooltip="false"
-                variant="ghost"
-                :disabled="blocked(item.id) || confirmation === item.id"
-                @click="() => askRemoval(item.id)"
-              />
-            </div>
-          </div>
-          <div
-            v-if="confirmation === item.id"
-            class="inline-confirmation"
-            role="group"
-            aria-label="Confirm Removal"
-          >
-            <p>
-              Remove this package and its extensions from configuration? Local
-              source files are never deleted.
-            </p>
-            <div class="actions">
-              <UiButton
-                label="Yes"
-                :tooltip="false"
-                variant="primary"
-                :disabled="blocked(item.id)"
-                @click="() => remove(item.id)"
-              /><UiButton
-                label="No"
-                :tooltip="false"
-                variant="ghost"
-                :disabled="operation(item.id)?.pending"
-                @click="close"
-              />
-            </div>
-          </div>
-          <div
-            v-if="item.extensions.length"
-            class="extensions"
-          >
-            <UiCheckbox
-              v-for="extension in item.extensions"
-              :key="extension.id"
-              :label="extension.name"
-              :aria-label="`${item.name}: ${extension.name}`"
+            <UiButton
+              v-if="canUpdate(item)"
+              label="Update Source"
               :tooltip="false"
-              :model-value="
-                pendingExtensions[item.id]?.[extension.id] ?? extension.enabled
-              "
-              :disabled="blocked(item.id) || confirmation === item.id"
-              @update:model-value="
-                (enabled) =>
-                  run(item.id, {
-                    kind: 'setExtension',
-                    package: item.id,
-                    extension: extension.id,
-                    enabled,
-                  })
-              "
+              :disabled="blocked(item.id) || updatingAll"
+              @click="() => askUpdate([item])"
             />
-          </div>
-          <div
-            v-if="operation(item.id)?.error"
-            class="feedback"
-            role="alert"
-          >
-            <span>{{ operation(item.id)?.error }}</span
-            ><UiButton
-              :label="operation(item.id)?.uncertain ? 'Check State' : 'Retry'"
+            <UiButton
+              label="Remove Source"
               :tooltip="false"
-              :disabled="operation(item.id)?.pending || unavailable"
-              @click="() => recover(item.id)"
+              :disabled="blocked(item.id) || updatingAll"
+              @click="() => askRemoval(item)"
             />
           </div>
         </CollapsibleContent>
+        <div
+          v-if="error"
+          class="feedback"
+          role="alert"
+        >
+          <span>{{ error }}</span>
+          <UiButton
+            :label="operation(item.id)?.uncertain ? 'Refresh' : 'Retry'"
+            :tooltip="false"
+            :disabled="operation(item.id)?.pending || unavailable"
+            @click="() => recover(item.id)"
+          />
+        </div>
       </CollapsibleRoot>
     </div>
     <p
@@ -210,6 +208,7 @@ import {
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 import type { AgentSettingsStore } from '../../composables/useAgentSettings';
+import packageRows from '../../lib/agent-settings/package-rows';
 import type { SettingsMutation } from '../../lib/agent-settings/service';
 import type { SettingsPackage } from '../../lib/agent-settings/types';
 import UiButton from '../ui/UiButton.vue';
@@ -222,8 +221,11 @@ const root = ref<HTMLElement>();
 const query = ref('');
 const expanded = ref<Record<string, boolean>>({});
 const pendingExtensions = ref<Record<string, Record<string, boolean>>>({});
-const confirmation = ref<string | null>(null);
+const confirmation = ref<SettingsPackage | null>(null);
 const updateConfirmation = ref<SettingsPackage[] | null>(null);
+const affected = computed(() =>
+  confirmation.value ? [confirmation.value] : (updateConfirmation.value ?? []),
+);
 const updatingAll = ref(false);
 const retries = new Map<string, SettingsMutation>();
 let origin: HTMLElement | null = null;
@@ -238,6 +240,7 @@ watch(
     generation++;
     confirmation.value = null;
     updateConfirmation.value = null;
+    expanded.value = {};
     pendingExtensions.value = {};
     retries.clear();
   },
@@ -268,15 +271,31 @@ const eligible = computed(() =>
     (item) => canUpdate(item) && !blocked(item.id),
   ),
 );
-const filtered = computed(() =>
-  (props.store.snapshot.value?.packages ?? []).filter(
-    (item) =>
-      operation(item.id)?.error ||
-      `${item.name} ${item.source}`
-        .toLowerCase()
-        .includes(query.value.toLowerCase()),
-  ),
-);
+const filtered = computed(() => {
+  const term = query.value.trim().toLowerCase();
+  return (props.store.snapshot.value?.packages ?? []).flatMap((item) => {
+    const rows = packageRows(item);
+    const request = retries.get(item.id);
+    const failedRow =
+      request?.kind === 'setExtension'
+        ? rows.find((row) => row.extension?.id === request.extension)
+        : undefined;
+    return rows.flatMap((row) => {
+      const error =
+        row === (failedRow ?? rows[0]) ? operation(item.id)?.error : undefined;
+      const search = [
+        item.source,
+        item.name,
+        row.name,
+        row.summary,
+        row.extension?.name,
+      ].join(' ');
+      return error || search.toLowerCase().includes(term)
+        ? [{ ...row, error }]
+        : [];
+    });
+  });
+});
 async function run(id: string, request: SettingsMutation): Promise<boolean> {
   if (!mounted || blocked(id)) return false;
   const item = props.store.snapshot.value?.packages.find(
@@ -296,19 +315,27 @@ async function run(id: string, request: SettingsMutation): Promise<boolean> {
   try {
     const success = await store.mutate(`package:${id}`, request);
     if (!mounted || epoch !== generation) return false;
-    if (!success) expanded.value[id] = true;
     return success;
   } finally {
     if (mounted && epoch === generation) delete pendingExtensions.value[id];
   }
 }
-function askRemoval(id: string): void {
-  if (updateConfirmation.value || updatingAll.value) return;
+function askRemoval(item: SettingsPackage): void {
+  if (
+    affected.value.length ||
+    updatingAll.value ||
+    blocked(item.id) ||
+    isStandalone(item)
+  )
+    return;
+  confirmation.value = item;
+  focusConfirmation();
+}
+function focusConfirmation(): void {
   origin =
     document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null;
-  confirmation.value = id;
   void nextTick(() =>
     root.value
       ?.querySelector<HTMLElement>('.inline-confirmation button')
@@ -322,8 +349,7 @@ function askUpdate(items: SettingsPackage[]): void {
   if (
     !mounted ||
     updatingAll.value ||
-    confirmation.value ||
-    updateConfirmation.value ||
+    affected.value.length ||
     unavailable.value
   )
     return;
@@ -331,36 +357,27 @@ function askUpdate(items: SettingsPackage[]): void {
     (item) => canUpdate(item) && !blocked(item.id),
   );
   if (!candidates.length) return;
-  origin =
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
   updateConfirmation.value = candidates.map((item) => ({ ...item }));
-  void nextTick(() =>
-    root.value
-      ?.querySelector<HTMLElement>('[aria-label="Confirm Update"] button')
-      ?.focus(),
-  );
+  focusConfirmation();
 }
 function close(): void {
   confirmation.value = null;
   updateConfirmation.value = null;
   void nextTick(() => {
     if (origin?.isConnected && !origin.matches(':disabled')) origin.focus();
-    else root.value?.querySelector<HTMLElement>('.package-disclosure')?.focus();
+    else root.value?.querySelector<HTMLInputElement>('input')?.focus();
   });
 }
 function dismiss(): boolean {
-  if (
-    !updateConfirmation.value &&
-    (!confirmation.value || operation(confirmation.value)?.pending)
-  )
-    return false;
+  if (!affected.value.length) return false;
   close();
   return true;
 }
-async function remove(id: string): Promise<void> {
-  if (await run(id, { kind: 'removePackage', package: id })) close();
+async function remove(): Promise<void> {
+  const item = confirmation.value;
+  if (!item) return;
+  close();
+  await run(item.id, { kind: 'removePackage', package: item.id });
 }
 async function confirmUpdate(): Promise<void> {
   const items = updateConfirmation.value;
@@ -402,17 +419,15 @@ async function recover(id: string): Promise<void> {
   if (operation(id)?.uncertain) await props.store.refresh();
   else {
     const request = retries.get(id);
-    if (request?.kind === 'updatePackages') {
+    if (request?.kind === 'setExtension') await run(id, request);
+    else {
       const item = props.store.snapshot.value?.packages.find(
-        (item) => item.id === id,
+        (candidate) => candidate.id === id,
       );
-      if (item) askUpdate([item]);
-    } else if (
-      request &&
-      (await run(id, request)) &&
-      request.kind === 'removePackage'
-    )
-      close();
+      if (!item) return;
+      if (request?.kind === 'updatePackages') askUpdate([item]);
+      else if (request?.kind === 'removePackage') askRemoval(item);
+    }
   }
 }
 defineExpose({ dismiss });
@@ -421,8 +436,11 @@ defineExpose({ dismiss });
 <style scoped>
 .packages-page {
   display: grid;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
   font-size: var(--text-sm);
+  line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
+  gap: 12px;
 }
 
 h1 {
@@ -449,56 +467,50 @@ h1 {
   height: var(--control-md);
 }
 
-.package {
-  padding: 3px 0;
+.package-list {
+  overflow-anchor: none;
 }
 
 strong {
   font-weight: 500;
 }
 
-.muted {
+.muted,
+dt {
   color: var(--muted);
   font-size: var(--text-xs);
-}
-
-.package-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border-radius: var(--radius-sm);
-}
-
-.package-header:hover,
-.package-header:focus-within {
-  background: var(--hover);
 }
 
 .package-disclosure {
   display: flex;
   flex: 1;
   align-items: center;
-  justify-content: space-between;
+  align-self: stretch;
   min-width: 0;
-  min-height: var(--control-sm);
-  padding: 0 8px;
-  border: 0;
+  padding: 0;
   background: transparent;
   color: var(--text);
-  font: inherit;
   text-align: left;
   gap: 12px;
+  overflow-wrap: anywhere;
 }
 
-.package-disclosure strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.caption {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  min-width: 0;
+  column-gap: 12px;
+}
+
+.caption .muted {
+  margin-left: auto;
 }
 
 .package-disclosure:focus-visible {
   outline: 1px solid var(--accent);
-  outline-offset: -1px;
+  outline-offset: 2px;
 }
 
 .package-chevron {
@@ -506,66 +518,67 @@ strong {
   width: 12px;
   height: 12px;
   opacity: 0;
+  color: var(--muted);
 }
 
-.package-header:hover .package-chevron,
-.package-header:focus-within .package-chevron {
+.package-header:hover .package-chevron {
   opacity: 1;
 }
 
 .package-details {
   display: grid;
-  margin: 0;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  margin-inline: var(--row-inset);
+  padding-block: 8px;
+  gap: 6px;
+  font-size: var(--text-xs);
 }
 
-.package-details[data-state='open'] {
-  margin: 8px 8px 12px;
+.package-header:has(.ui-checkbox) + .package-details {
+  padding-left: calc(var(--checkbox-size) + var(--row-gap));
 }
 
 .package-details[data-state='closed'] {
   display: none;
 }
 
-.actions,
-.extensions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 12px;
+}
+
+p,
+dl,
+dd {
+  margin: 0;
+}
+
+.path {
+  font-family: ui-monospace, monospace;
+  /* stylelint-disable-next-line property-no-vendor-prefix -- WKWebView needs the prefix before Safari 17.4 */
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .actions {
+  flex-wrap: wrap;
+}
+
+.package-details .actions {
   justify-content: flex-end;
 }
 
-.detail-summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-p {
-  margin: 0;
-  line-height: var(--leading-ui);
-}
-
-.detail-summary > p {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail-summary .actions {
-  flex: none;
-  flex-wrap: nowrap;
+.actions .muted {
+  margin-right: auto;
 }
 
 .inline-confirmation {
   display: grid;
-  margin-top: 8px;
+  grid-template-columns: minmax(0, 1fr);
   padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   gap: 8px;
   background: var(--panel);
 }
@@ -573,5 +586,21 @@ p {
 .feedback {
   flex-wrap: wrap;
   color: var(--danger);
+}
+
+.package .feedback {
+  margin: 0 var(--row-inset) 8px;
+}
+
+@media (width <= 660px) {
+  .caption {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1px;
+  }
+
+  .caption .muted {
+    margin-left: 0;
+  }
 }
 </style>

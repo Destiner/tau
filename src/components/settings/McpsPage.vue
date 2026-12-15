@@ -19,10 +19,10 @@
     <div
       v-for="server in store.snapshot.value?.servers ?? []"
       :key="server.id"
-      class="server"
+      class="server settings-list"
       :aria-busy="operation(server.id)?.pending || undefined"
     >
-      <div class="row">
+      <div class="settings-row interactive">
         <UiCheckbox
           :id="`${instanceId}-${server.id}`"
           label=""
@@ -51,7 +51,9 @@
                   ? 'stdio'
                   : 'Unknown transport'
             }}
-            · {{ status(server) }}</span
+            <template v-if="server.auth !== 'none'"
+              >· {{ status(server) }}</template
+            ></span
           ></label
         >
         <div class="actions">
@@ -61,7 +63,7 @@
               server.status === 'stored'
                 ? 'Sign Out'
                 : server.status === 'unknown'
-                  ? 'Check State'
+                  ? 'Refresh'
                   : 'Sign In'
             "
             :tooltip="false"
@@ -109,7 +111,7 @@
       >
         <span>{{ operation(server.id)?.error }}</span
         ><UiButton
-          :label="operation(server.id)?.uncertain ? 'Check State' : 'Retry'"
+          :label="operation(server.id)?.uncertain ? 'Refresh' : 'Retry'"
           :tooltip="false"
           :disabled="
             operation(server.id)?.pending ||
@@ -187,7 +189,6 @@ function status(server: SettingsServer): string {
   if (server.auth === 'provider')
     return `${props.store.snapshot.value?.providers.find((provider) => provider.id === server.provider)?.name ?? 'Provider'} account`;
   if (server.auth === 'external') return 'External';
-  if (server.auth === 'none') return 'No sign-in';
   if (server.auth === 'unsupported') return 'Sign-in unavailable';
   return server.status === 'stored'
     ? 'Account'
@@ -256,25 +257,16 @@ defineExpose({ dismiss });
 }
 
 h1 {
-  margin: 0 0 16px;
+  margin: 0 0 13px;
   font-size: var(--text-lg);
   font-weight: 600;
 }
 
-.server {
-  padding: 3px 0;
-}
-
-.row,
 .actions,
 .feedback {
   display: flex;
   align-items: center;
   gap: 12px;
-}
-
-.row {
-  min-height: var(--control-sm);
 }
 
 .identity {
