@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
 import { nextTick, watch, type WatchStopHandle } from 'vue';
 
+import { invoke } from '../../lib/native-transport';
 import { hydrateTranscript } from '../../lib/pi/transcript';
 import { startActionMilestones } from '../../lib/telemetry';
 import {

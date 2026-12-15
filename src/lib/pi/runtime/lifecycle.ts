@@ -1,5 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
-
 import {
   abortAcknowledgeDelay,
   abortProbeTimers,
@@ -29,6 +27,7 @@ import { flushAttachmentDrafts } from '../../attachment-store';
 import { hasAttachmentWork } from '../../attachments';
 import { errorCopy, rpcFailureCopy } from '../../error-copy';
 import isIosTarget from '../../native-target';
+import { invoke } from '../../native-transport';
 import { invokeTraced, startRpcSpan } from '../../telemetry';
 import { PiRpcMethod, PiRpcOutcome } from '../../telemetry/attributes';
 import { TraceContext } from '../../telemetry/trace-context';
