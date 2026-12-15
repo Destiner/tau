@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, realpath } from 'node:fs/promises';
+import { readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 
 import { withDriver, type Driver } from './driver';
@@ -39,7 +39,10 @@ async function enabled(driver: Driver, selector: string): Promise<void> {
   }, `${selector} enabled`);
 }
 
-async function fixtureToggle(driver: Driver): Promise<void> {
+async function fixtureToggle(
+  driver: Driver,
+  action: 'Add' | 'Remove',
+): Promise<void> {
   const { run, expect } = driver;
   await run('click id:settings-models-available');
   await expect('id:settings-search');
@@ -48,6 +51,10 @@ async function fixtureToggle(driver: Driver): Promise<void> {
   // Pi also returns its built-in catalogue. Never toggle its first global row.
   await run('type tau-live');
   await expect('id:settings-search', { value: 'tau-live' });
+  await expect('id:settings-model-0', {
+    label: action + ' Tau Live · tau-replay',
+  });
+  await expect('id:settings-model-1', null);
   await enabled(driver, 'id:settings-model-0');
   await run('click id:settings-model-0');
 }
@@ -92,13 +99,40 @@ await withIsolatedPi(
         enabledModels: models,
       });
       await driver.expect('id:settings-error', null);
+      await driver.expect('id:settings-pending', null);
     };
     const shortlist = async (
       driver: Driver,
-      populated: boolean,
+      models: readonly string[],
     ): Promise<void> => {
       await driver.run('click id:settings-models-shortlist');
-      await driver.expect('id:settings-model-0', populated ? {} : null);
+      if (models.length === 0) {
+        await driver.expect('id:settings-empty');
+      }
+      for (const [index, model] of models.entries()) {
+        const identity =
+          model === fixtureModel
+            ? 'Tau Live · tau-replay'
+            : `${model} · Not in catalogue`;
+        await driver.expect(`id:settings-model-up-${index}`, {
+          label: `Move ${identity} up`,
+          disabled: index === 0 ? true : null,
+        });
+        await driver.expect(`id:settings-model-down-${index}`, {
+          label: `Move ${identity} down`,
+          disabled: index === models.length - 1 ? true : null,
+        });
+        await driver.expect(
+          `id:settings-model-${index}`,
+          model === fixtureModel
+            ? { label: `Remove ${identity}`, disabled: null }
+            : null,
+        );
+      }
+      await driver.expect(`id:settings-model-${models.length}`, null);
+      await driver.expect(`id:settings-model-up-${models.length}`, null);
+      await driver.expect(`id:settings-model-down-${models.length}`, null);
+      await driver.expect('id:settings-models-reset', null);
     };
 
     await withDriver(
@@ -107,17 +141,17 @@ await withIsolatedPi(
         await driver.expect('id:composer', { focused: true });
         await driver.run(`type ${draft}`);
         await openModels(driver);
-        await shortlist(driver, true);
-        await fixtureToggle(driver);
+        await shortlist(driver, [fixtureModel]);
+        await fixtureToggle(driver, 'Remove');
         await persisted(driver, []);
-        await shortlist(driver, false);
-        await fixtureToggle(driver);
+        await shortlist(driver, []);
+        await fixtureToggle(driver, 'Add');
         await persisted(driver, [fixtureModel]);
-        await shortlist(driver, true);
+        await shortlist(driver, [fixtureModel]);
         await closeSettings(driver);
         // A new settings owner must read the saved helper state, not a retained draft.
         await openModels(driver);
-        await shortlist(driver, true);
+        await shortlist(driver, [fixtureModel]);
         await closeSettings(driver);
       },
       60000,
@@ -129,21 +163,11 @@ await withIsolatedPi(
       async (driver) => {
         await driver.expect('id:composer', { value: draft, focused: true });
         await openModels(driver);
-        await shortlist(driver, true);
-        await enabled(driver, 'id:settings-models-reset');
-        await driver.run('click id:settings-models-reset');
-        await driver.expect('id:settings-confirm');
-        await driver.run('key escape');
-        await driver.expect('id:settings-confirm', null);
-        await driver.expect('id:settings-dialog');
-        await persisted(driver, [fixtureModel]);
-        await shortlist(driver, true);
-        await driver.run('click id:settings-models-reset');
-        await driver.expect('id:settings-confirm');
-        await driver.run('click id:settings-confirm');
-        await driver.expect('id:settings-confirm', null);
+        await shortlist(driver, [fixtureModel]);
+        // Removing the final known model is the normal empty-scope flow.
+        await driver.run('click id:settings-model-0');
         await persisted(driver, []);
-        await shortlist(driver, false);
+        await shortlist(driver, []);
         await closeSettings(driver);
       },
       60000,
@@ -154,8 +178,75 @@ await withIsolatedPi(
       async (driver) => {
         await driver.expect('id:composer', { value: draft, focused: true });
         await openModels(driver);
-        await shortlist(driver, false);
+        await shortlist(driver, []);
         await persisted(driver, []);
+        await driver.run('key escape');
+        await driver.expect('id:settings-dialog', null);
+        await driver.expect('id:composer', { value: draft, focused: true });
+      },
+      60000,
+    );
+
+    // All native/Pi processes have exited. Seed only this disposable profile;
+    // external changes must be read by a fresh settings owner, not a live cache.
+    const preserved = ['tau-replay/*', 'tau-replay/tau-live:high', 'tau-live'];
+    assert.equal(
+      await realpath(settingsPath),
+      join(await realpath(agent), 'settings.json'),
+      'Settings fixture must be a direct file inside the isolated agent directory',
+    );
+    const seeded = [...preserved, fixtureModel];
+    const seedPath = join(agent, 'seeded-settings.json');
+    await writeFile(
+      seedPath,
+      JSON.stringify({ ...initial, enabledModels: seeded }),
+      { flag: 'wx', mode: 0o600 },
+    );
+    await rename(seedPath, settingsPath);
+    assert.deepEqual((await readSettings()).enabledModels, seeded);
+
+    let reordered = [...seeded];
+    await withDriver(
+      env,
+      async (driver) => {
+        await driver.expect('id:composer', { value: draft, focused: true });
+        await openModels(driver);
+        await shortlist(driver, reordered);
+        await persisted(driver, reordered);
+
+        // Both directions must work for an unknown rule without normalizing it.
+        await driver.run('click id:settings-model-down-0');
+        reordered = [preserved[1]!, preserved[0]!, preserved[2]!, fixtureModel];
+        await persisted(driver, reordered);
+        await shortlist(driver, reordered);
+        await driver.run('click id:settings-model-up-2');
+        reordered = [preserved[1]!, preserved[2]!, preserved[0]!, fixtureModel];
+        await persisted(driver, reordered);
+        await shortlist(driver, reordered);
+
+        await fixtureToggle(driver, 'Remove');
+        const rulesOnly = reordered.slice(0, -1);
+        await persisted(driver, rulesOnly);
+        await shortlist(driver, rulesOnly);
+        await fixtureToggle(driver, 'Add');
+        await persisted(driver, reordered);
+        await shortlist(driver, reordered);
+        await closeSettings(driver);
+        await openModels(driver);
+        await shortlist(driver, reordered);
+        await persisted(driver, reordered);
+        await closeSettings(driver);
+      },
+      60000,
+    );
+
+    await withDriver(
+      env,
+      async (driver) => {
+        await driver.expect('id:composer', { value: draft, focused: true });
+        await openModels(driver);
+        await shortlist(driver, reordered);
+        await persisted(driver, reordered);
         await driver.run('key escape');
         await driver.expect('id:settings-dialog', null);
         await driver.expect('id:composer', { value: draft, focused: true });
@@ -165,5 +256,5 @@ await withIsolatedPi(
   },
 );
 console.log(
-  'settings real Pi checks passed: save, cancel reset, reset, cold reopen and draft focus',
+  'settings real Pi checks passed: save, last-model removal, preserved rules and aliases, reorder, cold reopen and draft focus',
 );

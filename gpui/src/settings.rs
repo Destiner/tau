@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Role, ScrollHandle, ScrollStrategy,
@@ -69,8 +69,10 @@ struct Stop {
 pub struct SettingsUi {
     input: Entity<InputState>,
     modal: FocusHandle,
+    pub(super) trigger: FocusHandle,
     origin: Option<(String, FocusHandle)>,
     before_confirmation: Option<FocusHandle>,
+    provider_focus: Option<String>,
     token: String,
     handles: HashMap<String, FocusHandle>,
     stops: Vec<Stop>,
@@ -78,6 +80,7 @@ pub struct SettingsUi {
     catalogue_scroll: UniformListScrollHandle,
     sent: u64,
     query: String,
+    expanded: HashSet<String>,
 }
 
 impl SettingsUi {
@@ -105,8 +108,10 @@ impl SettingsUi {
         Self {
             input,
             modal: cx.focus_handle(),
+            trigger: cx.focus_handle(),
             origin: None,
             before_confirmation: None,
+            provider_focus: None,
             token: String::new(),
             handles: HashMap::new(),
             stops: Vec::new(),
@@ -114,6 +119,7 @@ impl SettingsUi {
             catalogue_scroll: UniformListScrollHandle::new(),
             sent: 0,
             query: String::new(),
+            expanded: HashSet::new(),
         }
     }
 
@@ -168,8 +174,8 @@ impl Tau {
         self.settings_open() && self.settings_ui.input.read(cx).is_composing()
     }
 
-    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host.is_none()
+    pub(super) fn settings_available(&self) -> bool {
+        !(self.host.is_none()
             || self.quit_dispatch_pending()
             || self.feature_modal()
             || self.quit_open()
@@ -178,8 +184,11 @@ impl Tau {
             || self.pending_navigation > self.view.ack
             || self.view.projects_disabled
             || self.view.prompt.is_some()
-            || self.header_ui.renaming()
-        {
+            || self.header_ui.renaming())
+    }
+
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings_available() {
             return;
         }
         self.settings_ui.origin = window
@@ -226,12 +235,7 @@ impl Tau {
         self.dispatch(Action::Settings(action), cx);
     }
 
-    fn settings_send(
-        &mut self,
-        action: SettingsAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn settings_send(&mut self, action: SettingsAction, cx: &mut Context<Self>) {
         let state = &self.view.settings;
         if !self.settings_open()
             || self.quit_open()
@@ -245,7 +249,7 @@ impl Tau {
         match &state.confirmation {
             Some(choice)
                 if action.verb == "confirm" && action.value.as_ref() == Some(&choice.token) => {}
-            Some(_) if matches!(action.verb, "cancel" | "escape") => {}
+            Some(_) if matches!(action.verb, "cancel" | "escape" | "close") => {}
             Some(_) => return,
             None if matches!(action.verb, "cancel" | "confirm") => return,
             None => {}
@@ -254,10 +258,9 @@ impl Tau {
             if action.page == state.page {
                 return;
             }
-            self.settings_ui.query.clear();
-            self.settings_ui
-                .input
-                .update(cx, |field, cx| field.set_value("", window, cx));
+            // A next-frame callback can run before the host acknowledges navigation.
+            self.settings_ui.provider_focus = (action.page == "providers" && !action.id.is_empty())
+                .then(|| format!("provider:{}", action.id));
         }
         if matches!(
             action.verb,
@@ -298,7 +301,9 @@ impl Tau {
                     if let Some((_, focus)) = origin.filter(|(target, focus)| {
                         *target == this.view.target
                             && *focus != this.root_focus
-                            && focus.is_rendered(window)
+                            && (focus.is_rendered(window)
+                                || (*focus == this.settings_ui.trigger
+                                    && this.settings_available()))
                             && (this.view.can_draft
                                 || *focus != this.editor.read(cx).focus_handle(cx))
                     }) {
@@ -318,28 +323,20 @@ impl Tau {
             ui.catalogue_scroll = UniformListScrollHandle::new();
             ui.handles.clear();
             ui.stops.clear();
-            ui.query = state.query.clone();
+            ui.expanded.clear();
+            ui.provider_focus = None;
         }
         if opening || state.page != self.view.settings.page {
+            ui.query = state.query.clone();
+            ui.scroll = ScrollHandle::new();
             let label = format!("Search {}", state.title());
             ui.input.update(cx, |field, cx| {
                 field.set_accessibility(
                     InputAccessibility::new(Some(Role::TextInput)).with_label(Some(label.into())),
                 );
-                field.set_placeholder(
-                    if state.page == "models" {
-                        "Search provider, model, or ID"
-                    } else {
-                        "Search packages"
-                    },
-                    window,
-                    cx,
-                );
-                // The editor owns the live query. In particular, never echo a host frame
-                // over text delivered in the same input batch as a page change.
-                if opening {
-                    field.set_value(state.query.clone(), window, cx);
-                }
+                field.set_placeholder(state.search_placeholder(), window, cx);
+                // Only change pages here: ordinary view acknowledgments must not replace live edits.
+                field.set_value(state.query.clone(), window, cx);
             });
         }
         if !allowed {
@@ -347,6 +344,16 @@ impl Tau {
         }
         if state.confirmation.is_some() && (opening || self.view.settings.confirmation.is_none()) {
             ui.before_confirmation = window.focused(cx);
+            if let Some(choice) = &state.confirmation {
+                let row = match choice.kind.as_str() {
+                    "provider-logout" => state.providers.iter().position(|p| p.id == choice.id),
+                    "mcp-logout" => state.servers.iter().position(|s| s.id == choice.id),
+                    _ => None,
+                };
+                if let Some(row) = row {
+                    ui.scroll.scroll_to_item(row);
+                }
+            }
             ui.handle("cancel", cx).focus(window, cx);
         } else if state.confirmation.is_none() && self.view.settings.confirmation.is_some() {
             if let Some(focus) = ui.before_confirmation.take() {
@@ -380,7 +387,7 @@ impl Tau {
         let plain = key.modifiers.number_of_modifiers() == 0;
         match name {
             "escape" if !event.is_held => {
-                self.settings_send(state.action(&self.view.target, "escape"), window, cx)
+                self.settings_send(state.action(&self.view.target, "escape"), cx)
             }
             "tab" if !ui.stops.is_empty() => {
                 let n = ui.stops.len();
@@ -405,7 +412,7 @@ impl Tau {
                     self.settings_ui
                         .handle(&format!("models-{tab}"), cx)
                         .focus(window, cx);
-                    self.settings_send(action, window, cx);
+                    self.settings_send(action, cx);
                 }
             }
             "down" | "up" | "home" | "end"
@@ -413,7 +420,6 @@ impl Tau {
                     && state.page == "models"
                     && state.models_tab == "available"
                     && !state.models_locked
-                    && !state.pending
                     && !state.loading
                     && ui.sent <= self.view.ack
                     && (current.starts_with("catalogue-model:")
@@ -454,7 +460,7 @@ impl Tau {
                     "f7" => "fixture-write-failure",
                     _ => "fixture-opaque",
                 };
-                self.settings_send(state.action(&self.view.target, verb), window, cx);
+                self.settings_send(state.action(&self.view.target, verb), cx);
             }
             "escape" | "enter" | "space" if event.is_held && current != "search" => {}
             _ => return true,

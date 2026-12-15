@@ -38,7 +38,7 @@ pub fn icon(data: &[u8], size: f32, color: u32) -> Svg {
 }
 
 // CSS color-mix(in srgb, …) interpolates premultiplied alpha.
-fn mix(first: Rgba, second: Rgba, first_weight: f32) -> Rgba {
+pub(super) fn mix(first: Rgba, second: Rgba, first_weight: f32) -> Rgba {
     let a = first.a * first_weight;
     let b = second.a * (1. - first_weight);
     let alpha = a + b;

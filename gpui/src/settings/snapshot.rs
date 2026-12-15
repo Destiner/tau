@@ -18,13 +18,13 @@ pub struct SettingsView {
     pub query: String,
     pub models_tab: String,
     pub dirty: bool,
-    pub opaque: bool,
+    pub duplicates: bool,
     pub models_locked: bool,
     pub can_save: bool,
     pub capability_errors: CapabilityErrors,
     pub confirmation: Option<Confirmation>,
     pub operations: HashMap<String, Operation>,
-    pub provider_options: Vec<ProviderOption>,
+    pub can_update_all: bool,
     pub providers: Vec<Provider>,
     pub models: Vec<Model>,
     pub shortlist: Vec<Model>,
@@ -54,6 +54,14 @@ impl SettingsView {
             "mcps" => "MCPs",
             "packages" => "Packages",
             _ => "Providers",
+        }
+    }
+
+    pub(super) fn search_placeholder(&self) -> &'static str {
+        if self.page == "models" {
+            "Search provider, model, or ID"
+        } else {
+            "Search packages"
         }
     }
 
@@ -92,6 +100,14 @@ pub struct Confirmation {
     pub id: String,
     pub label: String,
     pub token: String,
+    pub sources: Vec<AffectedSource>,
+    pub warning: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct AffectedSource {
+    pub source: String,
+    pub extensions: Vec<String>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -104,16 +120,12 @@ pub struct Operation {
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct ProviderOption {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Clone, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
 pub struct Provider {
     pub id: String,
     pub name: String,
+    pub configured: bool,
+    pub offers_api_key: bool,
+    pub login_label: String,
     pub status: String,
     pub can_login: bool,
     pub can_logout: bool,
@@ -126,6 +138,7 @@ pub struct Model {
     pub name: String,
     pub provider: String,
     pub selected: bool,
+    pub known: bool,
     pub can_move_up: bool,
     pub can_move_down: bool,
 }
@@ -135,7 +148,9 @@ pub struct Model {
 pub struct Server {
     pub id: String,
     pub name: String,
-    pub transport: String,
+    pub detail: String,
+    pub auth: String,
+    pub provider: String,
     pub enabled: bool,
     pub status: String,
     pub can_toggle: bool,
@@ -146,13 +161,17 @@ pub struct Server {
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Package {
+    pub key: String,
     pub id: String,
     pub name: String,
-    pub version: String,
-    pub pinned: bool,
-    pub can_update: bool,
-    pub can_remove: bool,
-    pub extensions: Vec<Extension>,
+    pub summary: String,
+    pub source: String,
+    pub count: usize,
+    pub standalone: bool,
+    pub updatable: bool,
+    pub disabled: bool,
+    pub feedback: bool,
+    pub extension: Option<Extension>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -161,5 +180,4 @@ pub struct Extension {
     pub id: String,
     pub name: String,
     pub enabled: bool,
-    pub can_toggle: bool,
 }

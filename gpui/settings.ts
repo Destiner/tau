@@ -1,4 +1,4 @@
-import { computed, ref, watch, type ComputedRef } from 'vue';
+import { computed, ref, shallowRef, watch, type ComputedRef } from 'vue';
 
 import { applyLocalModelScope } from '../src/composables/state';
 import { useAgentSettings } from '../src/composables/useAgentSettings';
@@ -7,8 +7,18 @@ import {
   type SettingsMutation,
   type SettingsService,
 } from '../src/lib/agent-settings/service';
+import type { SettingsPackage } from '../src/lib/agent-settings/types';
 import { invalidateLocalSettingsResources } from '../src/lib/pi/settings-invalidation';
 
+import {
+  projectPackage,
+  sameSource,
+  sourcePrompt,
+  standalone,
+  updatable,
+  type PackageRow,
+  type SourceAction,
+} from './settings/packages';
 import { createSandboxSettings } from './settings/sandbox';
 
 type SettingsPage = 'providers' | 'models' | 'mcps' | 'packages';
@@ -24,7 +34,8 @@ type SettingsVerb =
   | 'model-up'
   | 'model-down'
   | 'models-save'
-  | 'models-reset'
+  | 'package-update-all'
+  | 'retry'
   | 'refresh'
   | 'confirm'
   | 'cancel'
@@ -57,13 +68,14 @@ interface OperationView {
 interface Confirmation {
   kind:
     | 'close'
-    | 'reset'
     | 'provider-logout'
     | 'mcp-logout'
     | 'package-remove'
     | 'package-update';
   id: string;
   label: string;
+  sources?: ReturnType<typeof sourcePrompt>['sources'];
+  warning?: string;
   token: string;
 }
 interface SettingsView {
@@ -79,7 +91,7 @@ interface SettingsView {
   providerFilter: string;
   modelsTab: 'shortlist' | 'available';
   dirty: boolean;
-  opaque: boolean;
+  duplicates: boolean;
   modelsLocked: boolean;
   canSave: boolean;
   capabilityErrors: {
@@ -94,10 +106,12 @@ interface SettingsView {
     id: string;
     name: string;
     status: string;
+    configured: boolean;
+    offersApiKey: boolean;
+    loginLabel: string;
     canLogin: boolean;
     canLogout: boolean;
   }[];
-  providerOptions: { id: string; name: string }[];
   models: {
     id: string;
     name: string;
@@ -105,39 +119,23 @@ interface SettingsView {
     selected: boolean;
     canMoveUp: boolean;
     canMoveDown: boolean;
+    known: boolean;
   }[];
-  shortlist: {
-    id: string;
-    name: string;
-    provider: string;
-    selected: boolean;
-    canMoveUp: boolean;
-    canMoveDown: boolean;
-  }[];
+  shortlist: SettingsView['models'];
   servers: {
     id: string;
     name: string;
-    transport: string;
+    detail: string;
+    auth: string;
+    provider: string;
     enabled: boolean;
     status: string;
     canToggle: boolean;
     canLogin: boolean;
     canLogout: boolean;
   }[];
-  packages: {
-    id: string;
-    name: string;
-    version: string;
-    pinned: boolean;
-    canUpdate: boolean;
-    canRemove: boolean;
-    extensions: {
-      id: string;
-      name: string;
-      enabled: boolean;
-      canToggle: boolean;
-    }[];
-  }[];
+  packages: PackageRow[];
+  canUpdateAll: boolean;
   sandboxControls: boolean;
 }
 const pages: SettingsPage[] = ['providers', 'models', 'mcps', 'packages'];
@@ -181,13 +179,24 @@ function createSettingsController(
   const open = ref(false);
   const token = ref('');
   const page = ref<SettingsPage>('providers');
-  const query = ref('');
+  const modelQuery = ref('');
+  const packageQuery = ref('');
+  const query = computed(() =>
+    page.value === 'packages'
+      ? packageQuery.value
+      : page.value === 'models'
+        ? modelQuery.value
+        : '',
+  );
+  const retries = new Map<string, SettingsMutation>();
+  let sources: SettingsPackage[] = [];
+  const updating = ref(false);
   const providerFilter = ref('');
   const modelsTab = ref<'shortlist' | 'available'>('shortlist');
   const saved = ref<string[]>([]);
   const draft = ref<string[]>([]);
   const draftTarget = ref('');
-  const confirmation = ref<Confirmation | null>(null);
+  const confirmation = shallowRef<Confirmation | null>(null);
   function confirm(choice: Omit<Confirmation, 'token'>): void {
     confirmation.value = { ...choice, token: String(++nextToken) };
   }
@@ -199,19 +208,17 @@ function createSettingsController(
   const dirty = computed(
     () => JSON.stringify(saved.value) !== JSON.stringify(draft.value),
   );
-  const opaque = computed(() => {
-    const keys = new Set(
-      store.snapshot.value?.models.map((item) => item.key) ?? [],
-    );
-    return (
-      new Set(draft.value).size !== draft.value.length ||
-      draft.value.some((key) => !keys.has(key))
-    );
-  });
+  const duplicates = computed(
+    () => new Set(draft.value).size !== draft.value.length,
+  );
+  const catalogue = computed(
+    () => new Map(store.snapshot.value?.models.map((item) => [item.key, item])),
+  );
   const pending = computed(
     () =>
       saving.value ||
       checking.value ||
+      updating.value ||
       Object.values(store.operations).some((item) => item.pending),
   );
   const blocked = computed(
@@ -222,10 +229,11 @@ function createSettingsController(
       !!store.snapshot.value.errors.models ||
       !!store.snapshot.value.errors.scope ||
       store.snapshot.value.targetId !== draftTarget.value ||
-      !!store.operations.models?.uncertain ||
+      Object.values(store.operations).some((item) => item.uncertain) ||
+      (pending.value && !saving.value) ||
       checking.value,
   );
-  const locked = computed(() => blocked.value || opaque.value);
+  const locked = computed(() => blocked.value || duplicates.value);
   const stop = watch(
     store.snapshot,
     (snapshot) => {
@@ -234,7 +242,8 @@ function createSettingsController(
         saving.value ||
         checking.value ||
         dirty.value ||
-        failed.value
+        failed.value ||
+        store.operations.models?.uncertain
       )
         return;
       saved.value = [...snapshot.enabledModels];
@@ -250,26 +259,29 @@ function createSettingsController(
     !!store.snapshot.value &&
     !store.loading.value &&
     !store.error.value &&
+    store.snapshot.value.targetId === draftTarget.value &&
     !store.snapshot.value.errors[section] &&
     !pending.value &&
     !Object.values(store.operations).some((item) => item.uncertain);
   const view = computed<SettingsView>(() => {
     const snapshot = store.snapshot.value;
+    const selected = new Set(draft.value);
     const model = (id: string, index = -1): SettingsView['models'][number] => {
-      const item = snapshot?.models.find((item) => item.key === id);
+      const item = catalogue.value.get(id);
       return {
         id,
         name: item?.name ?? id,
-        provider: item?.provider ?? 'Preserved rule',
-        selected: draft.value.includes(id),
-        canMoveUp: !locked.value && !saving.value && index > 0,
+        provider: item?.provider ?? 'Not in catalogue',
+        known: !!item,
+        selected: selected.has(id),
+        canMoveUp: !locked.value && index > 0,
         canMoveDown:
-          !locked.value &&
-          !saving.value &&
-          index >= 0 &&
-          index + 1 < draft.value.length,
+          !locked.value && index >= 0 && index + 1 < draft.value.length,
       };
     };
+    const manageProviders = available('providers');
+    const manageServers = available('mcp');
+    const managePackages = available('packages');
     return {
       open: open.value,
       token: token.value,
@@ -287,22 +299,20 @@ function createSettingsController(
       providerFilter: providerFilter.value,
       modelsTab: modelsTab.value,
       dirty: dirty.value,
-      opaque: opaque.value,
-      modelsLocked: locked.value || saving.value,
+      duplicates: duplicates.value,
+      modelsLocked: locked.value,
       canSave: dirty.value && !locked.value && !pending.value,
       capabilityErrors: {
         providers: snapshot?.errors.providers
-          ? 'Providers could not be read. Check State to retry.'
+          ? 'Provider connections could not be read.'
           : '',
         models:
           snapshot?.errors.models || snapshot?.errors.scope
-            ? 'Models could not be read. Check State before editing.'
+            ? 'Models could not be read. Check the saved state before editing.'
             : '',
-        mcps: snapshot?.errors.mcp
-          ? 'Servers could not be read. Check State to retry.'
-          : '',
+        mcps: snapshot?.errors.mcp ? 'MCP servers could not be read.' : '',
         packages: snapshot?.errors.packages
-          ? 'Packages could not be read. Check State to retry.'
+          ? 'Packages could not be read.'
           : '',
       },
       confirmation: confirmation.value,
@@ -312,66 +322,97 @@ function createSettingsController(
           { ...value },
         ]),
       ),
-      providerOptions: (snapshot?.providers ?? []).map(({ id, name }) => ({
-        id,
-        name,
-      })),
       providers: (snapshot?.providers ?? [])
-        .filter((item) => matches(item.id, item.name))
-        .map((item) => ({
-          id: item.id,
-          name: item.name,
-          status: item.status,
-          canLogin:
-            available('providers') &&
-            item.status === 'none' &&
-            item.methods.some((method) => method.kind === 'oauth'),
-          canLogout:
-            available('providers') &&
-            (item.status === 'oauth' || item.status === 'apiKey'),
-        })),
+        .map((item) => {
+          const oauth = item.methods.find((method) => method.kind === 'oauth');
+          return {
+            id: item.id,
+            name: item.name,
+            status: item.status,
+            configured: item.status !== 'none' && item.status !== 'unknown',
+            offersApiKey:
+              item.status !== 'oauth' &&
+              item.status !== 'apiKey' &&
+              item.methods.some((method) => method.kind === 'apiKey'),
+            loginLabel: item.status === 'external' ? '' : (oauth?.label ?? ''),
+            canLogin:
+              manageProviders &&
+              (item.status === 'none' || item.status === 'unknown') &&
+              !!oauth,
+            canLogout:
+              manageProviders &&
+              (item.status === 'oauth' || item.status === 'apiKey'),
+          };
+        })
+        .sort((a, b) => Number(b.configured) - Number(a.configured)),
       models: (snapshot?.models ?? [])
         .filter(
           (item) =>
             (!providerFilter.value || item.provider === providerFilter.value) &&
-            matches(item.name, item.id, item.provider),
+            matches(item.name, item.provider, item.id, item.key),
         )
         .map((item) => model(item.key)),
       shortlist: draft.value.map((id, index) => model(id, index)),
-      servers: (snapshot?.servers ?? [])
-        .filter((item) => matches(item.id, item.name))
-        .map((item) => ({
+      servers: (snapshot?.servers ?? []).map((item) => {
+        const transport =
+          item.transport === 'http'
+            ? 'HTTP'
+            : item.transport === 'stdio'
+              ? 'stdio'
+              : 'Unknown transport';
+        const status =
+          item.auth === 'none'
+            ? ''
+            : item.auth === 'provider'
+              ? (snapshot?.providers.find((p) => p.id === item.provider)
+                  ?.name ?? 'Provider') + ' account'
+              : item.auth === 'external'
+                ? 'External'
+                : item.auth === 'unsupported'
+                  ? 'Sign-in unavailable'
+                  : item.status === 'stored'
+                    ? 'Account'
+                    : item.status === 'unknown'
+                      ? 'Unknown'
+                      : 'Not signed in';
+        const key = 'mcp:' + item.id;
+        const pendingRequest = store.operations[key]?.pending
+          ? retries.get(key)
+          : undefined;
+        return {
           id: item.id,
           name: item.name,
-          transport: item.transport,
-          enabled: item.enabled,
+          detail: [transport, status].filter(Boolean).join(' · '),
+          auth: item.auth,
+          provider: item.provider ?? '',
           status: item.status,
-          canToggle: available('mcp'),
+          enabled:
+            pendingRequest?.kind === 'setMcpEnabled'
+              ? pendingRequest.enabled
+              : item.enabled,
+          canToggle: manageServers,
           canLogin:
-            available('mcp') && item.auth === 'oauth' && item.status === 'none',
+            manageServers && item.auth === 'oauth' && item.status === 'none',
           canLogout:
-            available('mcp') &&
-            item.auth === 'oauth' &&
-            item.status === 'stored',
-        })),
-      packages: (snapshot?.packages ?? [])
-        .filter((item) => matches(item.id, item.name))
-        .map((item) => ({
-          id: item.id,
-          name: item.name,
-          version: item.version ?? '',
-          pinned: item.pinned,
-          canUpdate:
-            available('packages') &&
-            item.installed &&
-            !item.pinned &&
-            item.kind !== 'local',
-          canRemove: available('packages') && item.kind !== 'local',
-          extensions: item.extensions.map((extension) => ({
-            ...extension,
-            canToggle: available('packages') && item.installed,
-          })),
-        })),
+            manageServers && item.auth === 'oauth' && item.status === 'stored',
+        };
+      }),
+      packages: (snapshot?.packages ?? []).flatMap((item) => {
+        const key = 'package:' + item.id;
+        const op = store.operations[key];
+        const request = retries.get(key);
+        const toggle = request?.kind === 'setExtension' ? request : undefined;
+        return projectPackage(
+          item,
+          packageQuery.value,
+          !managePackages,
+          op?.error || op?.uncertain ? (toggle?.extension ?? '') : undefined,
+          op?.pending && toggle
+            ? { id: toggle.extension, enabled: toggle.enabled }
+            : undefined,
+        );
+      }),
+      canUpdateAll: managePackages && !!snapshot?.packages.some(updatable),
       sandboxControls: !native,
     };
   });
@@ -379,23 +420,32 @@ function createSettingsController(
     open.value = false;
     token.value = '';
     confirmation.value = null;
+    retries.clear();
+    sources = [];
+    updating.value = false;
     store.close();
   }
   async function save(): Promise<void> {
     if (!view.value.canSave) return;
     const opening = token.value;
-    const submitted = [...draft.value];
-    saving.value = true;
-    failed.value = false;
-    const ok = await store.mutate('models', {
-      kind: 'setModels',
-      models: submitted,
-    });
-    if (token.value !== opening || !open.value) return;
-    saving.value = false;
-    failed.value = !ok;
-    if (ok && store.snapshot.value?.targetId === draftTarget.value)
+    // Keep edits optimistic while a previous write is outstanding. Resolve the
+    // latest order only after Pi confirms the preceding revision.
+    do {
+      const submitted = [...draft.value];
+      saving.value = true;
+      failed.value = false;
+      const ok = await store.mutate('models', {
+        kind: 'setModels',
+        models: submitted,
+      });
+      if (token.value !== opening || !open.value) return;
+      saving.value = false;
+      if (!ok || store.snapshot.value?.targetId !== draftTarget.value) {
+        failed.value = true;
+        return;
+      }
       saved.value = submitted;
+    } while (view.value.canSave);
   }
   async function refresh(): Promise<void> {
     if (pending.value || store.loading.value) return;
@@ -422,6 +472,7 @@ function createSettingsController(
   async function mutate(key: string, request: SettingsMutation): Promise<void> {
     if (native || pending.value || store.loading.value || store.error.value)
       return;
+    retries.set(key, request);
     await store.mutate(key, request);
   }
   async function dispatch(action: SettingsAction): Promise<void> {
@@ -433,7 +484,8 @@ function createSettingsController(
       token.value = String(++nextToken);
       open.value = true;
       page.value = 'providers';
-      query.value = '';
+      modelQuery.value = '';
+      packageQuery.value = '';
       providerFilter.value = '';
       modelsTab.value = 'shortlist';
       saved.value = [];
@@ -454,9 +506,10 @@ function createSettingsController(
     }
     if (!open.value || action.token !== token.value) return;
     const id = action.id ?? '';
-    if (confirmation.value) {
+    if (confirmation.value && action.verb !== 'close') {
       if (action.verb === 'cancel' || action.verb === 'escape') {
         confirmation.value = null;
+        sources = [];
         return;
       }
       if (
@@ -470,10 +523,11 @@ function createSettingsController(
         finishClose();
         return;
       }
-      if (choice.kind === 'reset') {
-        if (blocked.value || pending.value) return;
-        draft.value = [];
-        await save();
+      if (
+        choice.kind === 'package-update' ||
+        choice.kind === 'package-remove'
+      ) {
+        await applySources(choice.kind, action.target);
         return;
       }
       // Revalidate IDs and capability flags after the confirmation, never trust its earlier row.
@@ -498,11 +552,13 @@ function createSettingsController(
       case 'page':
         if (action.page && pages.includes(action.page)) {
           page.value = action.page;
-          query.value = '';
         }
         return;
       case 'search':
-        query.value = (action.value ?? '').slice(0, 512);
+        if (page.value === 'models')
+          modelQuery.value = (action.value ?? '').slice(0, 512);
+        if (page.value === 'packages')
+          packageQuery.value = (action.value ?? '').slice(0, 512);
         return;
       case 'provider-filter':
         if (
@@ -523,23 +579,21 @@ function createSettingsController(
       case 'models-save':
         await save();
         return;
-      case 'models-reset':
-        if (!blocked.value && !pending.value)
-          confirm({
-            kind: 'reset',
-            id: '',
-            label: opaque.value
-              ? 'Remove preserved rules and use all available models?'
-              : 'Clear the shortlist and use all available models?',
-          });
+      case 'package-update':
+      case 'package-update-all':
+      case 'package-remove':
+        askSources(action.verb, id);
+        return;
+      case 'retry':
+        await retry(id);
         return;
       case 'model-toggle':
       case 'model-up':
       case 'model-down': {
         if (
           locked.value ||
-          pending.value ||
-          !store.snapshot.value?.models.some((item) => item.key === id)
+          !id ||
+          (action.verb === 'model-toggle' && !catalogue.value.has(id))
         )
           return;
         const index = draft.value.indexOf(id);
@@ -593,35 +647,18 @@ function createSettingsController(
     if (!snapshot) return;
     const provider = view.value.providers.find((item) => item.id === id);
     const server = view.value.servers.find((item) => item.id === id);
-    const pkg = view.value.packages.find((item) => item.id === id);
+
     // These destructive actions require a top-layer confirmation on their first invocation.
-    if (
-      [
-        'provider-logout',
-        'mcp-logout',
-        'package-remove',
-        'package-update',
-      ].includes(verb) &&
-      !confirmed
-    ) {
-      const allowed =
-        verb === 'provider-logout'
-          ? provider?.canLogout
-          : verb === 'mcp-logout'
-            ? server?.canLogout
-            : verb === 'package-remove'
-              ? pkg?.canRemove
-              : pkg?.canUpdate;
-      if (!allowed) return;
+    if (!confirmed && (verb === 'provider-logout' || verb === 'mcp-logout')) {
+      const isProvider = verb === 'provider-logout';
+      if (!(isProvider ? provider?.canLogout : server?.canLogout)) return;
       confirm({
-        kind: verb as Confirmation['kind'],
+        kind: verb,
         id,
         label:
-          verb === 'package-update'
-            ? 'Update this package?'
-            : verb === 'package-remove'
-              ? 'Remove this package?'
-              : 'Disconnect this account?',
+          isProvider && provider?.status === 'apiKey'
+            ? 'Remove API key?'
+            : 'Sign out?',
       });
       return;
     }
@@ -667,13 +704,16 @@ function createSettingsController(
           await mutate(`mcp:${id}`, { kind: 'mcpLogout', server: id });
         return;
       case 'extension-toggle': {
+        const pkg = snapshot.packages.find((item) => item.id === id);
         const extension = pkg?.extensions.find((item) => item.id === value);
         if (
-          extension?.canToggle &&
+          available('packages') &&
+          pkg?.installed &&
+          extension &&
           typeof enabled === 'boolean' &&
           enabled !== extension.enabled
         )
-          await mutate(`package:${id}`, {
+          await mutate('package:' + id, {
             kind: 'setExtension',
             package: id,
             extension: extension.id,
@@ -681,17 +721,106 @@ function createSettingsController(
           });
         return;
       }
-      case 'package-update':
-        if (pkg?.canUpdate)
-          await mutate(`package:${id}`, {
-            kind: 'updatePackages',
-            packages: [id],
-          });
-        return;
-      case 'package-remove':
-        if (pkg?.canRemove)
-          await mutate(`package:${id}`, { kind: 'removePackage', package: id });
-        return;
+    }
+  }
+  function askSources(
+    verb: SourceAction | 'package-update-all',
+    id: string,
+  ): void {
+    if (!available('packages')) return;
+    const kind = verb === 'package-update-all' ? 'package-update' : verb;
+    sources = (store.snapshot.value?.packages ?? []).filter(
+      (item) =>
+        (verb === 'package-update-all' || item.id === id) &&
+        (kind === 'package-update' ? updatable(item) : !standalone(item)),
+    );
+    if (!sources.length) return;
+    confirm({ kind, id, ...sourcePrompt(kind, sources) });
+  }
+  async function applySources(
+    kind: SourceAction,
+    target: string,
+  ): Promise<void> {
+    if (!available('packages')) return;
+    const opening = token.value;
+    const items = sources;
+    const settingsTarget = draftTarget.value;
+    sources = [];
+    updating.value = true;
+    try {
+      // Never replay an earlier success when a later source needs a retry.
+      for (const before of items) {
+        const snapshot = store.snapshot.value;
+        if (
+          !snapshot ||
+          snapshot.targetId !== settingsTarget ||
+          !open.value ||
+          token.value !== opening ||
+          target !== currentTarget() ||
+          snapshot.errors.packages ||
+          store.error.value ||
+          Object.values(store.operations).some((item) => item.uncertain)
+        )
+          break;
+        const item = snapshot.packages.find((item) => item.id === before.id);
+        if (
+          !item ||
+          !sameSource(before, item) ||
+          (kind === 'package-update' ? !updatable(item) : standalone(item))
+        )
+          continue;
+        const key = 'package:' + item.id;
+        const request: SettingsMutation =
+          kind === 'package-update'
+            ? { kind: 'updatePackages', packages: [item.id] }
+            : { kind: 'removePackage', package: item.id };
+        retries.set(key, request);
+        await store.mutate(key, request);
+      }
+    } finally {
+      if (token.value === opening) updating.value = false;
+    }
+  }
+  async function retry(key: string): Promise<void> {
+    if (
+      native ||
+      pending.value ||
+      !store.operations[key]?.error ||
+      store.operations[key]?.uncertain
+    )
+      return;
+    const request = retries.get(key);
+    if (!request) return;
+    switch (request.kind) {
+      case 'updatePackages':
+        askSources('package-update', request.packages[0] ?? '');
+        break;
+      case 'removePackage':
+        askSources('package-remove', request.package);
+        break;
+      case 'setExtension':
+        await perform(
+          'extension-toggle',
+          request.package,
+          request.extension,
+          request.enabled,
+        );
+        break;
+      case 'providerLogin':
+        await perform('provider-login', request.provider);
+        break;
+      case 'providerLogout':
+        await perform('provider-logout', request.provider);
+        break;
+      case 'setMcpEnabled':
+        await perform('mcp-toggle', request.server, undefined, request.enabled);
+        break;
+      case 'mcpLogin':
+        await perform('mcp-login', request.server);
+        break;
+      case 'mcpLogout':
+        await perform('mcp-logout', request.server);
+        break;
     }
   }
   function dispose(): void {

@@ -16,7 +16,10 @@ function settingsFixture(): SettingsSnapshot {
         id: 'sample',
         name: 'Sample AI',
         status: 'none',
-        methods: [{ id: 'account', label: 'Sign In', kind: 'oauth' }],
+        methods: [
+          { id: 'key', label: 'API Key', kind: 'apiKey' },
+          { id: 'account', label: 'Sign In', kind: 'oauth' },
+        ],
       },
       {
         id: 'external',
@@ -46,7 +49,16 @@ function settingsFixture(): SettingsSnapshot {
         name: 'Local Tools',
         transport: 'stdio',
         enabled: false,
-        auth: 'unsupported',
+        auth: 'none',
+        status: 'none',
+      },
+      {
+        id: 'account',
+        name: 'Account Tools',
+        transport: 'http',
+        enabled: true,
+        auth: 'provider',
+        provider: 'sample',
         status: 'none',
       },
     ],
@@ -59,7 +71,10 @@ function settingsFixture(): SettingsSnapshot {
         kind: 'npm',
         installed: true,
         pinned: false,
-        extensions: [{ id: 'review', name: 'Review', enabled: true }],
+        extensions: [
+          { id: 'review', name: 'extensions/Review/index.ts', enabled: true },
+          { id: 'tasks', name: 'extensions/tasks/index.ts', enabled: true },
+        ],
       },
       {
         id: 'pinned',
@@ -70,6 +85,32 @@ function settingsFixture(): SettingsSnapshot {
         installed: true,
         pinned: true,
         extensions: [],
+      },
+      {
+        id: 'extras',
+        name: 'tools',
+        source: 'git:github.com/example/tools',
+        kind: 'git',
+        installed: true,
+        pinned: false,
+        extensions: [
+          {
+            id: 'aliases',
+            name: 'extensions/aliases/index.ts',
+            enabled: false,
+          },
+        ],
+      },
+      {
+        id: 'global',
+        name: 'Global extensions',
+        source: 'global:extensions',
+        kind: 'local',
+        installed: true,
+        pinned: false,
+        extensions: [
+          { id: 'review', name: 'extensions/aliases.ts', enabled: true },
+        ],
       },
     ],
   };
@@ -197,7 +238,7 @@ function createSandboxSettings(): {
       failWrite = true;
     },
     opaque: (): void => {
-      snapshot.enabledModels = ['sample/*:high'];
+      snapshot.enabledModels = ['sample/*:high', 'saved-alias'];
       snapshot.revision = String(Number(snapshot.revision) + 1);
     },
   };

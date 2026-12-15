@@ -96,6 +96,7 @@ impl Render for Tau {
                                 .window_control_area(WindowControlArea::Drag),
                         )
                         .child(self.open_project_button(theme, window, cx))
+                        .child(self.settings_button(theme, true, window, cx))
                         .child(self.commands_button(theme, window, cx)),
                 )
                 .child(

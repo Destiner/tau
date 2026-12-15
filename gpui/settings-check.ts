@@ -30,6 +30,10 @@ async function sandboxChecks(): Promise<void> {
   await action(controller, 'open');
   assert.equal(controller.view.value.open, true);
   assert.equal(controller.view.value.shortlist.length, 2);
+  assert.deepEqual(
+    controller.view.value.providers.map(({ id }) => id),
+    ['external', 'sample'],
+  );
   const oldToken = controller.view.value.token;
   const before = controller.view.value.shortlist.map((item) => item.id);
   await action(controller, 'model-toggle', {
@@ -58,6 +62,7 @@ async function sandboxChecks(): Promise<void> {
   assert.equal(controller.view.value.dirty, false);
   await action(controller, 'model-up', { id: 'sample/model-2' });
   assert.equal(controller.view.value.shortlist[1]?.id, 'sample/model-2');
+  await action(controller, 'page', { page: 'models' });
   await action(controller, 'provider-filter', { value: 'sample' });
   await action(controller, 'search', { value: 'Model 03' });
   assert.deepEqual(
@@ -66,16 +71,22 @@ async function sandboxChecks(): Promise<void> {
   );
   await action(controller, 'search', { value: '' });
   await action(controller, 'fixture-opaque');
-  assert.equal(controller.view.value.opaque, true);
+  assert.equal(controller.view.value.modelsLocked, false);
+  const order = (): string[] =>
+    controller.view.value.shortlist.map(({ id }) => id);
+  const original = order();
+  assert(original.includes('sample/*:high'));
+  await action(controller, 'model-toggle', { id: 'sample/*:high' });
+  assert.deepEqual(order(), original);
   await action(controller, 'model-toggle', { id: 'sample/model-2' });
-  assert.equal(controller.view.value.shortlist[0]?.id, 'sample/*:high');
-  await action(controller, 'models-reset');
-  assert.equal(confirmationKind(), 'reset');
-  await action(controller, 'confirm', { value: 'stale-confirmation' });
-  assert.equal(confirmationKind(), 'reset');
-  await action(controller, 'confirm');
-  assert.equal(controller.view.value.opaque, false);
-  assert.equal(controller.view.value.shortlist.length, 0);
+  assert.deepEqual(order(), [...original, 'sample/model-2']);
+  await action(controller, 'model-down', { id: 'sample/*:high' });
+  assert.equal(order()[1], 'sample/*:high');
+  await action(controller, 'model-toggle', { id: 'sample/model-2' });
+  await action(controller, 'model-up', { id: 'sample/*:high' });
+  assert.deepEqual(order(), original);
+  await action(controller, 'refresh');
+  assert.deepEqual(order(), original);
   await action(controller, 'provider-login', { id: 'sample' });
   assert.equal(
     controller.view.value.providers.find((item) => item.id === 'sample')
@@ -86,6 +97,8 @@ async function sandboxChecks(): Promise<void> {
     id: 'sample',
     value: 'confirmed',
   });
+  assert.equal(confirmationKind(), 'provider-logout');
+  await action(controller, 'confirm', { value: 'stale-confirmation' });
   assert.equal(confirmationKind(), 'provider-logout');
   await action(controller, 'confirm');
   assert.equal(
@@ -98,25 +111,45 @@ async function sandboxChecks(): Promise<void> {
     controller.view.value.servers.find((item) => item.id === 'tools')?.enabled,
     false,
   );
+  await action(controller, 'page', { page: 'packages' });
+  const rows = (): string[] =>
+    controller.view.value.packages.map(({ name }) => name);
+  const extension = (id: string): boolean | undefined =>
+    controller.view.value.packages.find((row) => row.extension?.id === id)
+      ?.extension?.enabled;
   await action(controller, 'extension-toggle', {
     id: 'sample',
     value: 'review',
     enabled: false,
   });
-  assert.equal(
-    controller.view.value.packages.find((item) => item.id === 'sample')
-      ?.extensions[0]?.enabled,
-    false,
-  );
+  assert.equal(extension('review'), false);
+  assert.equal(extension('tasks'), true);
   await action(controller, 'package-update', { id: 'pinned' });
   assert.equal(controller.view.value.confirmation, null);
+  await action(controller, 'package-remove', { id: 'global' });
+  assert.equal(controller.view.value.confirmation, null);
+  assert(rows().includes('Pinned Extensions'));
+  await action(controller, 'search', { value: 'tasks' });
+  assert.deepEqual(rows(), ['tasks']);
   await action(controller, 'package-update', { id: 'sample' });
+  assert.equal(confirmationKind(), 'package-update');
+  const prompt = (): Controller['view']['value']['confirmation'] =>
+    controller.view.value.confirmation;
+  const affected = [
+    { source: 'npm:sample-extensions', extensions: ['Review', 'tasks'] },
+  ];
+  assert.deepEqual(prompt()?.sources, affected);
+  assert.match(prompt()?.warning ?? '', /third-party code/);
   await action(controller, 'confirm');
-  assert.equal(
-    controller.view.value.packages.find((item) => item.id === 'sample')
-      ?.version,
-    '1.0.1',
-  );
+  assert.match(controller.view.value.packages[0]!.summary, /1\.0\.1/);
+  await action(controller, 'package-remove', { id: 'sample' });
+  assert.deepEqual(prompt()?.sources, affected);
+  assert.match(prompt()?.warning ?? '', /Local source files are never deleted/);
+  await action(controller, 'confirm');
+  assert.deepEqual(rows(), []);
+  await action(controller, 'search', { value: '' });
+  assert(!rows().includes('Review'));
+  assert(!rows().includes('tasks'));
   await action(controller, 'fixture-read-failure');
   assert(controller.view.value.error);
   assert.equal(controller.view.value.modelsLocked, true);
@@ -162,6 +195,8 @@ async function nativeChecks(): Promise<void> {
     enabled: false,
   });
   await action(controller, 'package-remove', { id: 'sample' });
+  await action(controller, 'package-update-all');
+  assert.equal(controller.view.value.confirmation, null);
   await action(controller, 'fixture-opaque');
   assert.deepEqual(writes, []);
   await action(controller, 'model-toggle', { id: 'sample/model-3' });
@@ -238,6 +273,192 @@ async function sessionChangeChecks(): Promise<void> {
   controller.dispose();
 }
 
+async function modelWriteChecks(): Promise<void> {
+  const sandbox = createSandboxSettings();
+  const writes: string[][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const service: SettingsService = {
+    ...sandbox.service,
+    async request(owner, request) {
+      if (request.kind === 'setModels') {
+        writes.push(request.models);
+        if (writes.length === 1) await gate;
+      }
+      return sandbox.service.request(owner, request);
+    },
+  };
+  const controller = createSettingsController(
+    true,
+    () => 'fixture-target',
+    service,
+  );
+  await action(controller, 'open');
+  const first = action(controller, 'model-toggle', { id: 'sample/model-2' });
+  await Promise.resolve();
+  assert.equal(controller.view.value.pending, true);
+  await action(controller, 'model-up', { id: 'sample/model-2' });
+  await action(controller, 'model-toggle', { id: 'sample/model-0' });
+  assert.equal(writes.length, 1);
+  const final = ['sample/model-2', 'sample/model-1'];
+  assert.deepEqual(
+    controller.view.value.shortlist.map(({ id }) => id),
+    final,
+  );
+  release();
+  await first;
+  assert.deepEqual(writes, [
+    ['sample/model-0', 'sample/model-1', 'sample/model-2'],
+    final,
+  ]);
+  assert(!controller.view.value.dirty);
+  controller.dispose();
+  const duplicate = createSettingsController(true, () => 'fixture-target', {
+    ...service,
+    async request(_, request) {
+      assert.equal(request.kind, 'read');
+      const snapshot = settingsFixture();
+      snapshot.enabledModels = ['missing/*', 'missing/*'];
+      return { kind: 'snapshot', snapshot };
+    },
+  });
+  await action(duplicate, 'open');
+  assert(duplicate.view.value.duplicates);
+  assert(duplicate.view.value.modelsLocked);
+  await action(duplicate, 'model-toggle', { id: 'sample/model-2' });
+  await action(duplicate, 'model-down', { id: 'missing/*' });
+  assert(!duplicate.view.value.dirty);
+  duplicate.dispose();
+}
+
+async function providerChecks(): Promise<void> {
+  const snapshot = settingsFixture();
+  const statuses = ['none', 'oauth', 'unknown', 'external', 'apiKey'] as const;
+  snapshot.providers = statuses.map((status) => ({
+    id: status,
+    name: status,
+    status,
+    methods: snapshot.providers[0]!.methods,
+  }));
+  const controller = createSettingsController(false, () => 'fixture-target', {
+    ...createSandboxSettings().service,
+    async request(_, request) {
+      assert.equal(request.kind, 'read');
+      return { kind: 'snapshot', snapshot };
+    },
+  });
+  await action(controller, 'open');
+  const { providers, servers } = controller.view.value;
+  assert.deepEqual(
+    providers.map((p) => p.id),
+    ['oauth', 'external', 'apiKey', 'none', 'unknown'],
+  );
+  assert.deepEqual(
+    snapshot.providers.map((p) => p.id),
+    statuses,
+  );
+  assert.deepEqual(
+    providers.filter((p) => p.offersApiKey).map((p) => p.id),
+    ['external', 'none', 'unknown'],
+  );
+  assert.deepEqual(
+    providers.filter((p) => p.canLogin).map((p) => p.id),
+    ['none', 'unknown'],
+  );
+  assert.deepEqual(
+    providers.filter((p) => p.canLogout).map((p) => p.id),
+    ['oauth', 'apiKey'],
+  );
+  assert.equal(servers.find((s) => s.id === 'local')?.detail, 'stdio');
+  controller.dispose();
+}
+
+async function recoveryChecks(): Promise<void> {
+  const sandbox = createSandboxSettings();
+  const attempts: string[][] = [];
+  const controller = createSettingsController(true, () => 'fixture-target', {
+    ...sandbox.service,
+    async request(owner, request) {
+      if (request.kind === 'setModels') {
+        attempts.push(request.models);
+        if (attempts.length === 1)
+          return { kind: 'error', error: { code: 'unconfirmed' } };
+      }
+      return sandbox.service.request(owner, request);
+    },
+  });
+  await action(controller, 'open');
+  await action(controller, 'model-toggle', { id: 'sample/model-0' });
+  assert(controller.view.value.modelsLocked);
+  assert(controller.view.value.operations.models?.uncertain);
+  sandbox.failRead();
+  await action(controller, 'refresh');
+  await action(controller, 'models-save');
+  assert(controller.view.value.modelsLocked);
+  assert.equal(attempts.length, 1);
+  await action(controller, 'refresh');
+  assert(!controller.view.value.modelsLocked);
+  assert(controller.view.value.dirty);
+  assert.deepEqual(
+    controller.view.value.shortlist.map((model) => model.id),
+    ['sample/model-1'],
+  );
+  assert.equal(attempts.length, 1);
+  await action(controller, 'models-save');
+  assert.deepEqual(attempts, [['sample/model-1'], ['sample/model-1']]);
+  assert(!controller.view.value.dirty);
+  controller.dispose();
+}
+
+async function packageRetryChecks(): Promise<void> {
+  const sandbox = createSandboxSettings();
+  const updates: string[] = [];
+  const controller = createSettingsController(false, () => 'fixture-target', {
+    ...sandbox.service,
+    async request(owner, request) {
+      if (request.kind === 'updatePackages') {
+        updates.push(...request.packages);
+        if (updates.length === 2)
+          return { kind: 'error', error: { code: 'failed' } };
+      }
+      return sandbox.service.request(owner, request);
+    },
+  });
+  await action(controller, 'open');
+  await action(controller, 'page', { page: 'packages' });
+  await action(controller, 'search', { value: 'tasks' });
+  await action(controller, 'package-update-all');
+  const affected = (): string[] =>
+    controller.view.value.confirmation?.sources?.map(({ source }) => source) ??
+    [];
+  assert.deepEqual(affected(), [
+    'npm:sample-extensions',
+    'git:github.com/example/tools',
+  ]);
+  await action(controller, 'confirm');
+  assert.deepEqual(updates, ['sample', 'extras']);
+  const failures = (): string[] =>
+    controller.view.value.packages
+      .filter((row) => row.feedback)
+      .map((row) => row.id);
+  assert.deepEqual(failures(), ['extras']);
+  await action(controller, 'retry', { id: 'package:extras' });
+  assert.deepEqual(affected(), ['git:github.com/example/tools']);
+  await action(controller, 'cancel');
+  assert.deepEqual(updates, ['sample', 'extras']);
+  await action(controller, 'retry', { id: 'package:extras' });
+  await action(controller, 'confirm');
+  assert.deepEqual(updates, ['sample', 'extras', 'extras']);
+  assert.deepEqual(failures(), []);
+  controller.dispose();
+}
+
+await providerChecks();
+await packageRetryChecks();
+await recoveryChecks();
+await modelWriteChecks();
 await sessionChangeChecks();
 await sandboxChecks();
 await nativeChecks();

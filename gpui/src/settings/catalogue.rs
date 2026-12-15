@@ -13,6 +13,33 @@ use crate::{
 
 const HANDLE_PREFIX: &str = "catalogue-model:";
 
+// The owning interactive row supplies the `settings-checkbox` hover group.
+pub(super) fn checkbox(theme: Theme, selected: bool) -> gpui_kit::Div {
+    let border = theme::mix(rgb(theme.muted), theme.border, 0.9);
+    div()
+        .size(px(14.))
+        .flex_shrink_0()
+        .rounded(px(2.))
+        .border_1()
+        .border_color(if selected { rgb(theme.accent) } else { border })
+        .bg(rgb(if selected { theme.accent } else { theme.panel }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(!selected, |element| {
+            element.group_hover("settings-checkbox", move |style| {
+                style.border_color(rgb(theme.text)).bg(rgba(theme.hover))
+            })
+        })
+        .when(selected, |element| {
+            element.child(theme::icon(
+                include_bytes!("../../assets/product-icons/checkbox.svg"),
+                12.,
+                theme.canvas,
+            ))
+        })
+}
+
 impl Tau {
     pub(super) fn settings_catalogue(
         &mut self,
@@ -23,9 +50,10 @@ impl Tau {
         let state = self.view.settings.clone();
         let target = self.view.target.clone();
         let disabled = state.models_locked
-            || state.pending
             || state.loading
+            || state.confirmation.is_some()
             || self.settings_ui.sent > self.view.ack;
+        let height = (window.viewport_size().height - px(275.)).clamp(px(100.), px(360.));
         let keys: HashSet<String> = state
             .models
             .iter()
@@ -67,9 +95,10 @@ impl Tau {
             return div()
                 .id("settings-catalogue")
                 .test_support()
-                .flex_1()
-                .min_h_0()
-                .max_h(px(360.))
+                .h(height)
+                .flex_shrink_0()
+                .min_h(px(100.))
+                .max_h(height)
                 .child(
                     div()
                         .id("settings-empty")
@@ -89,10 +118,11 @@ impl Tau {
             .test_support()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
+            .h(height)
+            .flex_shrink_0()
+            .min_h(px(100.))
             .min_w_0()
-            .max_h(px(360.))
+            .max_h(height)
             .overflow_hidden()
             .child(
                 uniform_list(
@@ -104,7 +134,6 @@ impl Tau {
                             || this.view.settings.token != state.token
                             || this.view.settings.page != "models"
                             || this.view.settings.models_tab != "available"
-                            || this.view.settings.confirmation.is_some()
                         {
                             return Vec::new();
                         }
@@ -131,26 +160,6 @@ impl Tau {
                                     model.name,
                                     model.provider
                                 );
-                                let checkbox = div()
-                                    .size(px(13.))
-                                    .flex_shrink_0()
-                                    .rounded(px(2.))
-                                    .border_1()
-                                    .border_color(if selected {
-                                        rgb(theme.accent)
-                                    } else {
-                                        theme.border
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(selected, |element| {
-                                        element.bg(rgb(theme.accent)).child(theme::icon(
-                                            theme::CHECK,
-                                            11.,
-                                            theme.canvas,
-                                        ))
-                                    });
                                 let button = Button::new(SharedString::from(format!(
                                     "settings-model-{index}"
                                 )))
@@ -165,19 +174,37 @@ impl Tau {
                                 .disabled(disabled)
                                 .w_full()
                                 .h(px(30.))
+                                .min_h(px(30.))
+                                .px(px(10.))
+                                .py(px(2.))
+                                .rounded(px(4.))
                                 .min_w_0()
                                 .overflow_hidden()
                                 .justify_start()
-                                .gap(px(19.))
+                                .gap(px(12.))
+                                .when(!disabled, |element| element.group("settings-checkbox"))
                                 .text_size(px(11.))
                                 .text_color(rgb(theme.text))
                                 .hover(move |style| style.bg(rgba(theme.hover)))
-                                .focus_visible(move |style| style.bg(rgba(theme.hover)))
+                                .focus_visible(move |style| {
+                                    style.bg(rgba(theme.hover)).shadow(vec![theme.focus_ring()])
+                                })
                                 .styles(|styles| styles.disabled(|style| style.opacity(0.45)))
-                                .child(checkbox)
+                                .child(
+                                    checkbox(theme, selected)
+                                        .id(SharedString::from(format!(
+                                            "settings-model-checkbox-{index}"
+                                        )))
+                                        .test_support(),
+                                )
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!(
+                                            "settings-model-identity-{index}"
+                                        )))
+                                        .test_support()
                                         .flex()
+                                        .flex_1()
                                         .items_baseline()
                                         .gap(px(10.))
                                         .min_w_0()
@@ -199,18 +226,17 @@ impl Tau {
                                                 .child(model.provider.clone()),
                                         ),
                                 )
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let state = &this.view.settings;
                                     if state.page != "models"
                                         || state.models_tab != "available"
                                         || state.models_locked
-                                        || state.pending
                                         || state.loading
                                         || !state.models.iter().any(|model| model.id == action.id)
                                     {
                                         return;
                                     }
-                                    this.settings_send(action.clone(), window, cx);
+                                    this.settings_send(action.clone(), cx);
                                 }));
                                 Some(
                                     div()
@@ -245,7 +271,6 @@ impl Tau {
                                                                     || state.models_tab
                                                                         != "available"
                                                                     || state.models_locked
-                                                                    || state.pending
                                                                     || state.loading
                                                                     || !state.models.iter().any(
                                                                         |model| {
@@ -257,7 +282,6 @@ impl Tau {
                                                                 }
                                                                 this.settings_send(
                                                                     action.clone(),
-                                                                    window,
                                                                     cx,
                                                                 );
                                                             },

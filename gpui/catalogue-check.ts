@@ -43,6 +43,7 @@ try {
       await run('key ctrl-,');
       await expect('id:settings-dialog role:dialog');
       await click(driver, 'id:settings-page-models');
+      await expect('id:settings-models-reset', null);
       await click(driver, 'id:settings-models-available');
       await run('key secondary-f');
       await expect('id:settings-search', { focused: true });
@@ -54,6 +55,27 @@ try {
         label: 'Remove Sample Model 01 · sample',
       });
       await checked(driver, 0, true);
+
+      stage = 'compact row geometry and shared checkbox alignment';
+      const [firstRow] = await run(`find ${model(0)}`);
+      const [firstBox] = await run('find id:settings-model-checkbox-0');
+      const [firstIdentity] = await run('find id:settings-model-identity-0');
+      const [initialPort] = await run('find id:settings-catalogue');
+      assert(firstRow && firstBox && firstIdentity && initialPort);
+      assert.equal(firstRow.bounds.height, 30);
+      assert.equal(firstBox.bounds.width, 14);
+      assert.equal(firstBox.bounds.height, 14);
+      assert.equal(firstBox.bounds.x - firstRow.bounds.x, 10);
+      assert.equal(
+        firstIdentity.bounds.x - firstBox.bounds.x - firstBox.bounds.width,
+        12,
+      );
+      assert.equal(firstBox.bounds.y - firstRow.bounds.y, 8);
+      assert(
+        initialPort.bounds.height >= 100 && initialPort.bounds.height <= 360,
+      );
+
+      stage = 'native checked activation';
       await run('key space');
       await checked(driver, 0, false);
       await expect(model(0), {
@@ -76,6 +98,9 @@ try {
       assert(port && last);
       assert(port.bounds.height > 0 && port.bounds.height <= 360);
       assert.equal(last.bounds.height, 30);
+      const [penultimate] = await run(`find ${model(22)}`);
+      assert(penultimate);
+      assert.equal(last.bounds.y - penultimate.bounds.y, 30);
       assert(last.bounds.y >= port.bounds.y - 1);
       assert(
         last.bounds.y + last.bounds.height <=
