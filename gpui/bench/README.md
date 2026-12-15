@@ -22,10 +22,32 @@ bun --no-env-file gpui/bench/run.ts gpui
 
 Preflight both shells, then measure at least ten pairs in alternating order, serially, with builds and other tests stopped. Capture the JSON lines, record failures separately and don't silently discard slow runs. Fresh profiles mean **fresh application processes with potentially warm OS caches**, not a machine cold boot. Each run creates a new matched four-history fixture. The filename in the session registry differs intentionally: Tauri release uses `.tau.json`, while the alternate runtime always sets `cfg(dev)` and reads `.tau-dev.json`. Both operate on synthetic saved sessions, not an initial blank profile.
 
+For a complete series, use Bash in the same environment after preflighting both commands. Keep the results private. A failure stops the series; preserve the partial files and diagnostic separately.
+
+```bash
+(
+  set -e
+  umask 077
+  results=$(mktemp -d)
+  echo "$results"
+  sample=0
+  for i in {1..10}; do
+    if ((i % 2)); then order=(tauri gpui); else order=(gpui tauri); fi
+    for app in "${order[@]}"; do
+      printf -v n '%02d' "$((++sample))"
+      bun --no-env-file gpui/bench/run.ts "$app" > "$results/$n-$app.json"
+    done
+  done
+  bun --no-env-file gpui/bench/summarize.ts "$results"/*.json
+)
+```
+
+The summary expects complete alternating pairs in launch order, starting with Tauri. Medians and nearest-rank p95 pool observations within each workload. Pair wins compare each run's median to its partner's, not every keystroke independently. With ten launches per app, p95 for a once-per-launch metric is just the maximum. Use the group rows for cost attribution, not as independent equivalents of each other: WebKit renders and runs the controller, while Bun runs the controller and formatting workers.
+
 ## What is measured
 
 - Launch starts just before spawning the app. Report first visible window separately from the first saved response and the model control. Startup includes window discovery and observation overhead. GTK gets 25 extra pixels for its menu so the content area in both shells is 1100 × 740.
-- For individual interactions the X11 probe timestamps dispatch and polls small regions of that app's drawable about every 2 ms. `gaps` records the final observation intervals; they increase under contention. This does **not** measure physical scanout. Regions are fixture-specific; inspect the windows after visual changes. Time the switched conversation's text, not an optimistic click or the title. Reflow uses 830 and 1100 px widths. Diagram timing includes opening its saved session and waiting for rendered shapes, not just code or the parser.
+- For individual interactions the X11 probe timestamps dispatch and polls small regions of that app's drawable about every 2 ms. `gaps` records the final observation intervals. `maxGaps` includes the largest interval anywhere in each action, including repeated keys. Both can increase under contention. This does **not** measure physical scanout. Regions are fixture-specific; inspect the windows after visual changes. Time the switched conversation's text, not an optimistic click or the title. Repeated response regions and the restored 16-character draft must reproduce the same binary glyph mask (32-bit fingerprint). These fixture-specific checks detect visible differences; they are not OCR or proof that every element has finished rendering. Reflow uses 830 and 1100 px widths. Diagram timing includes opening its saved session and waiting for rendered shapes, not just code or the parser.
 - Type 16 glyphs at a nominal 105 ms interval, then submit. Repeat while Pi streams 120 scripted deltas spaced by at least 32 ms plus a distinctive final line. Wait for each glyph before issuing another; this is isolated key latency, not saturation throughput. Require an overlapping stream, one exact model request and matching persisted reply. Report actual emission duration. The final line's observed latency includes probe completion and scheduling. Return to the unsent draft after opening other sessions.
-- Open a 5,000-message transcript, type five more glyphs and time the first visible change after a wheel step. This isn't sustained frame rate, a search benchmark or an archive benchmark.
+- Open a 5,000-message transcript of short plain-text turns, type five more glyphs and time the first visible change after a wheel step. This isn't sustained frame rate, a search benchmark or an archive benchmark.
 - Sum proportional set size (MiB) across descendants, including Pi, Bun or WebKit helpers. Sample with one, two and four live Pi processes. PSS divides shared pages among users and is not peak memory, GPU memory or private allocations. CPU is observed user + system time between snapshots, expressed as a percentage of **one core**. The idle interval is two seconds; the active interval covers the send, streamed reply and concurrent typing. The model, X server, compositor and measurement harness are outside the tree. Short-lived children absent at both endpoints cannot be measured. Coverage fields expose incomplete snapshots and process churn; don’t interpret missing PSS as zero.

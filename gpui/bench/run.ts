@@ -173,6 +173,10 @@ async function measure(shell: Shell, helper: string): Promise<void> {
         const shown = now() - start;
         const times: Record<string, number[]> = {};
         const gaps: number[] = [];
+        const maxGaps: Record<string, number> = {};
+        // Compare same-window dark-glyph masks, never glyph counts alone,
+        // for revisited responses and the returned unsent draft.
+        const masks = new Map<string, number>();
         async function probe(
           name: string,
           mode: Op,
@@ -189,9 +193,23 @@ async function measure(shell: Shell, helper: string): Promise<void> {
           if (mode === 'close') return;
           const rows = stdout.trim().split('\n');
           assert.equal(rows.length, mode === 'type' ? a : 1);
-          for (const row of rows) {
-            const [latency, gap] = row.split(' ').map(Number);
-            assert(latency! >= 0 && gap! >= 0);
+          for (const [index, row] of rows.entries()) {
+            const [latency, gap, longest, mask] = row.split(' ').map(Number);
+            assert(
+              latency! >= 0 &&
+                gap! >= 0 &&
+                longest! >= gap! &&
+                Number.isInteger(mask),
+            );
+            maxGaps[name] = Math.max(maxGaps[name] ?? 0, longest!);
+            if (
+              name !== 'longType' &&
+              (mode !== 'type' || index === rows.length - 1)
+            ) {
+              const key = [x, y, w, h].join(':');
+              if (masks.has(key)) assert.equal(mask, masks.get(key));
+              else masks.set(key, mask!);
+            }
             gaps.push(gap!);
             if (mode !== 'watch') (times[name] ??= []).push(latency!);
           }
@@ -289,6 +307,7 @@ async function measure(shell: Shell, helper: string): Promise<void> {
         await wait(450);
         await choose('returnDraft', 0, [270, 630, 400, 25, 255, 455]);
         await wait(500);
+        await probe('draftSettled', 'watch', [270, 630, 400, 25, 255, 455]);
         const final = await sample(4);
         await probe('close', 'close', overview);
         const [code] =
@@ -341,6 +360,7 @@ async function measure(shell: Shell, helper: string): Promise<void> {
             modelReady,
             times,
             gaps,
+            maxGaps,
             stream: {
               chunks: emitted.length,
               duration: emitted.at(-1)! - emitted[0]!,

@@ -5,6 +5,7 @@
 #include <X11/extensions/XTest.h>
 #include <X11/keysym.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,17 +61,20 @@ static void verify(unsigned long pid) {
 // A full wheel step can replace a row with one of nearly identical ink density.
 // Compare its glyph mask rather than the number of pixels when scrolling.
 static unsigned char original[200 * 24];
+static uint32_t mask;
 static int ink(bool remember, bool compare) {
     if (remember || compare)
         require(width * height <= (int)sizeof(original), "Scroll sample too large");
     XImage *image = XGetImage(display, window, x, y, width, height, AllPlanes, ZPixmap);
     require(image && image->red_mask == 0xff0000 && image->green_mask == 0xff00 &&
                 image->blue_mask == 0xff, "Unsupported X11 pixel format");
+    mask = 2166136261u;
     int total = 0;
     for (int row = 0; row < height; row++) {
         for (int col = 0; col < width; col++) {
             unsigned long rgb = XGetPixel(image, col, row);
             bool dark = ((rgb >> 16) & 255) < 160 && ((rgb >> 8) & 255) < 160 && (rgb & 255) < 200;
+            mask = (mask ^ dark) * 16777619u;
             int i = row * width + col;
             if (remember) original[i] = dark;
             total += compare ? (dark != original[i]) : dark;
@@ -125,7 +129,7 @@ int main(int argc, char **argv) {
         int before = ink(wheel, false);
         if (!watch && !type && !wheel)
             require(before < low || before > high, "Target already visible");
-        double start = now(), previous = start;
+        double start = now(), previous = start, longest = 0;
         if (tap || wheel) click(a, b, wheel ? 4 : 1);
         if (resize) XResizeWindow(display, window, a, b);
         if (type || send) {
@@ -138,8 +142,9 @@ int main(int argc, char **argv) {
             int pixels = ink(false, wheel);
             double seen = now();
             int score = type ? pixels - before : pixels;
+            if (seen - previous > longest) longest = seen - previous;
             if (score >= low && score <= high) {
-                printf("%.3f %.3f %d\n", seen - start, seen - previous, pixels);
+                printf("%.3f %.3f %.3f %u\n", seen - start, seen - previous, longest, mask);
                 break;
             }
             if (seen - start > 20000) {
