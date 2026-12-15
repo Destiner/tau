@@ -1,3 +1,6 @@
+pub(super) mod history;
+use history::{Bookmark, History, WINDOW_ROWS};
+
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -5,8 +8,8 @@ use std::{
 };
 
 use gpui_kit::{
-    Context, Div, Pixels, ScrollHandle, TestSupportExt, Window, base::Button, div, point,
-    prelude::*, px, relative, rgb,
+    Context, Div, FollowMode, ListOffset, Pixels, ScrollHandle, TestSupportExt, Window,
+    base::Button, div, point, prelude::*, px, relative, rgb,
 };
 
 use crate::{Tau, bridge::View, find::FIND_CLEARANCE, theme::Theme, tooltip::Hint};
@@ -45,8 +48,9 @@ impl Session {
 pub struct ScrollUi {
     target: String,
     active: Option<Session>,
-    parked: VecDeque<(Session, Pixels)>,
-    restore: Option<Pixels>,
+    parked: VecDeque<(Session, Bookmark)>,
+    restore: Option<Bookmark>,
+    history: Option<History>,
     had_messages: bool,
     painted_top: Rc<Cell<Option<Pixels>>>,
     anchors: Rc<RefCell<MessageAnchors>>,
@@ -156,13 +160,13 @@ impl Position {
 
 impl ScrollUi {
     fn activate(&mut self, session: Session, position: Position) {
-        if let Some(previous) = self.active.replace(session)
-            && let Some(top) = self
-                .restore
-                .take()
-                .or_else(|| position.parked().then_some(position.top))
-        {
-            self.parked.push_front((previous, top));
+        let history = self.history.take();
+        let saved = self.restore.take().or_else(|| match history {
+            Some(history) => history.bookmark(),
+            None => position.parked().then_some(Bookmark::Pixel(position.top)),
+        });
+        if let (Some(previous), Some(bookmark)) = (self.active.replace(session), saved) {
+            self.parked.push_front((previous, bookmark));
         }
         self.restore = self
             .parked
@@ -183,6 +187,7 @@ impl ScrollUi {
                 .is_none_or(|key| key.owner != view.owner)
         {
             self.activate(Session::from_view(view), Position::read(scroll));
+            self.had_messages = false;
             self.target.clone_from(&view.target);
             *scroll = ScrollHandle::new();
             self.painted_top.set(None);
@@ -190,12 +195,48 @@ impl ScrollUi {
             self.anchors = Rc::default();
         }
         let position = Position::read(scroll);
-        if self.had_messages && view.messages.is_empty() && position.parked() {
-            self.restore = Some(position.top);
+        if self.had_messages && view.messages.is_empty() {
+            self.restore = match self.history.take() {
+                Some(history) => history.bookmark(),
+                None => position.parked().then_some(Bookmark::Pixel(position.top)),
+            };
         }
         self.had_messages = !view.messages.is_empty();
+        if let Some(history) = &mut self.history {
+            history.sync(&view.messages);
+            return !history.state.is_following_tail();
+        }
         if self.had_messages
-            && let Some(top) = self.restore.take()
+            && (view.messages.len() >= WINDOW_ROWS
+                || matches!(self.restore, Some(Bookmark::Row(..))))
+        {
+            // Crossing the threshold must not kick a parked reader to the end.
+            let bookmark = self.restore.take().or_else(|| {
+                if !position.parked() {
+                    return None;
+                }
+                let anchors = self.anchors.borrow();
+                Some(if let Some(row) = &anchors.previous {
+                    Bookmark::Row(
+                        row.id.clone(),
+                        ListOffset {
+                            item_ix: 0,
+                            offset_in_item: (position.top - row.content_y).max(px(0.)),
+                        },
+                    )
+                } else {
+                    Bookmark::Pixel(position.top)
+                })
+            });
+            let history = History::new(&view.messages, bookmark);
+            let parked = !history.state.is_following_tail();
+            self.history = Some(history);
+            self.anchors = Rc::default();
+            *scroll = ScrollHandle::new();
+            return parked;
+        }
+        if self.had_messages
+            && let Some(Bookmark::Pixel(top)) = self.restore.take()
         {
             self.anchors.borrow_mut().begin(false);
             scroll.set_offset(point(px(0.), -top));
@@ -217,8 +258,12 @@ impl Tau {
         }
         self.scroll_ui.restore = None;
         self.scroll_ui.anchors.borrow_mut().begin(false);
-        self.transcript
-            .set_offset(point(px(0.), -self.transcript.max_offset().y));
+        if let Some(history) = &self.scroll_ui.history {
+            history.state.set_follow_mode(FollowMode::Tail);
+        } else {
+            self.transcript
+                .set_offset(point(px(0.), -self.transcript.max_offset().y));
+        }
         self.hints.dismiss();
         cx.notify();
     }
@@ -226,6 +271,9 @@ impl Tau {
     /// Wrap each completed message row before adding it to transcript content.
     /// IDs must be stable within the active target; no message text is retained.
     pub fn anchor_message_row(&self, id: &str, row: Div) -> Div {
+        if self.scroll_ui.history.is_some() {
+            return row;
+        }
         let anchors = self.scroll_ui.anchors.clone();
         let scroll = self.transcript.clone();
         let id = id.to_owned();
@@ -254,7 +302,12 @@ impl Tau {
         let scroll = self.transcript.clone();
         let before = Position::read(&scroll);
         let search_open = self.find_visible();
-        let jump_fits = jump_fits_search(search_open, scroll.bounds().size.height);
+        let list = self.scroll_ui.history.as_ref().map(|h| h.state.clone());
+        let height = list.as_ref().map_or_else(
+            || scroll.bounds().size.height,
+            |s| s.viewport_bounds().size.height,
+        );
+        let jump_fits = jump_fits_search(search_open, height);
         let painted_top = self.scroll_ui.painted_top.clone();
         let anchors = self.scroll_ui.anchors.clone();
         // Find may position a hit during prepaint. Disable anchoring for its
@@ -268,8 +321,21 @@ impl Tau {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(self.transcript(theme, window, cx))
+            .child(self.transcript(theme, list.clone(), window, cx))
             .on_children_prepainted(move |_, window, _| {
+                if let Some(state) = &list {
+                    if jump == state.is_following_tail()
+                        || (jump
+                            && jump_fits
+                                != jump_fits_search(
+                                    search_open,
+                                    state.viewport_bounds().size.height,
+                                ))
+                    {
+                        window.request_animation_frame();
+                    }
+                    return;
+                }
                 let after = Position::read(&scroll);
                 // A small wheel step must accumulate rather than snapping back
                 // each frame. Find and history set their own offsets in prepaint.
@@ -525,11 +591,11 @@ mod tests {
         ui.activate(session("b", 1), position(240., 1000.));
         assert_eq!(ui.restore, None);
         ui.activate(session("a", 2), position(880., 900.));
-        assert_eq!(ui.restore, Some(px(240.)));
+        assert_eq!(ui.restore, Some(Bookmark::Pixel(px(240.))));
         ui.activate(session("b", 1), empty);
         assert_eq!(ui.restore, None);
         ui.activate(session("a", 2), empty);
-        assert_eq!(ui.restore, Some(px(240.)));
+        assert_eq!(ui.restore, Some(Bookmark::Pixel(px(240.))));
     }
 
     #[test]

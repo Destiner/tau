@@ -73,6 +73,14 @@ bun run test:gpui:ssh  # Linux loopback only
 - [Stress](stress-check.ts) randomizes the launch and completion order of three concurrent sessions and selects abort and process-kill targets from a repeatable seed. Each run checks 25 real model requests against synthetic answers, over 1,000 model deltas, four interruptions, cold-reopened drafts, JSONL turn order and process exit. This is a bounded fault test, not a long soak or a speed measurement. [Reading position](anchor-check.ts) exercises reflow above a parked reader, wheel input and Jump to Latest.
 - [Loopback SSH](loopback.ts) requires Linux, OpenSSH client/server, Bubblewrap with unprivileged user namespaces and a Node version with `process.execve`. The fixture pins a disposable host key, binds to IPv4 loopback, and uses a fixed private SSH configuration and a separate remote home. No external destination is enabled. [The canary](ssh-check.ts) checks real Pi streaming, queues, dropped SSH, local work while disconnected, explicit Reconnect and cold reopening. [Attachment staging](attachment-check.ts) separately verifies exact file bytes through the real helper without submitting a prompt. This is an opt-in driver probe, not attachment UI.
 
+## Long histories and desktop benchmarks
+
+At 96 messages the transcript switches to GPUI's variable-height list. It renders a bounded region around the reader, estimates unknown heights and saves parked positions by message identity and offset, not by retaining old transcripts. Short conversations keep the continuous column. Find still searches the complete model.
+
+- `bun run test:gpui:bench` checks synthetic fixture equality and Linux process accounting without running a desktop.
+- `bun run test:gpui:history` uses the real-Pi prerequisites on Linux. It exercises 5,000 messages, bounded mounted rows, offscreen search, a draft, session switches, resizing, wheel input and Jump to Latest.
+- [Desktop comparison](bench/README.md) describes the matched release workflows, isolated X11 requirements, measurement limits and adoption criteria.
+
 ## Architecture and limits
 
 - [The Rust backend](../src-tauri/src/lib.rs) defaults to the `tauri-app` feature. The GPUI binary links the same package without that feature, so its dependency graph needs no Tauri, webview, or historical GPUI patches. The [alternate entry point](../src-tauri/src/runtime.rs) requires an isolated local profile even in optimized builds. Tauri keeps its existing profile selection and diagnostics.

@@ -1,8 +1,8 @@
 use std::{cell::Cell, collections::VecDeque, sync::Arc};
 
 use gpui_kit::{
-    App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, Role, TestSupportExt,
-    Window,
+    App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, ListOffset, ListState, Pixels,
+    Role, TestSupportExt, Window,
     base::{
         InputBase,
         input::{InputAccessibility, InputEvent, InputState},
@@ -379,22 +379,74 @@ impl Tau {
             .collect()
     }
 
-    pub fn find_content(&self, content: Div) -> Div {
-        let find = &self.find_ui;
-        let content = content.when(find.session.clearance, |d| d.pt(px(FIND_CLEARANCE)));
-        if !find.reveal.replace(false) {
-            return content;
+    pub fn transcript_inset(&self) -> Pixels {
+        if self.find_ui.session.clearance {
+            px(FIND_CLEARANCE)
+        } else {
+            px(28.)
         }
-        let Some(hit) = find.hits.get(find.session.ordinal).copied() else {
-            return content;
-        };
+    }
+
+    fn take_reveal(&self) -> Option<(usize, f32)> {
+        let find = &self.find_ui;
+        if !find.reveal.replace(false) {
+            return None;
+        }
+        let hit = find.hits.get(find.session.ordinal)?;
         let fraction =
             (hit.start as f32 / self.view.messages[hit.row].text.len().max(1) as f32).min(1.);
+        Some((hit.row, fraction))
+    }
+
+    pub fn find_list_content(&self, content: Div, list: ListState) -> Div {
+        let reveal = self.take_reveal();
+        // Mount the hit by index before using its measured height. Query the
+        // list from its parent, outside the list's mutable layout borrow.
+        if let Some((index, _)) = reveal {
+            list.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
+        }
+        let width = list.viewport_bounds().size.width;
+        content.on_children_prepainted(move |_, window, _| {
+            let viewport = list.viewport_bounds();
+            let target =
+                reveal.and_then(|(index, fraction)| Some((list.bounds_for_item(index)?, fraction)));
+            // GPUI clears even the height hints on first layout and width
+            // changes. Without estimates a pixel scroll skips unmeasured rows.
+            if viewport.size.width != width {
+                list.clone()
+                    .with_uniform_item_height(px(crate::scroll::history::ROW_ESTIMATE));
+            }
+            let Some((row, fraction)) = target else {
+                return;
+            };
+            let offset = list.scroll_px_offset_for_scrollbar().y;
+            let next = reveal_offset(
+                offset,
+                list.max_offset_for_scrollbar().y,
+                viewport.size.height,
+                row.top() - viewport.top(),
+                row.size.height,
+                fraction,
+            );
+            if offset != next {
+                list.scroll_by(offset - next);
+                window.request_animation_frame();
+            }
+        })
+    }
+
+    pub fn find_content(&self, content: Div) -> Div {
+        let Some((index, fraction)) = self.take_reveal() else {
+            return content;
+        };
         let scroll = self.transcript.clone();
         // The scroll handle tracks only the centered column. These child bounds
         // are already in window coordinates, including this frame's scroll offset.
         content.on_children_prepainted(move |rows, window, _| {
-            let Some(row) = rows.get(hit.row) else { return };
+            let Some(row) = rows.get(index) else { return };
             let viewport = scroll.bounds();
             let offset = scroll.offset();
             let y = reveal_offset(

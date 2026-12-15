@@ -1,9 +1,9 @@
 use std::{cell::Cell, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    ClipboardItem, Context, Div, FontWeight, Pixels, Role, Task, TestSupportExt, Window,
+    ClipboardItem, Context, Div, FontWeight, ListState, Pixels, Role, Task, TestSupportExt, Window,
     base::{Button, SelectableText},
-    div,
+    div, list,
     prelude::*,
     px, rgb, rgba,
 };
@@ -488,92 +488,90 @@ impl Tau {
             .button(button, &format!("copy-{id}"), Hint::new(label), window, cx)
     }
 
-    pub fn transcript(
+    fn message_row(
         &self,
+        index: usize,
         theme: Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut content = div()
+        let message = &self.view.messages[index];
+        let kind = message.kind.as_str();
+        let user = kind == "user";
+        let prose = user || kind == "assistant";
+        let display = message.details.display.as_deref().unwrap_or(&message.text);
+        let id = format!("{}:{}", self.view.target, message.id);
+        let blocks = &message.details.blocks;
+        let structured = prose && !blocks.is_empty();
+        let mut body = div()
+            .id(format!("{}:{}", self.view.owner, message.id))
+            .test_support()
+            .role(Role::Paragraph)
+            .aria_label(display.to_owned())
+            .min_w_0()
+            .max_w_full()
+            .when(!structured, |d| d.px(px(12.)))
+            .flex()
+            .flex_col()
+            .text_size(theme.prose_size)
+            .line_height(px(PROSE_LINE))
+            .when(
+                !user || structured || crate::markdown::structured(display),
+                |d| d.w_full(),
+            )
+            .when(user, |d| d.bg(rgb(theme.user)).py(px(9.)).rounded(px(7.)))
+            .when(user && message.details.pending, |d| d.opacity(0.88));
+        body = match kind {
+            "user" | "assistant" if structured => body.child(crate::markdown::marked_block(
+                self.markdown_blocks(&id, blocks, user, theme, window, cx),
+                theme,
+                &self.find_ranges(index, theme),
+            )),
+            "user" | "assistant" => body.child(crate::markdown::marked_text(
+                &id,
+                display,
+                theme,
+                user,
+                &self.find_ranges(index, theme),
+            )),
+            "notice" | "error" => body.child(notice(&id, message, theme)),
+            "compaction" => body.child(self.compaction(&id, message, theme, window, cx)),
+            _ => body.child(activity(&id, message, theme, window, cx)),
+        };
+        let compact = is_activity(message)
+            && self
+                .view
+                .messages
+                .get(index + 1)
+                .is_some_and(|m| is_activity(m));
+        let row = self
+            .anchor_message_row(&message.id, div())
+            .id(format!("row-{id}"))
+            .group("message-row")
             .flex()
             .flex_col()
             .items_start()
             .w_full()
-            .max_w(px(748.))
-            .px(px(24.))
-            .pt(px(28.))
-            .pb(px(30.))
-            .mx_auto();
-        for (index, message) in self.view.messages.iter().enumerate() {
-            let kind = message.kind.as_str();
-            let user = kind == "user";
-            let prose = user || kind == "assistant";
-            let display = message.details.display.as_deref().unwrap_or(&message.text);
-            let id = format!("{}:{}", self.view.target, message.id);
-            let blocks = &message.details.blocks;
-            let structured = prose && !blocks.is_empty();
-            let mut body = div()
-                .id(format!("{}:{}", self.view.owner, message.id))
-                .test_support()
-                .role(Role::Paragraph)
-                .aria_label(display.to_owned())
-                .min_w_0()
-                .max_w_full()
-                .when(!structured, |d| d.px(px(12.)))
-                .flex()
-                .flex_col()
-                .text_size(theme.prose_size)
-                .line_height(px(PROSE_LINE))
-                .when(
-                    !user || structured || crate::markdown::structured(display),
-                    |d| d.w_full(),
-                )
-                .when(user, |d| d.bg(rgb(theme.user)).py(px(9.)).rounded(px(7.)))
-                .when(user && message.details.pending, |d| d.opacity(0.88));
-            body = match kind {
-                "user" | "assistant" if structured => body.child(crate::markdown::marked_block(
-                    self.markdown_blocks(&id, blocks, user, theme, window, cx),
-                    theme,
-                    &self.find_ranges(index, theme),
-                )),
-                "user" | "assistant" => body.child(crate::markdown::marked_text(
-                    &id,
-                    display,
-                    theme,
-                    user,
-                    &self.find_ranges(index, theme),
-                )),
-                "notice" | "error" => body.child(notice(&id, message, theme)),
-                "compaction" => body.child(self.compaction(&id, message, theme, window, cx)),
-                _ => body.child(activity(&id, message, theme, window, cx)),
-            };
-            let compact = is_activity(message)
-                && self
-                    .view
-                    .messages
-                    .get(index + 1)
-                    .is_some_and(|m| is_activity(m));
-            let row = self
-                .anchor_message_row(&message.id, div())
-                .id(format!("row-{id}"))
-                .group("message-row")
-                .flex()
-                .flex_col()
-                .items_start()
-                .w_full()
-                .min_w_0()
-                .flex_shrink_0()
-                .child(body);
-            let row = if prose && !message.text.is_empty() {
-                row.pb(px(4.))
-                    .child(self.copy_message(&id, message.clone(), theme, window, cx))
-            } else if compact || kind == "compaction" {
-                row
-            } else {
-                row.pb(px(22.))
-            };
-            content = content.child(row);
+            .min_w_0()
+            .flex_shrink_0()
+            .child(body);
+        if prose && !message.text.is_empty() {
+            row.pb(px(4.))
+                .child(self.copy_message(&id, message.clone(), theme, window, cx))
+        } else if compact || kind == "compaction" {
+            row
+        } else {
+            row.pb(px(22.))
         }
+    }
+
+    fn tail(
+        &self,
+        mut content: Div,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if let Some(label) = &self.view.activity {
             content = content.child(
                 div()
@@ -603,6 +601,51 @@ impl Tau {
                     .child(self.question(prompt, theme, window, cx)),
             );
         }
+        content
+    }
+
+    pub fn transcript(
+        &self,
+        theme: Theme,
+        state: Option<ListState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<Div> {
+        let column = || {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .w_full()
+                .max_w(px(748.))
+                .px(px(24.))
+                .mx_auto()
+        };
+        if let Some(state) = state {
+            let view = cx.entity();
+            let top = self.transcript_inset();
+            let rows = list(state.clone(), move |index, window, cx| {
+                view.update(cx, |this, cx| {
+                    let item = if index == this.view.messages.len() {
+                        this.tail(column().pb(px(30.)), theme, window, cx)
+                    } else {
+                        column()
+                            .when(index == 0, |col| col.pt(top))
+                            .child(this.message_row(index, theme, window, cx))
+                    };
+                    div().w_full().child(item).into_any_element()
+                })
+            })
+            .size_full();
+            return self
+                .find_list_content(div().flex_1().min_h_0().child(rows), state)
+                .id("transcript");
+        }
+        let mut content = column().pt(self.transcript_inset()).pb(px(30.));
+        for index in 0..self.view.messages.len() {
+            content = content.child(self.message_row(index, theme, window, cx));
+        }
+        let content = self.tail(content, theme, window, cx);
         div()
             .id("transcript")
             .flex_1()
