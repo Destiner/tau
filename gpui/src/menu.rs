@@ -20,7 +20,10 @@ use crate::{
 #[derive(Clone, Copy, PartialEq)]
 enum Command {
     New,
+    OpenLocal,
+    OpenRemote,
     Rename,
+    Remove,
     Read,
     Unread,
     Archive,
@@ -34,7 +37,10 @@ impl Command {
         let mac = crate::shortcuts::apple();
         match self {
             Self::New => ("new", "New Session", if mac { "⌘N" } else { "Ctrl+N" }),
+            Self::OpenLocal => ("open-local", "Open Local Project", ""),
+            Self::OpenRemote => ("open-remote", "Open Remote Project", ""),
             Self::Rename => ("rename", "Rename Project…", ""),
+            Self::Remove => ("remove", "Remove Project", ""),
             Self::Read => (
                 "read",
                 "Mark as Read",
@@ -101,6 +107,7 @@ pub fn row_menu(
 }
 
 enum Target {
+    OpenProject,
     Project(String),
     Session(String, String),
     Text {
@@ -112,6 +119,19 @@ enum Target {
 impl Target {
     fn rows(&self, view: &View, cx: &App) -> Vec<(Command, bool)> {
         match self {
+            Self::OpenProject => {
+                if !view.remote.enabled
+                    || view.remote.open
+                    || view.projects_disabled
+                    || view.projects_state.disabled
+                    || view.projects_state.rename.is_some()
+                    || !view.workspace.mode.is_empty()
+                {
+                    vec![]
+                } else {
+                    vec![(Command::OpenLocal, true), (Command::OpenRemote, true)]
+                }
+            }
             Self::Text { selection, valid } if valid(cx) => vec![
                 (Command::Cut, *selection),
                 (Command::Copy, *selection),
@@ -124,7 +144,11 @@ impl Target {
                 vec![]
             }
             Self::Project(path) if view.projects.iter().any(|p| &p.id == path) => {
-                vec![(Command::New, true), (Command::Rename, true)]
+                vec![
+                    (Command::New, true),
+                    (Command::Rename, true),
+                    (Command::Remove, true),
+                ]
             }
             Self::Session(project, session) => {
                 let Some(row) = view
@@ -236,6 +260,30 @@ pub fn text_menu<M: InputModeKind>(
 }
 
 impl Tau {
+    pub fn open_project_menu_open(&self) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| matches!(menu.target, Target::OpenProject))
+    }
+
+    pub fn show_open_project_menu(
+        &mut self,
+        trigger: FocusHandle,
+        position: Point<Pixels>,
+        keyboard: bool,
+        last: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_menu(Target::OpenProject, trigger, position, keyboard, window, cx);
+        if last
+            && let Some(menu) = &mut self.menu
+            && matches!(menu.target, Target::OpenProject)
+        {
+            menu.cursor = Some(menu.rows.len() - 1);
+        }
+    }
+
     fn show_menu(
         &mut self,
         target: Target,
@@ -296,11 +344,12 @@ impl Tau {
     pub fn close_menu(&mut self, escape: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
         if menu.focus.is_focused(window) && !self.quit_open() && !self.feedback_modal_open() {
-            let focus = if escape || matches!(menu.target, Target::Text { .. }) {
-                Some(menu.trigger)
-            } else {
-                menu.origin
-            };
+            let focus =
+                if escape || matches!(menu.target, Target::Text { .. } | Target::OpenProject) {
+                    Some(menu.trigger)
+                } else {
+                    menu.origin
+                };
             if let Some(handle) = focus.filter(|f| f.is_rendered(window)) {
                 handle.focus(window, cx);
             } else {
@@ -322,6 +371,22 @@ impl Tau {
             return;
         }
         let action = match (&menu.target, command) {
+            (Target::OpenProject, Command::OpenLocal | Command::OpenRemote) => {
+                // Restore the persistent trigger before the next dialog records its origin.
+                self.close_menu(true, window, cx);
+                if command == Command::OpenRemote {
+                    self.open_remote(window, cx);
+                } else {
+                    self.open_workspace(window, cx);
+                }
+                return;
+            }
+            (Target::Project(path), Command::Remove) => {
+                let path = path.clone();
+                self.close_menu(false, window, cx);
+                self.remove_project(path, window, cx);
+                return;
+            }
             (Target::Project(path), Command::New | Command::Rename) => Action::Projects {
                 path: path.clone(),
                 target: menu.owner.clone(),
@@ -346,14 +411,32 @@ impl Tau {
                 session: session.clone(),
             },
             (Target::Text { .. }, _) => {
-                let focus = menu.trigger.clone();
-                self.close_menu(false, window, cx);
-                match command {
-                    Command::Cut => focus.dispatch_action(&Cut, window, cx),
-                    Command::Copy => focus.dispatch_action(&CopyText, window, cx),
-                    Command::Paste => focus.dispatch_action(&Paste, window, cx),
-                    _ => {}
-                }
+                let Some(menu) = self.menu.take() else { return };
+                menu.trigger.focus(window, cx);
+                cx.notify();
+                // Paste routes through the composer's attachment listener. Release
+                // this entity update before dispatching back through the focus tree.
+                let entity = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    let Some(entity) = entity.upgrade() else {
+                        return;
+                    };
+                    let this = entity.read(cx);
+                    if this.host.is_none()
+                        || this.quit_open()
+                        || this.menu.is_some()
+                        || !menu.trigger.is_focused(window)
+                        || !menu.current(&this.view, window, cx)
+                    {
+                        return;
+                    }
+                    match command {
+                        Command::Cut => menu.trigger.dispatch_action(&Cut, window, cx),
+                        Command::Copy => menu.trigger.dispatch_action(&CopyText, window, cx),
+                        Command::Paste => menu.trigger.dispatch_action(&Paste, window, cx),
+                        _ => {}
+                    }
+                });
                 return;
             }
             _ => return,
@@ -406,21 +489,27 @@ impl Tau {
         let menu = self.menu.as_ref()?;
         let text = matches!(menu.target, Target::Text { .. });
         let project = matches!(menu.target, Target::Project(_));
+        let open = matches!(menu.target, Target::OpenProject);
+        let panel_id = if open {
+            "open-project-menu"
+        } else if text {
+            "text-menu"
+        } else {
+            "projects-dialog"
+        };
         let label = match menu.target {
+            Target::OpenProject => "Open Project",
             Target::Project(_) => "Project Actions",
             Target::Session(..) => "Session Actions",
             Target::Text { .. } => "Text Actions",
         };
-        let mut width = px(152.);
+        let mut width = px(if open { 176. } else { 152. });
         let mut panel = div()
-            .id(if text { "text-menu" } else { "projects-dialog" })
+            .id(panel_id)
             .test_support()
             .role(Role::Menu)
             .aria_label(label)
-            .focus_trap(
-                if text { "text-menu" } else { "projects-dialog" },
-                &menu.focus,
-            )
+            .focus_trap(panel_id, &menu.focus)
             .tab_stop(false)
             .max_h(window.viewport_size().height - px(12.))
             .overflow_y_scroll()
@@ -459,7 +548,11 @@ impl Tau {
             panel = panel.child(
                 theme
                     .button(
-                        format!("{}-action-{id}", if text { "text" } else { "project" }),
+                        if open {
+                            id.to_owned()
+                        } else {
+                            format!("{}-action-{id}", if text { "text" } else { "project" })
+                        },
                         title,
                     )
                     .role(Role::MenuItem)
@@ -497,9 +590,19 @@ impl Tau {
                         b.child(
                             theme
                                 .control_icon(
-                                    include_bytes!("../assets/product-icons/menu-note-pencil.svg"),
+                                    if command == Command::Remove {
+                                        include_bytes!("../assets/product-icons/trash.svg")
+                                    } else {
+                                        include_bytes!(
+                                            "../assets/product-icons/menu-note-pencil.svg"
+                                        )
+                                    },
                                     11.,
-                                    theme.text,
+                                    if command == Command::Remove {
+                                        theme.danger
+                                    } else {
+                                        theme.text
+                                    },
                                 )
                                 .flex_shrink_0()
                                 .mr(px(8.)),
@@ -534,7 +637,11 @@ impl Tau {
                 }))
                 .child(
                     anchored()
-                        .anchor(Anchor::TopLeft)
+                        .anchor(if open {
+                            Anchor::BottomLeft
+                        } else {
+                            Anchor::TopLeft
+                        })
                         .position(menu.position)
                         .snap_to_window_with_margin(px(6.))
                         .child(panel.w(width)),

@@ -35,6 +35,10 @@ pub struct HeaderUi {
 }
 
 impl HeaderUi {
+    pub fn renaming(&self) -> bool {
+        self.target.is_some()
+    }
+
     pub fn composing(&self, cx: &gpui_kit::App) -> bool {
         self.target.is_some() && self.input.read(cx).is_composing()
     }

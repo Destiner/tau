@@ -1,7 +1,10 @@
 use gpui_kit::{
     AnyElement, Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    ScrollHandle, TestSupportExt, Window, WindowControlArea, base::Button, div, prelude::*, px,
-    rgb, rgba,
+    TestSupportExt, Window, WindowControlArea,
+    base::{Button, ElementExt},
+    div,
+    prelude::*,
+    px, rgb, rgba,
 };
 
 use crate::{
@@ -16,13 +19,16 @@ use crate::{
 const CHEVRON_DOWN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></svg>"#;
 const CHEVRON_RIGHT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>"#;
 
-const ARCHIVE_BATCH: usize = 50;
+mod archive;
+mod width;
+
 const DEFAULT_WIDTH: f32 = 260.;
 const MIN_WIDTH: f32 = 200.;
 const MAX_WIDTH: f32 = 480.;
 
 pub struct SidebarUi {
     pub width: f32,
+    archive: std::cell::RefCell<archive::ArchiveUi>,
     resizing: bool,
     resize_focus: FocusHandle,
     pub current: std::cell::RefCell<Option<FocusHandle>>,
@@ -31,7 +37,8 @@ pub struct SidebarUi {
 impl SidebarUi {
     pub fn new(cx: &mut Context<Tau>) -> Self {
         Self {
-            width: DEFAULT_WIDTH,
+            width: width::load(),
+            archive: std::cell::RefCell::new(archive::ArchiveUi::new()),
             resizing: false,
             resize_focus: cx.focus_handle(),
             current: Default::default(),
@@ -39,6 +46,9 @@ impl SidebarUi {
     }
 
     pub fn stop_resize(&mut self) {
+        if self.resizing {
+            width::save(self.width);
+        }
         self.resizing = false;
     }
 }
@@ -80,12 +90,6 @@ fn indicator_style(indicator: &str, theme: Theme) -> Option<(&'static str, gpui_
         "new" => Some(("Unread", rgb(theme.accent))),
         _ => None,
     }
-}
-
-fn archive_take(remaining: &mut usize, count: usize) -> usize {
-    let shown = (*remaining).min(count);
-    *remaining -= shown;
-    shown
 }
 
 enum Entry<'a> {
@@ -187,12 +191,19 @@ impl Tau {
             .hover(|s| s.bg(rgb(theme.muted).opacity(0.12)))
             .focus_visible(move |s| s.bg(rgb(theme.muted).opacity(0.12)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.platform
+                    || event.keystroke.modifiers.alt
+                {
+                    return;
+                }
                 if let Some(width) = resize_key(
                     this.sidebar_ui.width,
                     &event.keystroke.key,
                     event.keystroke.modifiers.shift,
                 ) {
                     this.sidebar_ui.width = width;
+                    width::save(width);
                     cx.stop_propagation();
                     window.prevent_default();
                     cx.notify();
@@ -209,6 +220,9 @@ impl Tau {
                         clamp_width(f32::from(event.position.x))
                     };
                     this.sidebar_ui.resizing = event.click_count != 2;
+                    if !this.sidebar_ui.resizing {
+                        width::save(this.sidebar_ui.width);
+                    }
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
@@ -269,7 +283,11 @@ impl Tau {
                 None => self.current_read_action(),
             };
             if let Some(action) = action {
-                self.dispatch(action, cx);
+                if row.is_some() {
+                    self.sidebar_session_dispatch(action, cx);
+                } else {
+                    self.dispatch(action, cx);
+                }
             }
         } else {
             let action = match row {
@@ -277,9 +295,53 @@ impl Tau {
                 None => self.archive_current_action(),
             };
             let Some(action) = action else { return };
-            self.dispatch(action, cx);
-            self.focus_editor(window, cx);
+            let dispatched = if row.is_some() {
+                self.sidebar_session_dispatch(action, cx)
+            } else {
+                self.dispatch(action, cx);
+                true
+            };
+            if dispatched {
+                self.focus_editor(window, cx);
+            }
         }
+    }
+
+    fn sidebar_session_dispatch(&mut self, action: Action, cx: &mut Context<Self>) -> bool {
+        if self.view.projects_disabled {
+            return false;
+        }
+        let valid = match &action {
+            Action::SelectArchived { project, session }
+            | Action::Unarchive { project, session } => {
+                self.view.archived.as_ref().is_some_and(|groups| {
+                    groups.iter().any(|group| {
+                        group
+                            .items
+                            .iter()
+                            .any(|entry| entry.project == *project && entry.row.id == *session)
+                    })
+                })
+            }
+            Action::Select { project, session }
+            | Action::SetUnread {
+                project, session, ..
+            } => self.view.projects.iter().any(|entry| {
+                entry.id == *project && entry.sessions.iter().any(|entry| entry.row.id == *session)
+            }),
+            Action::Archive { project, session } => self.view.projects.iter().any(|entry| {
+                entry.id == *project
+                    && entry
+                        .sessions
+                        .iter()
+                        .any(|entry| entry.row.id == *session && entry.can_archive)
+            }),
+            _ => false,
+        };
+        if valid {
+            self.dispatch(action, cx);
+        }
+        valid
     }
 
     fn session_row(
@@ -315,10 +377,14 @@ impl Tau {
         };
         let archived = meta.is_some();
         let id = format!("session-{project}-{}", row.id);
-        let handles = window.use_keyed_state(id.clone(), cx, |_, cx| {
-            (cx.focus_handle(), cx.focus_handle())
-        });
-        let (open, archive) = handles.read(cx).clone();
+        let (open, archive) = if archived {
+            self.archive_handles(id.clone(), cx)
+        } else {
+            let handles = window.use_keyed_state(id.clone(), cx, |_, cx| {
+                (cx.focus_handle(), cx.focus_handle())
+            });
+            handles.read(cx).clone()
+        };
         if row.selected {
             self.sidebar_ui.current.replace(Some(open.clone()));
         }
@@ -412,8 +478,9 @@ impl Tau {
             )
             .child(time)
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.dispatch(select.clone(), cx);
-                this.focus_editor(window, cx);
+                if this.sidebar_session_dispatch(select.clone(), cx) {
+                    this.focus_editor(window, cx);
+                }
             }));
         let select_button = self.hints.attach(
             select_button,
@@ -492,11 +559,84 @@ impl Tau {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.dispatch(action.clone(), cx);
-                            this.focus_editor(window, cx);
+                            if this.sidebar_session_dispatch(action.clone(), cx) {
+                                this.focus_editor(window, cx);
+                            }
                         })),
                 )
             })
+    }
+
+    pub fn open_project_button(
+        &self,
+        theme: Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let focus =
+            window.use_keyed_state("hint-focus-open-project", cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx).clone();
+        let anchor = std::rc::Rc::new(std::cell::Cell::new(gpui_kit::Point::default()));
+        let measured = anchor.clone();
+        let pointer_anchor = anchor.clone();
+        let pointer_focus = focus.clone();
+        let enabled = self.view.remote.enabled;
+        let disabled = self.view.projects_disabled || self.view.projects_state.disabled;
+        self.hints
+            .attach(
+                theme
+                    .header_action(
+                        "open-project",
+                        "Open Project",
+                        include_bytes!("../assets/product-icons/folder-plus.svg"),
+                    )
+                    .disabled(disabled)
+                    .when(enabled, |b| b.aria_expanded(self.open_project_menu_open())),
+                "open-project",
+                focus.clone(),
+                Hint::new("Open Project").shortcut("⌘O", "Ctrl+O"),
+                window,
+                cx,
+            )
+            .on_click(
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                    if this.view.remote.enabled {
+                        this.show_open_project_menu(
+                            pointer_focus.clone(),
+                            pointer_anchor.get(),
+                            event.is_keyboard(),
+                            false,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.open_workspace(window, cx);
+                    }
+                }),
+            )
+            .on_prepaint(move |bounds, _, _| {
+                measured.set(bounds.origin - gpui_kit::point(px(0.), px(5.)));
+            })
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if !disabled
+                    && this.view.remote.enabled
+                    && !event.is_held
+                    && key.modifiers.number_of_modifiers() == 0
+                    && matches!(key.key.as_str(), "up" | "down")
+                {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    this.show_open_project_menu(
+                        focus.clone(),
+                        anchor.get(),
+                        true,
+                        key.key == "up",
+                        window,
+                        cx,
+                    );
+                }
+            }))
     }
 
     pub fn sidebar(
@@ -507,132 +647,19 @@ impl Tau {
     ) -> impl IntoElement {
         self.sidebar_ui.current.replace(None);
         let archived = self.view.archived.is_some();
-        let archive_budget = window.use_keyed_state("archive-budget", cx, |_, _| ARCHIVE_BATCH);
-        let archive_scroll =
-            window.use_keyed_state("archive-scroll", cx, |_, _| ScrollHandle::new());
         let mut list = div()
             .id(if archived { "archived" } else { "projects" })
+            .test_support()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p(px(6.))
+            .when(archived, |d| d.flex().flex_col().overflow_hidden())
+            .when(!archived, |d| d.overflow_y_scroll())
             .on_hover(cx.listener(|this, hold, _, cx| {
                 this.dispatch(Action::HoldSessions { hold: *hold }, cx);
             }));
-        if let Some(groups) = &self.view.archived {
-            let scroll = archive_scroll.read(cx).clone();
-            let budget = archive_budget.clone();
-            list = list.track_scroll(&scroll).on_scroll(move |_, _, cx| {
-                if scroll.max_offset().y + scroll.offset().y <= px(200.) {
-                    budget.update(cx, |value, cx| {
-                        *value = value.saturating_add(ARCHIVE_BATCH);
-                        cx.notify();
-                    });
-                }
-            });
-            let mut remaining = *archive_budget.read(cx);
-            let mut has_more = false;
-            if groups.is_empty() {
-                list = list.child(
-                    div()
-                        .p(px(5.))
-                        .text_size(px(10.))
-                        .text_color(rgb(theme.faint))
-                        .child("No archived sessions"),
-                );
-            }
-            for group in groups {
-                let id = format!("archive-group-{}", group.label);
-                let closed = window.use_keyed_state(id.clone(), cx, |_, _| false);
-                let expanded = !*closed.read(cx);
-                if expanded && remaining == 0 {
-                    has_more = true;
-                    break;
-                }
-                list = list.child(
-                    theme
-                        .button(id.clone(), group.label.clone())
-                        .map(|b| {
-                            self.hints.button(
-                                b,
-                                &id,
-                                Hint::new(format!(
-                                    "{} {}",
-                                    if expanded { "Collapse" } else { "Expand" },
-                                    group.label
-                                )),
-                                window,
-                                cx,
-                            )
-                        })
-                        .aria_expanded(expanded)
-                        .w_full()
-                        .justify_start()
-                        .h(px(22.))
-                        .mt(px(6.))
-                        .px(px(5.))
-                        .gap(px(4.))
-                        .text_color(rgb(theme.muted))
-                        .text_size(px(10.))
-                        .child(group.label.clone())
-                        .child(theme.control_icon(
-                            if expanded {
-                                CHEVRON_DOWN
-                            } else {
-                                CHEVRON_RIGHT
-                            },
-                            10.,
-                            theme.muted,
-                        ))
-                        .on_click(move |_, _, cx| {
-                            closed.update(cx, |v, cx| {
-                                *v = !*v;
-                                cx.notify();
-                            })
-                        }),
-                );
-                if expanded {
-                    let shown = archive_take(&mut remaining, group.items.len());
-                    for session in group.items.iter().take(shown) {
-                        list = list.child(self.session_row(
-                            Entry::Archived(session),
-                            theme,
-                            window,
-                            cx,
-                        ));
-                    }
-                    if shown < group.items.len() {
-                        has_more = true;
-                        break;
-                    }
-                }
-            }
-            if has_more {
-                list = list.child(
-                    theme
-                        .button("archive-more", "Show More Archived Sessions")
-                        .map(|b| {
-                            self.hints.button(
-                                b,
-                                "archive-more",
-                                Hint::new("Show More Archived Sessions"),
-                                window,
-                                cx,
-                            )
-                        })
-                        .w_full()
-                        .h(px(28.))
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.muted))
-                        .child("Show More")
-                        .on_click(move |_, _, cx| {
-                            archive_budget.update(cx, |value, cx| {
-                                *value = value.saturating_add(ARCHIVE_BATCH);
-                                cx.notify();
-                            })
-                        }),
-                );
-            }
+        if archived {
+            list = list.child(self.archive_list(theme, window, cx));
         } else {
             for project in &self.view.projects {
                 let id = project.id.clone();
@@ -892,35 +919,56 @@ impl Tau {
             .child(
                 div()
                     .h(px(30.))
+                    .flex_shrink_0()
                     .window_control_area(WindowControlArea::Drag),
             )
             .child(list)
             .child(self.sidebar_resize_handle(theme, window, cx))
             .child(
-                div().p(px(6.)).flex_shrink_0().child(
-                    theme
-                        .header_action("show-archive", label, ARCHIVE)
-                        .when(archived, |b| b.bg(rgba(theme.selected)).opacity(1.))
-                        .map(|b| {
-                            self.hints.button(
-                                b,
-                                "show-archive",
-                                Hint::new(label).shortcut("⌘⇧H", "Ctrl+Shift+H"),
-                                window,
-                                cx,
+                div()
+                    .p(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .flex_shrink_0()
+                    .child(self.open_project_button(theme, window, cx))
+                    .child(
+                        theme
+                            .header_action("show-archive", label, ARCHIVE)
+                            .when(archived, |b| b.bg(rgba(theme.selected)).opacity(1.))
+                            .map(|b| {
+                                self.hints.button(
+                                    b,
+                                    "show-archive",
+                                    Hint::new(label).shortcut("⌘⇧H", "Ctrl+Shift+H"),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dispatch(Action::ShowArchive { show: !archived }, cx)
+                            })),
+                    )
+                    .child(
+                        theme
+                            .action(
+                                "settings",
+                                "Settings",
+                                crate::theme::Tone::Ghost,
+                                crate::theme::Size::Sm,
+                                false,
                             )
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.dispatch(Action::ShowArchive { show: !archived }, cx)
-                        })),
-                ),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            ),
+                    ),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{archive_take, clamp_width, project_indicator, resize_key};
+    use super::{clamp_width, project_indicator, resize_key};
 
     #[test]
     fn sidebar_resize_matches_vue_limits_and_keyboard_steps() {
@@ -950,14 +998,5 @@ mod tests {
         );
         assert_eq!(project_indicator(true, ["draft"].into_iter()), "draft");
         assert_eq!(project_indicator(true, [""].into_iter()), "");
-    }
-
-    #[test]
-    fn archive_budget_is_shared_across_expanded_groups() {
-        let mut remaining = 50;
-        assert_eq!(archive_take(&mut remaining, 23), 23);
-        assert_eq!(archive_take(&mut remaining, 1000), 27);
-        assert_eq!(archive_take(&mut remaining, 10), 0);
-        assert_eq!(remaining, 0);
     }
 }

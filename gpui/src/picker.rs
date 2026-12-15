@@ -145,6 +145,11 @@ fn fuzzy_match(text: &str, query: &str) -> bool {
 #[derive(Clone, PartialEq)]
 pub enum Selection {
     Open(Picker),
+    OpenWorkspace,
+    OpenRemote,
+    Settings,
+    AttachFiles,
+    RemoveProject(String),
     Rename,
     Find,
     ReviewQueue,
@@ -157,27 +162,31 @@ pub enum Selection {
 fn command_order(label: &str) -> usize {
     match label {
         "New Session" => 0,
-        "Switch Session…" => 1,
-        "Switch Project…" => 2,
-        "Rename Session" => 3,
-        "Archive Session" | "Unarchive Session" => 4,
-        "Mark as Read" | "Mark as Unread" => 5,
-        "Show Archived Sessions" | "Show Sessions" => 6,
+        "Open Project" => 1,
+        "Open Remote Project" => 2,
+        "Switch Session…" => 3,
+        "Switch Project…" => 4,
+        "Rename Session" => 5,
+        "Archive Session" | "Unarchive Session" => 6,
+        "Mark as Read" | "Mark as Unread" => 7,
+        "Show Archived Sessions" | "Show Sessions" => 8,
         "Collapse Project" | "Expand Project" | "Move Project Up" | "Move Project Down"
-        | "Rename Project…" => 7,
-        "Focus Composer" => 8,
-        "Focus Sidebar" => 9,
-        "Find in Transcript" => 10,
-        "Choose Model…" => 11,
-        "Choose Thinking Effort…" => 12,
-        "Stop Pi" => 13,
-        "Clear Queued Messages" => 14,
-        "Review Unsent Messages" => 15,
-        "Quit Tau" => 16,
-        "Load Earlier Messages" => 17,
-        "Next Session" => 18,
-        "Previous Session" => 19,
-        _ => 20,
+        | "Rename Project…" | "Remove Project" => 9,
+        "Focus Composer" => 10,
+        "Focus Sidebar" => 11,
+        "Find in Transcript" => 12,
+        "Choose Model…" => 13,
+        "Choose Thinking Effort…" => 14,
+        "Stop Pi" => 15,
+        "Clear Queued Messages" => 16,
+        "Review Unsent Messages" => 17,
+        "Settings" | "Attach Files" => 18,
+        "Quit Tau" => 19,
+        "Load Earlier Messages" => 20,
+        "Reconnect Remote Session" | "Retry Session" => 21,
+        "Next Session" => 22,
+        "Previous Session" => 23,
+        _ => 24,
     }
 }
 
@@ -385,6 +394,57 @@ impl Tau {
                 } else {
                     "Ctrl+Shift+"
                 };
+                if !view.projects_disabled {
+                    items.push(Item {
+                        label: "Open Project".into(),
+                        detail: format!("{modifier}O"),
+                        selected: false,
+                        action: Selection::OpenWorkspace,
+                    });
+                    if view.remote.enabled {
+                        items.push(Item {
+                            label: "Open Remote Project".into(),
+                            detail: if crate::shortcuts::apple() {
+                                "⌘⌥O".into()
+                            } else {
+                                "Ctrl+Alt+O".into()
+                            },
+                            selected: false,
+                            action: Selection::OpenRemote,
+                        });
+                    }
+                }
+                if !view.projects_disabled && view.prompt.is_none() {
+                    items.push(Item {
+                        label: "Settings".into(),
+                        detail: format!("{modifier},"),
+                        selected: false,
+                        action: Selection::Settings,
+                    });
+                }
+                if view.attachments.can_attach {
+                    items.push(Item {
+                        label: "Attach Files".into(),
+                        detail: String::new(),
+                        selected: false,
+                        action: Selection::AttachFiles,
+                    });
+                }
+                if view.feedback_state.can_retry && !view.feedback_state.busy {
+                    items.push(Item {
+                        label: if view.feedback_state.remote {
+                            "Reconnect Remote Session"
+                        } else {
+                            "Retry Session"
+                        }
+                        .into(),
+                        detail: format!("{shifted}C"),
+                        selected: false,
+                        action: Selection::Run(Action::Retry {
+                            target: view.target.clone(),
+                        }),
+                    });
+                }
                 if !view.projects_disabled && !view.project.is_empty() {
                     items.push(Item {
                         label: "New Session".into(),
@@ -431,6 +491,12 @@ impl Tau {
                         .iter()
                         .find(|p| p.path == view.project)
                 {
+                    items.push(Item {
+                        label: "Remove Project".into(),
+                        detail: String::new(),
+                        selected: false,
+                        action: Selection::RemoveProject(project.path.clone()),
+                    });
                     for (verb, label, enabled) in [
                         (
                             "toggle",
@@ -774,7 +840,37 @@ impl Tau {
     }
 
     fn choose(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        // Mouse callbacks can outlive the frame that made an action eligible.
+        let Some(picker) = self.picker else { return };
+        if self.host.is_none()
+            || !self
+                .items(picker)
+                .iter()
+                .any(|item| item.action == selection)
+        {
+            return;
+        }
         match selection {
+            Selection::OpenWorkspace => {
+                self.close_picker(window, cx);
+                self.open_workspace(window, cx);
+            }
+            Selection::OpenRemote => {
+                self.close_picker(window, cx);
+                self.open_remote(window, cx);
+            }
+            Selection::Settings => {
+                self.close_picker(window, cx);
+                self.open_settings(window, cx);
+            }
+            Selection::AttachFiles => {
+                self.close_picker(window, cx);
+                self.open_attachments(window, cx);
+            }
+            Selection::RemoveProject(project) => {
+                self.close_picker(window, cx);
+                self.remove_project(project, window, cx);
+            }
             Selection::Open(picker) => self.open_picker(picker, window, cx),
             Selection::Quit => {
                 self.close_picker(window, cx);
@@ -880,8 +976,11 @@ impl Tau {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.picker, Some(Picker::Models | Picker::Efforts))
-            && (next.settings_disabled || next.prompt.is_some() || next.target != self.view.target)
+        if self.picker.is_some()
+            && (next.target != self.view.target
+                || next.project != self.view.project
+                || (matches!(self.picker, Some(Picker::Models | Picker::Efforts))
+                    && (next.settings_disabled || next.prompt.is_some())))
         {
             self.close_picker(window, cx);
         }
@@ -1009,9 +1108,13 @@ impl Tau {
                     )
                 ) {
                 self.view.title.clone()
-            } else if let Selection::Run(Action::Projects { path, verb, .. }) = &item.action
-                && verb == "rename"
-            {
+            } else if let Some(path) = match &item.action {
+                Selection::Run(Action::Projects { path, verb, .. }) if verb == "rename" => {
+                    Some(path)
+                }
+                Selection::RemoveProject(path) => Some(path),
+                _ => None,
+            } {
                 self.view
                     .projects_state
                     .items
@@ -1279,6 +1382,9 @@ mod tests {
         assert!(command_order("Switch Session…") < command_order("Rename Session"));
         assert!(command_order("Show Archived Sessions") < command_order("Collapse Project"));
         assert!(command_order("Rename Project…") < command_order("Focus Composer"));
+        assert!(command_order("Remove Project") < command_order("Focus Composer"));
+        assert!(command_order("Open Project") < command_order("Switch Session…"));
+        assert!(command_order("Settings") < command_order("Quit Tau"));
         assert!(command_order("Choose Model…") < command_order("Stop Pi"));
     }
 
