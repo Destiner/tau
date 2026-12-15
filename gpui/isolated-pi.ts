@@ -20,7 +20,7 @@ interface Launch {
 
 interface Profile {
   env: NodeJS.ProcessEnv;
-  launches: () => Promise<Launch[]>;
+  launches: (shell?: 'gpui' | 'tauri') => Promise<Launch[]>;
 }
 
 type Model = (
@@ -224,7 +224,7 @@ async function withIsolatedPi(
     TAU_NODE_PATH: node,
   });
 
-  async function launches(): Promise<Launch[]> {
+  async function launches(shell: 'gpui' | 'tauri' = 'gpui'): Promise<Launch[]> {
     const result: Launch[] = [];
     for (const name of await readdir(launchesDir)) {
       assert(/^\d+$/.test(name));
@@ -232,8 +232,18 @@ async function withIsolatedPi(
         .trimEnd()
         .split('\n');
       const directory = args.indexOf('--session-dir');
-      assert(directory >= 0 && within(await realpath(args[directory + 1]!)));
       const index = args.indexOf('--session');
+      if (shell === 'tauri' && directory < 0) {
+        // Release Tauri opens the saved file directly in the private Pi agent dir.
+        assert(
+          index >= 0 &&
+            (await realpath(args[index + 1]!)).startsWith(
+              join(agent, 'sessions') + '/',
+            ),
+        );
+      } else {
+        assert(directory >= 0 && within(await realpath(args[directory + 1]!)));
+      }
       if (index < 0) {
         result.push({ pid: Number(name) });
         continue;
