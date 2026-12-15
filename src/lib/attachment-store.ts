@@ -233,6 +233,10 @@ class AttachmentDraftStore {
     });
   }
 
+  flush(): Promise<void> {
+    return this.tail;
+  }
+
   async restore(): Promise<
     {
       record: StoredAttachmentRecord;
@@ -336,9 +340,38 @@ let identityFor:
   ((controller: SessionController) => DraftIdentity | undefined) | undefined;
 let observedControllers: (() => SessionController[]) | undefined;
 
+function installAttachmentDraftStorage(storage: AttachmentStorage): {
+  store: AttachmentDraftStore;
+  stop: () => Promise<void>;
+} {
+  if (activeStore || stopWatching || observedControllers)
+    throw new Error('Attachment draft storage is already active.');
+  const store = new AttachmentDraftStore(storage);
+  activeStore = store;
+  return {
+    store,
+    async stop(): Promise<void> {
+      if (activeStore !== store) return;
+      stopWatching?.();
+      stopWatching = undefined;
+      const writes = await Promise.allSettled(
+        (observedControllers?.() ?? []).map(flushAttachmentDrafts),
+      );
+      await store.flush();
+      if (writes.some((result) => result.status === 'rejected'))
+        throw new Error(storageError);
+      if (activeStore === store) {
+        activeStore = undefined;
+        observedControllers = undefined;
+        identityFor = undefined;
+      }
+    },
+  };
+}
+
 function enableAttachmentDraftStore(): AttachmentDraftStore | undefined {
   // Browser fixtures and disposable native development must never reuse drafts.
-  if (!import.meta.env.DEV && isTauri() && typeof indexedDB !== 'undefined') {
+  if (!import.meta.env?.DEV && isTauri() && typeof indexedDB !== 'undefined') {
     activeStore ??= new AttachmentDraftStore(indexedDbStorage());
   }
   return activeStore;
@@ -480,6 +513,7 @@ function stopAttachmentDraftObservation(): void {
 export {
   AttachmentDraftStore,
   enableAttachmentDraftStore,
+  installAttachmentDraftStorage,
   observeAttachmentDrafts,
   flushAttachmentDrafts,
   stopAttachmentDraftObservation,

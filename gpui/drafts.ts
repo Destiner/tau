@@ -34,25 +34,27 @@ function uncertainDrafts(controller: SessionController): string[] {
   if (pending) result.push(pending.draft);
   if (submitted && (!pending || submitted.requestId !== pending.stateRequestId))
     result.push(submitted.draft);
-  const attachments = controller.queueSubmissions.filter(
-    (item) => item.attachmentId,
-  );
-  const queue = visibleQueue(
-    {
-      steering: controller.queue.steering.filter(
-        (text) => !attachments.some((item) => item.text === text),
-      ),
-      followUp: controller.queue.followUp.filter(
-        (text) => !attachments.some((item) => item.text === text),
-      ),
-    },
-    controller.queueSubmissions.filter((item) => !item.attachmentId),
-  );
-  result.push(
-    ...queue.steering,
-    ...queue.followUp,
-    ...attachments.map((item) => item.draft),
-  );
+  const queue = visibleQueue(controller.queue, controller.queueSubmissions);
+  for (const item of controller.queueSubmissions) {
+    if (!item.attachmentId) continue;
+    // Before staging, visibleQueue omits this submission. Afterwards replace
+    // only its occurrence, not identical messages already in either lane.
+    if (item.text !== item.draft.trim()) {
+      const lane = item.kind === 'steer' ? queue.steering : queue.followUp;
+      const index = lane.lastIndexOf(item.text);
+      if (index >= 0) lane.splice(index, 1);
+    }
+    result.push(item.draft);
+  }
+  const send = controller.attachmentSend;
+  if (
+    send &&
+    pending?.attachmentId !== send.id &&
+    submitted?.attachmentId !== send.id &&
+    !controller.queueSubmissions.some((item) => item.attachmentId === send.id)
+  )
+    result.push(send.draft);
+  result.push(...queue.steering, ...queue.followUp);
   return result
     .map((text) => parseAttachmentReferences(text)?.text ?? text)
     .filter((text) => text.length > 0);
@@ -79,7 +81,8 @@ function captureDrafts(): Draft[] {
     return record.active ||
       record.draft ||
       record.failed.length ||
-      record.uncertain.length
+      record.uncertain.length ||
+      hasAttachmentWork(controller)
       ? [record]
       : [];
   });
@@ -151,10 +154,12 @@ function incompatible(controller: SessionController): boolean {
 // Startup only, after workspace/controller initialization and before projection.
 // Validate the entire batch before changing shared state. No RPC, file access,
 // runtime setup, attachment hydration, or automatic message replay occurs here.
-function restoreDrafts(records: Draft[]): void {
+function restoreDrafts(records: Draft[]): Map<Draft, SessionController> {
+  const restored = new Map<Draft, SessionController>();
   if (!Array.isArray(records) || !state.workspace) fail();
   const owners = new Set<string>();
   const identities = new Set<string>();
+  const paths = new Set<string>();
   let active = false;
   const plans: {
     record: Draft;
@@ -165,19 +170,36 @@ function restoreDrafts(records: Draft[]): void {
   for (const record of records) {
     if (!valid(record)) fail();
     const key = JSON.stringify([record.project, record.session]);
+    const path = JSON.stringify([record.project, record.path]);
     if (
+      (record.path && paths.has(path)) ||
       owners.has(record.owner) ||
       identities.has(key) ||
       (active && record.active)
     )
       fail();
+    paths.add(path);
     owners.add(record.owner);
     identities.add(key);
     active ||= record.active;
     const projects = state.workspace.projects.filter(
       (project) => project.path === record.project,
     );
-    if (projects.length !== 1) fail();
+    // Native input journals can retain an empty active association across
+    // intentional removal. Attachment owners are validated separately first.
+    if (
+      !projects.length &&
+      record.active &&
+      !record.draft &&
+      !record.failed.length &&
+      !record.uncertain.length
+    )
+      continue;
+    if (
+      projects.length !== 1 ||
+      state.removingProjectPaths.includes(record.project)
+    )
+      fail();
     const project = projects[0]!;
     const sessions = [
       ...project.sessions,
@@ -239,10 +261,10 @@ function restoreDrafts(records: Draft[]): void {
     let { session, controller } = plan;
     if (!session) {
       const key = nextControllerKey();
-      session = createPhantomSession(project.path, key);
-      state.ephemeralSessions.push(
-        session as ReturnType<typeof createPhantomSession>,
-      );
+      const phantom = createPhantomSession(project.path, key);
+      phantom.selected = false;
+      state.ephemeralSessions.push(phantom);
+      session = phantom;
       controller = createController(project, session, key);
       // Missing saved identity is ambiguous, including its formerly unsent draft.
       if (!record.phantom && record.draft)
@@ -256,11 +278,15 @@ function restoreDrafts(records: Draft[]): void {
       !record.uncertain.some((text) => text.trim() === record.draft.trim())
     )
       controller.draft = record.draft;
-    controller.queueFailedDrafts.push(...record.failed, ...record.uncertain);
+    for (const text of record.failed) controller.queueFailedDrafts.push(text);
+    for (const text of record.uncertain)
+      controller.queueFailedDrafts.push(text);
     if (controller.queueFailedDrafts.length)
       controller.queueFeedback = reviewMessage;
+    restored.set(record, controller);
     if (record.active) setActiveSessionView(project, session, controller);
   }
+  return restored;
 }
 
-export { type Draft, captureDrafts, restoreDrafts };
+export { type Draft, captureDrafts, restoreDrafts, valid as validDraft };

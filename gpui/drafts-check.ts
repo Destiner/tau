@@ -236,6 +236,21 @@ assert.throws(() => restoreDrafts([record()]));
 state.workspace = null;
 assert.throws(() => restoreDrafts([record()]));
 
+// An empty native association may outlive intentional project removal. Any
+// pending work, or an inactive orphan, still blocks the whole batch.
+reset();
+const removed = record({ project: '/synthetic/removed', draft: '' });
+restoreDrafts([removed]);
+assert.equal(state.controllers.length, 0);
+for (const invalid of [
+  { ...removed, active: false },
+  { ...removed, uncertain: [''] },
+  { ...removed, failed: ['review'] },
+  { ...removed, draft: ' ' },
+])
+  assert.throws(() => restoreDrafts([invalid]));
+assert.equal(state.controllers.length, 0);
+
 // A submit checkpoint racing editor clearing is ambiguous, never a sendable draft.
 project = reset();
 controller = saved(project);
@@ -272,5 +287,38 @@ controller.submittedPrompt = {
 };
 controller.draft = 'independent text';
 assert.deepEqual(captureDrafts()[0]!.uncertain, ['synthetic text only']);
+
+// Attachment-only owners remain represented even off screen. Queue snapshots
+// preserve identical prior messages, but never duplicate the optimistic send.
+project = reset();
+controller = saved(project);
+controller.attachments = [{ id: 'file', name: 'synthetic.txt', size: 0 }];
+assert.equal(captureDrafts().length, 1);
+controller.attachmentSend = {
+  id: 'pending',
+  draft: 'hello',
+  files: controller.attachments,
+  queue: 'steer',
+};
+controller.attachments = [];
+assert.deepEqual(captureDrafts()[0]!.uncertain, ['hello']);
+controller.queue.steering = ['hello'];
+controller.queue.followUp = ['hello'];
+controller.queueSubmissions = [
+  {
+    id: 'request',
+    attachmentId: 'pending',
+    kind: 'steer',
+    text: 'hello',
+    draft: 'hello',
+    version: 0,
+    baselineCount: 1,
+  },
+];
+assert.deepEqual(captureDrafts()[0]!.uncertain, ['hello', 'hello', 'hello']);
+controller.queueSubmissions[0]!.text = 'synthetic wire';
+controller.queueSubmissions[0]!.baselineCount = 0;
+controller.queue.steering.push('synthetic wire');
+assert.deepEqual(captureDrafts()[0]!.uncertain, ['hello', 'hello', 'hello']);
 
 console.log('Draft checks passed (synthetic, no transport).');
