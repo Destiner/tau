@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Role, ScrollHandle, ScrollStrategy,
-    UniformListScrollHandle, Window,
+    Subscription, UniformListScrollHandle, Window,
     base::input::{InputAccessibility, InputEvent, InputState},
     prelude::*,
 };
@@ -68,6 +68,7 @@ struct Stop {
 
 pub struct SettingsUi {
     input: Entity<InputState>,
+    _listeners: [Subscription; 2],
     modal: FocusHandle,
     pub(super) trigger: FocusHandle,
     origin: Option<(String, FocusHandle)>,
@@ -92,21 +93,22 @@ impl SettingsUi {
             field.set_editor_style(Theme::for_window(window, cx).editor());
             field
         });
-        cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+        let change = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && this.settings_open() {
                 this.settings_search(input.read(cx).value().to_string(), cx);
             }
-        })
-        .detach();
-        cx.observe_global_in::<gpui_kit::component::Theme>(window, |this, window, cx| {
-            this.settings_ui.input.update(cx, |field, cx| {
-                field.set_editor_style(Theme::for_window(window, cx).editor());
-                cx.notify();
+        });
+        // Tau survives host Restart; these observers must follow this UI state instead.
+        let theme =
+            cx.observe_global_in::<gpui_kit::component::Theme>(window, |this, window, cx| {
+                this.settings_ui.input.update(cx, |field, cx| {
+                    field.set_editor_style(Theme::for_window(window, cx).editor());
+                    cx.notify();
+                });
             });
-        })
-        .detach();
         Self {
             input,
+            _listeners: [change, theme],
             modal: cx.focus_handle(),
             trigger: cx.focus_handle(),
             origin: None,

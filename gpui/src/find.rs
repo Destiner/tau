@@ -2,7 +2,7 @@ use std::{cell::Cell, collections::VecDeque, sync::Arc};
 
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, ListOffset, ListState, Pixels,
-    Role, TestSupportExt, Window,
+    Role, Subscription, TestSupportExt, Window,
     base::{
         InputBase,
         input::{InputAccessibility, InputEvent, InputState},
@@ -78,6 +78,11 @@ fn occurrences(text: &str, needle: &str, row: usize, hits: &mut Vec<Hit>) {
 }
 
 impl Session {
+    fn close(&mut self, hits: &mut Vec<Hit>) {
+        self.open = false;
+        *hits = Vec::new();
+    }
+
     fn search(&mut self, messages: &[Arc<Message>], hits: &mut Vec<Hit>, keep: usize) {
         hits.truncate(hits.partition_point(|hit| hit.row < keep));
         if self.query.trim().is_empty() {
@@ -159,6 +164,7 @@ impl Saved {
 
 pub struct FindUi {
     input: Entity<InputState>,
+    _listeners: [Subscription; 2],
     origin: Option<FocusHandle>,
     session: Session,
     saved: Saved,
@@ -179,14 +185,15 @@ impl FindUi {
             field.set_editor_style(Theme::for_window(window, cx).editor());
             field
         });
-        cx.observe_global_in::<gpui_kit::component::Theme>(window, |this, window, cx| {
-            this.find_ui.input.update(cx, |field, cx| {
-                field.set_editor_style(Theme::for_window(window, cx).editor());
-                cx.notify();
+        // Tau survives host Restart; these observers must follow this UI state instead.
+        let theme =
+            cx.observe_global_in::<gpui_kit::component::Theme>(window, |this, window, cx| {
+                this.find_ui.input.update(cx, |field, cx| {
+                    field.set_editor_style(Theme::for_window(window, cx).editor());
+                    cx.notify();
+                });
             });
-        })
-        .detach();
-        cx.subscribe(&input, |this, field, event: &InputEvent, cx| {
+        let change = cx.subscribe(&input, |this, field, event: &InputEvent, cx| {
             if !matches!(event, InputEvent::Change) || !this.find_visible() {
                 return;
             }
@@ -201,10 +208,10 @@ impl FindUi {
             find.session.search(&this.view.messages, &mut find.hits, 0);
             find.request_reveal();
             cx.notify();
-        })
-        .detach();
+        });
         Self {
             input,
+            _listeners: [theme, change],
             origin: None,
             saved: Saved::default(),
             session: Session::default(),
@@ -250,7 +257,7 @@ impl Tau {
         if switched {
             find.reveal.set(false);
             find.origin = None;
-            find.hits.clear();
+            find.hits = Vec::new();
             find.saved.switch(&self.view, next, &mut find.session);
             find.input.update(cx, |field, cx| {
                 field.set_value(find.session.query.clone(), window, cx)
@@ -294,9 +301,8 @@ impl Tau {
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let find = &mut self.find_ui;
-        find.session.open = false;
+        find.session.close(&mut find.hits);
         find.reveal.set(false);
-        find.hits.clear();
         self.hints.dismiss();
         if let Some(origin) = find.origin.take().filter(|handle| {
             handle.is_rendered(window)
@@ -662,6 +668,36 @@ mod tests {
         session.search(&rows, &mut hits, 2);
         assert_eq!(session.status(hits.len()), "2 / 2");
         assert_eq!(session.anchor, Some(("a".into(), 0)));
+    }
+
+    #[test]
+    fn released_results_rebuild_with_query_and_selected_occurrence_intact() {
+        let rows = [message("a", "user", "aaa"), message("b", "assistant", "aa")];
+        let mut session = Session {
+            open: true,
+            query: "a".into(),
+            ..Session::default()
+        };
+        let mut hits = Vec::new();
+        session.search(&rows, &mut hits, 0);
+        session.navigate(true, &rows, &hits);
+        let anchor = session.anchor.clone();
+        assert_eq!(session.status(hits.len()), "5 / 5");
+        assert!(hits.capacity() > 0);
+
+        session.close(&mut hits);
+        assert!(!session.open);
+        assert!(hits.is_empty());
+        assert_eq!(hits.capacity(), 0);
+        assert_eq!(session.query, "a");
+        assert_eq!(session.anchor, anchor);
+
+        session.open = true;
+        session.search(&rows, &mut hits, 0);
+        assert_eq!(session.status(hits.len()), "5 / 5");
+        assert_eq!(session.anchor, anchor);
+        assert_eq!(hits[session.ordinal].row, 1);
+        assert_eq!(hits[session.ordinal].start, 1);
     }
 
     #[test]
