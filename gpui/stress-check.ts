@@ -96,6 +96,7 @@ let deltas = 0;
 let interruptions = 0;
 let checkpoint = 'bootstrap';
 let failedActive: number | undefined;
+let diagnoseFailure: ((error: unknown) => Promise<void>) | undefined;
 
 const failures = new Map([
   ['Unknown or duplicate model submission', 'model-submission'],
@@ -264,7 +265,11 @@ async function runtimeFor(
 
 async function exercise(driver: Driver, profile: Profile): Promise<void> {
   const { run, expect, until } = driver;
+  let targetSession = sessions[2]!;
+  let targetTurn = bootstrap;
+  let paragraphTarget: { checkpoint: string; value: string } | undefined;
   const paragraph = async (value: string): Promise<void> => {
+    paragraphTarget = { checkpoint, value };
     await until(
       async () =>
         (await run('find role:paragraph')).filter(
@@ -272,6 +277,69 @@ async function exercise(driver: Driver, profile: Profile): Promise<void> {
         ).length === 1,
       'synthetic stream checkpoint',
     );
+  };
+  diagnoseFailure = async (error: unknown): Promise<void> => {
+    // Capture before teardown aborts connections or kills owned children.
+    console.error(
+      `stress checkpoint model=${JSON.stringify({
+        submitted: seen.includes(targetTurn.prompt),
+        phase: targetTurn.phase,
+        gate: Boolean(targetTurn.release),
+      })}`,
+    );
+    try {
+      const launches = await profile.launches();
+      const runtime = launches.find(
+        (launch) => launch.pid === targetSession.runtime,
+      );
+      console.error(
+        `stress checkpoint processes=${JSON.stringify({
+          windowAlive: alive(driver.pid),
+          targetBound: Boolean(runtime),
+          targetAlive: runtime ? alive(runtime.pid) : null,
+          targetOwned: runtime ? owned(runtime, driver.pid) : null,
+        })}`,
+      );
+    } catch {
+      console.error('stress checkpoint processes=unavailable');
+    }
+    // A timed-out driver reply may still be pending; do not desynchronize it.
+    if (['driver-timeout', 'window-closed'].includes(failureCode(error)))
+      return;
+    try {
+      const target = paragraphTarget;
+      if (target?.checkpoint === checkpoint) {
+        const matches = (await run('find role:paragraph')).filter(
+          (item) => item.label.trim() === target.value,
+        );
+        console.error(
+          `stress checkpoint paragraph=${JSON.stringify({
+            matches: matches.length,
+            visible: matches.filter((item) => item.visible).length,
+          })}`,
+        );
+      }
+      for (const selector of [
+        'id:session-title',
+        'id:composer',
+        'id:send',
+        'id:stop',
+        'id:retry',
+        'role:alert',
+        'id:recovery-status',
+        'id:feedback-dialog',
+      ]) {
+        const items = await run(`find ${selector}`);
+        console.error(
+          `stress checkpoint ${selector}=${JSON.stringify({
+            count: items.length,
+            visible: items.filter((item) => item.visible).length,
+          })}`,
+        );
+      }
+    } catch {
+      console.error('stress checkpoint ui=unavailable');
+    }
   };
   const select = async (session: Session): Promise<void> => {
     await run(`click role:button label:"${session.name}"`);
@@ -293,6 +361,8 @@ async function exercise(driver: Driver, profile: Profile): Promise<void> {
     await expect('id:composer', { value: session.draft });
   };
   const send = async (session: Session, turn: Turn): Promise<void> => {
+    targetSession = session;
+    targetTurn = turn;
     const stage = `${checkpoint.split('/')[0]}/send-${sessions.indexOf(session)}`;
     checkpoint = `${stage}-select`;
     await select(session);
@@ -362,6 +432,8 @@ async function exercise(driver: Driver, profile: Profile): Promise<void> {
     for (const session of schedule.finish) {
       checkpoint = `round-${round}/finish-${sessions.indexOf(session)}`;
       const turn = session.turns[round + (session === sessions[2] ? 1 : 0)]!;
+      targetSession = session;
+      targetTurn = turn;
       await select(session);
       await isolated(session);
       advance(turn);
@@ -510,6 +582,7 @@ try {
             await exercise(driver, profile);
           } catch (error) {
             failedActive = active;
+            await diagnoseFailure?.(error);
             throw error;
           }
         },
