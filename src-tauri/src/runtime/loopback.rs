@@ -41,6 +41,14 @@ impl Loopback {
         if !canonical(&self.root) {
             return Err(DENIED.into());
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = std::fs::metadata(&self.root).map_err(|_| DENIED)?;
+            if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+                return Err(DENIED.into());
+            }
+        }
         for suffix in [
             "remote/home",
             "remote/agent",
@@ -87,10 +95,16 @@ impl Loopback {
 
     pub(crate) fn session(&self, path: &str) -> bool {
         let path = Path::new(path);
-        canonical(path)
-            && path.is_file()
-            && path.starts_with(self.root.join("remote/agent/sessions"))
+        path.starts_with(self.root.join("remote/agent/sessions"))
+            && !path.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
             && path.extension().is_some_and(|ext| ext == "jsonl")
+            && canonical(path)
+            && path.is_file()
     }
 
     pub(crate) fn record(&self, record: &ProjectRecord) -> bool {
@@ -116,6 +130,61 @@ impl Loopback {
         Ok(())
     }
 
+    pub(crate) fn project_command(&self, command: &str, args: &Value) -> Result<(), String> {
+        self.validate()?;
+        if !args.is_object() {
+            return Err(DENIED.into());
+        }
+        if command == "forget_ssh_destination" {
+            let destination: crate::models::SshDestination =
+                serde_json::from_value(args["destination"].clone()).map_err(|_| DENIED)?;
+            return if destination.host == "tau-loopback"
+                && destination.user.is_none()
+                && destination.port.is_none()
+            {
+                Ok(())
+            } else {
+                Err(DENIED.into())
+            };
+        }
+        if args["connectionString"] != "tau-loopback" {
+            return Err(DENIED.into());
+        }
+        match command {
+            "probe_remote_project" => {
+                if !args["workingDirectory"].is_null() && args["workingDirectory"] != self.project()
+                {
+                    return Err(DENIED.into());
+                }
+            }
+            "list_remote_directories" | "import_remote_project" => {
+                if args["workingDirectory"] != self.project() {
+                    return Err(DENIED.into());
+                }
+                if command == "import_remote_project" && args["host"] != "loopback" {
+                    return Err(DENIED.into());
+                }
+            }
+            _ => return Err(DENIED.into()),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn scoped_listing(&self, listing: &Value) -> Result<Value, String> {
+        self.validate()?;
+        if listing["connectionString"] != "tau-loopback"
+            || listing["workingDirectory"] != self.project()
+        {
+            return Err(DENIED.into());
+        }
+        Ok(serde_json::json!({
+            "connectionString": "tau-loopback",
+            "workingDirectory": self.project(),
+            "host": "loopback",
+            "directories": [],
+        }))
+    }
+
     fn optional_session(&self, path: &Value) -> bool {
         path.is_null() || path.as_str().is_some_and(|path| self.session(path))
     }
@@ -131,6 +200,12 @@ mod tests {
         let fixture = Loopback {
             root: root.path().canonicalize().unwrap(),
         };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fixture.root, std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
         for suffix in [
             "remote/home",
             "remote/agent/sessions",
@@ -191,6 +266,82 @@ mod tests {
             let session = fixture.root.join("remote/agent/sessions/escape.jsonl");
             std::os::unix::fs::symlink("/etc/hosts", &session).unwrap();
             assert!(!fixture.session(session.to_str().unwrap()));
+        }
+    }
+
+    #[test]
+    fn project_picker_is_scoped_and_does_not_trust_listing_metadata() {
+        let (_root, fixture) = fixture();
+        let mut args = json!({
+            "connectionString": "tau-loopback",
+            "workingDirectory": fixture.project(),
+            "host": "loopback",
+        });
+        for command in [
+            "probe_remote_project",
+            "list_remote_directories",
+            "import_remote_project",
+        ] {
+            assert!(fixture.project_command(command, &args).is_ok());
+        }
+        for path in ["/", "/tmp", "..", "", "/remote/project"] {
+            args["workingDirectory"] = json!(path);
+            assert!(fixture
+                .project_command("list_remote_directories", &args)
+                .is_err());
+            assert!(fixture
+                .project_command("import_remote_project", &args)
+                .is_err());
+        }
+        args["workingDirectory"] = json!(fixture.project());
+        args["host"] = json!("external.invalid");
+        assert!(fixture
+            .project_command("import_remote_project", &args)
+            .is_err());
+        args["host"] = json!("loopback");
+        args["connectionString"] = json!("ssh tau-loopback");
+        assert!(fixture
+            .project_command("probe_remote_project", &args)
+            .is_err());
+        let listing = json!({
+            "connectionString": "tau-loopback",
+            "workingDirectory": fixture.project(),
+            "host": "untrusted.invalid",
+            "directories": [{"name":"escape", "path":"/external"}],
+        });
+        let scoped = fixture.scoped_listing(&listing).unwrap();
+        assert_eq!(scoped["host"], "loopback");
+        assert_eq!(scoped["directories"], json!([]));
+        let mut redirected = listing;
+        redirected["workingDirectory"] = json!(fixture.root.join("remote/home"));
+        assert!(fixture.scoped_listing(&redirected).is_err());
+    }
+
+    #[test]
+    fn forget_only_accepts_the_explicit_fixture_destination() {
+        let (_root, fixture) = fixture();
+        assert!(fixture
+            .project_command(
+                "forget_ssh_destination",
+                &json!({
+                    "destination": {"host": "tau-loopback"},
+                })
+            )
+            .is_ok());
+        for destination in [
+            json!({"host":"external.invalid"}),
+            json!({"host":"tau-loopback", "user":"root"}),
+            json!({"host":"tau-loopback", "port":22}),
+            Value::Null,
+        ] {
+            assert!(fixture
+                .project_command(
+                    "forget_ssh_destination",
+                    &json!({
+                        "destination": destination,
+                    })
+                )
+                .is_err());
         }
     }
 

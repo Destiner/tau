@@ -81,17 +81,20 @@ function createProjects(
     else void newSession(target);
   }
 
-  async function addLocalProject(): Promise<void> {
+  async function addLocalProject(path?: string | MouseEvent): Promise<void> {
     if (isIosTarget || projectActionsDisabled.value || localOpening) return;
+    const suppliedPath = typeof path === 'string' ? path : undefined;
     const intent = beginNavigation();
     localOpening = true;
     let selection: string | null;
     try {
-      selection = await open({
-        directory: true,
-        multiple: false,
-        title: 'Choose a Project Folder',
-      });
+      selection =
+        suppliedPath ??
+        (await open({
+          directory: true,
+          multiple: false,
+          title: 'Choose a Project Folder',
+        }));
     } catch {
       if (isCurrentNavigation(intent))
         setWorkspaceError(errorCopy.folderPicker);
@@ -116,6 +119,7 @@ function createProjects(
       const project = mergeImportedProject(imported);
       if (project) activateProject(project);
     } catch {
+      if (suppliedPath) throw new Error(errorCopy.importProject);
       if (isCurrentNavigation(intent))
         setWorkspaceError(errorCopy.importProject);
     }

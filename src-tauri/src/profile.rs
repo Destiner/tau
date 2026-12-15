@@ -134,7 +134,15 @@ pub(crate) fn initialize_isolated(root: &Path, resume: bool) -> Result<(), Strin
             }
         }
     } else {
-        std::fs::create_dir(root).map_err(|_| "Expected a fresh test workspace.")?;
+        let mut workspace = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            workspace.mode(0o700);
+        }
+        workspace
+            .create(root)
+            .map_err(|_| "Expected a fresh test workspace.")?;
         std::fs::create_dir(&profile.data_dir).map_err(|_| "Cannot create workspace data.")?;
         #[cfg(unix)]
         {

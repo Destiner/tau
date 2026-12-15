@@ -1,6 +1,7 @@
 //! Desktop command surface for the isolated native preview. The Tauri command
 //! wrappers and this entry point both call the same process and storage code.
 pub(crate) mod loopback;
+mod projects;
 
 use crate::{pi, profile, storage};
 use serde_json::Value;
@@ -24,6 +25,7 @@ fn directory(name: &str) -> Result<PathBuf, String> {
 
 fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
     path.is_absolute()
+        && path.starts_with(root)
         && path
             .canonicalize()
             .is_ok_and(|p| p.starts_with(root) && p != root)
@@ -76,7 +78,11 @@ impl Runtime {
             "validate_isolated_workspace",
             serde_json::json!({"root": root}),
         )?;
-        if let Some(fixture) = &loopback {
+        // A picker preview can explicitly start without an imported remote.
+        if let Some(fixture) = loopback
+            .as_ref()
+            .filter(|_| env::var("TAU_GPUI_LOOPBACK_SEED").as_deref() != Ok("0"))
+        {
             let workspace = storage::invoke("load_workspace", Value::Null)?;
             let present = workspace["projects"].as_array().is_some_and(|projects| {
                 projects
@@ -145,15 +151,95 @@ impl Runtime {
                     | "read_pi_frontend_revision"
                     | "cancel_saved_transcript"
             ))
-            || command == "load_workspace"
+            || matches!(
+                command,
+                "load_workspace"
+                    | "gpui_local_projects"
+                    | "import_project"
+                    | "remove_project"
+                    | "set_active_session"
+                    | "set_active_project"
+                    | "set_project_collapsed"
+                    | "register_session"
+                    | "read_saved_transcript"
+                    | "archive_session"
+                    | "unarchive_session"
+                    | "rename_project"
+                    | "reorder_projects"
+            )
         {
             storage::invoke(
                 "validate_isolated_workspace",
                 serde_json::json!({"root": self.root}),
             )
-            .map_err(Value::String)?;
+            .map_err(|_| {
+                Value::String(
+                    "The isolated workspace is unsafe or unavailable. Relaunch the preview.".into(),
+                )
+            })?;
         }
         match command {
+            "gpui_local_projects" => {
+                return serde_json::to_value(
+                    projects::local_projects(&self.recovery_directory()).map_err(Value::String)?,
+                )
+                .map_err(|_| Value::String("Cannot read isolated projects.".into()));
+            }
+            "import_project" => {
+                let path = args["path"].as_str().unwrap_or_default();
+                projects::validate_import(&self.recovery_directory(), path.as_ref())
+                    .map_err(Value::String)?;
+            }
+            "remove_project" => {
+                let path = args["path"].as_str().unwrap_or_default();
+                if storage::registered_project(path)?.is_none() {
+                    return Err("The project is no longer imported in Tau.".into());
+                }
+            }
+            "probe_remote_project"
+            | "list_remote_directories"
+            | "import_remote_project"
+            | "forget_ssh_destination"
+                if self.loopback.is_some() =>
+            {
+                let fixture = self
+                    .loopback
+                    .as_ref()
+                    .ok_or_else(|| Value::String("The loopback fixture is unavailable.".into()))?;
+                let active = loopback::Loopback::from_env().map_err(Value::String)?;
+                if active.project() != fixture.project() {
+                    return Err("The loopback profile changed; relaunch the preview.".into());
+                }
+                fixture
+                    .project_command(command, &args)
+                    .map_err(Value::String)?;
+                return if matches!(command, "probe_remote_project" | "list_remote_directories") {
+                    // Probe the fixture project, never the remote login home. Do not
+                    // expose parent/sibling navigation or untrusted host metadata.
+                    let listing = storage::invoke(
+                        "list_remote_directories",
+                        serde_json::json!({
+                            "connectionString": "tau-loopback",
+                            "workingDirectory": fixture.project(),
+                        }),
+                    )
+                    .map_err(|_| {
+                        Value::String("Cannot read the loopback project. Try again.".into())
+                    })?;
+                    fixture.scoped_listing(&listing).map_err(Value::String)
+                } else {
+                    storage::invoke(command, args).map_err(|_| {
+                        Value::String(
+                            if command == "import_remote_project" {
+                                "Cannot import the loopback project. Try again."
+                            } else {
+                                "Cannot forget the loopback connection. Try again."
+                            }
+                            .into(),
+                        )
+                    })
+                };
+            }
             "start_pi_remote" | "read_remote_model_scope" if self.loopback.is_some() => {
                 let fixture = self.loopback.as_ref().expect("checked fixture");
                 let active = loopback::Loopback::from_env().map_err(Value::String)?;
@@ -203,7 +289,10 @@ impl Runtime {
             | "claim_pi_frontend"
             | "start_pi"
             | "send_pi"
-            | "stop_pi" => self.pi.invoke(command, args),
+            | "stop_pi"
+            | "agent_settings_request"
+            | "agent_settings_close"
+            | "agent_settings_cancel" => self.pi.invoke(command, args),
             "load_workspace"
             | "read_model_scope"
             | "set_active_session"
@@ -216,6 +305,16 @@ impl Runtime {
             | "unarchive_session"
             | "rename_project"
             | "reorder_projects" => storage::invoke(command, args).map_err(Value::String),
+            "import_project" | "remove_project" => storage::invoke(command, args).map_err(|_| {
+                Value::String(
+                    if command == "import_project" {
+                        "Cannot import this project. Check the isolated project and try again."
+                    } else {
+                        "Cannot remove this project. Try again."
+                    }
+                    .into(),
+                )
+            }),
             _ => Err("Command not enabled in the isolated profile.".into()),
         }
     }
@@ -245,8 +344,9 @@ mod tests {
             "probe_remote_project",
             "read_remote_model_scope",
             "import_remote_project",
-            "import_project",
-            "agent_settings_request",
+            "forget_ssh_destination",
+            "list_remote_directories",
+            "agent_settings_delete",
             "read_admin_mode",
             "unknown_command",
         ] {

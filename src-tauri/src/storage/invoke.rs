@@ -6,7 +6,7 @@ use serde_json::Value;
 /// Uses the Vue command names and camelCase arguments without a second storage model.
 /// Unknown commands fail closed. Remote inspection commands require the host's
 /// explicit opt-in before dispatch because they launch the system SSH client.
-pub(crate) fn invoke(command: &str, args: Value) -> Result<Value, String> {
+pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
     if !args.is_null() && !args.is_object() {
         return Err("Command arguments must be an object.".into());
     }
@@ -30,6 +30,19 @@ pub(crate) fn invoke(command: &str, args: Value) -> Result<Value, String> {
         let profile = crate::profile::current()?;
         let root = profile.data_dir().parent().ok_or("Invalid test profile.")?;
         validate_local_storage(root)?;
+        if command == "import_project" {
+            let path: String = arg(&args, "path")?;
+            validate_isolated_path(root, std::path::Path::new(&path))?;
+            let normalized = std::path::Path::new(&path)
+                .canonicalize()
+                .map_err(|_| "Cannot resolve the isolated project.")?;
+            let path = normalized
+                .to_str()
+                .ok_or("Invalid isolated project path.")?;
+            // Use the mutation's canonical identity for preexisting session storage.
+            validate_isolated_session_storage(root, &default_session_dir(path)?)?;
+            args["path"] = Value::String(path.to_owned());
+        }
         if matches!(command, "register_session" | "read_saved_transcript") {
             let project_path: String = arg(&args, "projectPath")?;
             if registered_project(&project_path)?.is_some_and(|project| project.remote.is_none()) {
@@ -47,7 +60,16 @@ pub(crate) fn invoke(command: &str, args: Value) -> Result<Value, String> {
             } else {
                 None
             };
-            for project in load_project_registry()?.projects {
+            let registry = load_project_registry()?;
+            if registry.recent_ssh_destinations.iter().any(|destination| {
+                loopback.is_none()
+                    || destination.host != "tau-loopback"
+                    || destination.user.is_some()
+                    || destination.port.is_some()
+            }) {
+                return Err("The workspace is outside the test profile.".into());
+            }
+            for project in registry.projects {
                 let valid = if project.remote.is_some() {
                     loopback
                         .as_ref()
@@ -55,9 +77,15 @@ pub(crate) fn invoke(command: &str, args: Value) -> Result<Value, String> {
                 } else {
                     let path = std::path::Path::new(&project.path);
                     path.is_absolute()
-                        && path.canonicalize().is_ok_and(|resolved| {
-                            resolved == path && resolved.starts_with(&root) && resolved != root
+                        && path.starts_with(&root)
+                        && path != root.as_path()
+                        && !path.components().any(|part| {
+                            matches!(
+                                part,
+                                std::path::Component::ParentDir | std::path::Component::CurDir
+                            )
                         })
+                        && path.canonicalize().is_ok_and(|resolved| resolved == path)
                 };
                 if !valid {
                     return Err("The workspace is outside the test profile.".into());
@@ -196,6 +224,28 @@ mod tests {
         assert!(invoke("load_workspace", json!([])).is_err());
         assert!(invoke("register_session", json!({"projectPath": 3})).is_err());
         assert!(invoke("set_project_collapsed", json!({"path": "unused"})).is_err());
+    }
+
+    #[test]
+    fn preexisting_import_registry_cannot_redirect_session_reads() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let directory = root.join("sessions/new-project");
+        std::fs::create_dir_all(&directory).unwrap();
+        let registry = directory.join(crate::profile::SESSION_REGISTRY_FILENAME);
+        let contents = json!({"sessions":[{"id":"synthetic", "path":"/outside/session.jsonl"}]});
+        std::fs::write(&registry, serde_json::to_vec(&contents).unwrap()).unwrap();
+        assert!(validate_isolated_session_storage(&root, &directory).is_err());
+        let session = directory.join("synthetic.jsonl");
+        std::fs::write(&session, "").unwrap();
+        let contents = json!({"sessions":[{"id":"synthetic", "path":session}]});
+        std::fs::write(&registry, serde_json::to_vec(&contents).unwrap()).unwrap();
+        assert!(validate_isolated_session_storage(&root, &directory).is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&registry, registry.with_extension("tmp")).unwrap();
+            assert!(validate_isolated_session_storage(&root, &directory).is_err());
+        }
     }
 
     #[test]
