@@ -1,0 +1,213 @@
+import { computed, ref, watch, watchEffect } from 'vue';
+
+import { state } from '../src/composables/state';
+import type { NativeTransport } from '../src/lib/native-transport';
+import type { PiBridgeEvent } from '../src/lib/pi/bridge';
+
+import { captureDrafts, type Draft, restoreDrafts } from './drafts';
+import Formatter from './format';
+import createSession, { type Action } from './session';
+import { sameMessage } from './transcript';
+
+interface Reply {
+  reply: number;
+  ok: boolean;
+  value: unknown;
+}
+
+interface Pending {
+  resolve: (result: unknown) => void;
+  reject: (failure: unknown) => void;
+}
+
+const pending = new Map<number, Pending>();
+let nextId = 0;
+let receive: ((event: PiBridgeEvent) => void) | undefined;
+let blocked = false;
+
+const maxFrame = 32 * 1024 * 1024;
+let outputSeq = 0;
+function write(frame: object): void {
+  const line = JSON.stringify({ seq: ++outputSeq, ...frame }) + '\n';
+  if (Buffer.byteLength(line) > maxFrame) process.exit(1);
+  const writable = process.stdout.write(line);
+  if (!writable && !blocked) {
+    blocked = true;
+    process.stdout.once('drain', () => {
+      blocked = false;
+      flush();
+    });
+  }
+}
+
+const native: NativeTransport = {
+  invoke<T>(command: string, args = {}): Promise<T> {
+    if (pending.size >= 256)
+      return Promise.reject(new Error('Native bridge is busy'));
+    const id = ++nextId;
+    return new Promise<unknown>((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      write({ kind: 'invoke', id, command, args });
+    }) as Promise<T>;
+  },
+  listen(handler) {
+    receive = handler;
+    return () => {
+      if (receive === handler) receive = undefined;
+    };
+  },
+};
+
+const isolated = process.env.TAU_GPUI_RUNTIME === 'isolated';
+const session = createSession(process.argv[2], isolated ? native : undefined);
+const ack = ref(0);
+const records = computed(() => (isolated ? captureDrafts() : []));
+let ready = false;
+let dirty = false;
+let previous: typeof session.view.value | undefined;
+
+const formatter = new Formatter(schedule);
+function schedule(): void {
+  if (!dirty) setImmediate(flush);
+  dirty = true;
+}
+
+// Only coalesce render frames. Native commands, RPC events and acknowledgements
+// must remain ordered even when a large transcript fills the pipe.
+function flush(): void {
+  if (blocked || !dirty) return;
+  dirty = false;
+  const snapshot = session.view.value;
+  const view = {
+    ...snapshot,
+    messages: snapshot.messages.map((m) => ({
+      ...m,
+      details: { ...m.details },
+    })),
+  };
+  formatter.project(view.target, view.messages);
+  let keep = 0;
+  if (previous?.target === view.target) {
+    while (keep < view.messages.length) {
+      const a = previous.messages[keep];
+      const b = view.messages[keep]!;
+      if (!a || !sameMessage(a, b)) break;
+      keep++;
+    }
+  }
+  write({
+    kind: 'view',
+    keep,
+    value: {
+      ...view,
+      drafts: records.value,
+      ack: ack.value,
+      messages: view.messages.slice(keep),
+    },
+  });
+  previous = view;
+}
+
+async function start(drafts: Draft[]): Promise<void> {
+  await session.initialize();
+  if (drafts.length) {
+    if (!isolated) process.exit(1);
+    // initialize can resolve after process launch but before Pi's identity
+    // arrives. Only attach saved work to a settled bootstrap identity.
+    const loading = (): boolean =>
+      state.controllers.some(
+        (c) => c.starting || c.syncing || c.connectingRemote,
+      );
+    if (loading())
+      await new Promise<void>((resolve) => {
+        const stop = watch(loading, (busy) => {
+          if (!busy) {
+            stop();
+            resolve();
+          }
+        });
+      });
+    restoreDrafts(drafts);
+    await session.resumeActive();
+  }
+  ready = true;
+  watchEffect(() => {
+    void ack.value;
+    void session.view.value;
+    void records.value;
+    schedule();
+  });
+}
+
+type Input = { seq: number } & (
+  | { restore: Draft[] }
+  | { ping: true }
+  | Reply
+  | { event: PiBridgeEvent }
+  | { id: number; action: Action }
+);
+let inputSeq = 0;
+function read(line: string): void {
+  const item: Input = JSON.parse(line);
+  const count = Object.keys(item).length;
+  if (item.seq !== ++inputSeq) process.exit(1);
+  if (inputSeq === 1) {
+    if (count !== 2 || !('restore' in item) || !Array.isArray(item.restore))
+      process.exit(1);
+    void start(item.restore).catch(() => process.exit(1));
+  } else if ('ping' in item && item.ping === true && count === 2) {
+    write({ kind: 'pong' });
+  } else if (
+    'reply' in item &&
+    count === 4 &&
+    typeof item.ok === 'boolean' &&
+    'value' in item
+  ) {
+    const request = pending.get(item.reply);
+    if (!request) process.exit(1);
+    pending.delete(item.reply);
+    if (item.ok) request.resolve(item.value);
+    else request.reject(item.value);
+  } else if ('event' in item && count === 2 && receive) {
+    receive(item.event);
+  } else if (
+    'action' in item &&
+    count === 3 &&
+    ready &&
+    item.id === ack.value + 1 &&
+    item.action &&
+    typeof item.action.type === 'string'
+  ) {
+    void session.dispatch(item.action).catch(() => process.exit(1));
+    ack.value = item.id;
+  } else process.exit(1);
+}
+
+// Bound partial lines as well as complete frames, preserving split UTF-8.
+const decoder = new TextDecoder('utf-8', { fatal: true });
+let partial: Buffer[] = [];
+let bytes = 0;
+process.stdin.on('data', (chunk: Buffer) => {
+  try {
+    let start = 0;
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(10, start);
+      const part = chunk.subarray(start, newline < 0 ? undefined : newline);
+      bytes += part.length;
+      if (bytes >= maxFrame) process.exit(1);
+      partial.push(part);
+      if (newline < 0) break;
+      read(decoder.decode(Buffer.concat(partial, bytes)));
+      partial = [];
+      bytes = 0;
+      start = newline + 1;
+    }
+  } catch {
+    process.exit(1);
+  }
+});
+process.stdin.on('end', () => {
+  formatter.dispose();
+  session.dispose();
+  process.exit(bytes ? 1 : 0);
+});

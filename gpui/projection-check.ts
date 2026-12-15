@@ -1,0 +1,375 @@
+import assert from 'node:assert/strict';
+
+import {
+  controllerByKey,
+  state,
+  type ExtensionDialog,
+  type FeedbackIncident,
+} from '../src/composables/state';
+import type { TranscriptEntry } from '../src/lib/pi/transcript';
+
+import createSession, { type Action } from './session';
+import { messageView, sameMessage } from './transcript';
+
+function transcriptChecks(): void {
+  const entries: TranscriptEntry[] = [
+    { id: 'user', kind: 'user', text: 'Question', pending: true },
+    { id: 'assistant', kind: 'assistant', text: 'Partial answer' },
+    { id: 'thinking', kind: 'thinking', text: 'Considering' },
+    {
+      id: 'tool',
+      kind: 'tool',
+      text: 'Inspect file',
+      toolName: 'read',
+      toolRunning: true,
+      toolErrored: false,
+      toolArguments: '{"path":"fixture.ts"}',
+      toolResult: 'First line',
+    },
+    {
+      id: 'skill',
+      kind: 'skill',
+      text: 'Skill instructions',
+      skillName: 'review',
+      skillPrompt: 'Check this patch',
+    },
+    { id: 'notice', kind: 'notice', text: 'Stopped', noticeType: 'warning' },
+    {
+      id: 'error',
+      kind: 'error',
+      text: 'Try again',
+      errorLabel: 'Reply Failed',
+    },
+    {
+      id: 'history',
+      kind: 'compaction',
+      text: '',
+      historyAvailable: true,
+      historyLoading: false,
+    },
+  ];
+  const initial = entries.map(messageView);
+  for (let index = 0; index < entries.length; index++) {
+    assert(sameMessage(initial[index]!, messageView({ ...entries[index]! })));
+  }
+
+  const mutations: [number, Partial<TranscriptEntry>][] = [
+    [0, { pending: false }],
+    [1, { text: 'Partial answer grows' }],
+    [2, { text: 'Considering another approach' }],
+    [3, { toolName: 'bash' }],
+    [3, { toolRunning: false }],
+    [3, { toolErrored: true }],
+    [3, { toolArguments: 'Changed arguments' }],
+    [3, { toolResult: 'Second line' }],
+    [4, { skillName: 'test' }],
+    [4, { skillPrompt: 'Check another patch' }],
+    [5, { noticeType: 'error' }],
+    [6, { errorLabel: 'Reply Interrupted' }],
+    [7, { historyAvailable: false }],
+    [7, { historyLoading: true }],
+  ];
+  for (const [index, patch] of mutations) {
+    const next = entries.map((entry, i) =>
+      messageView(i === index ? { ...entry, ...patch } : entry),
+    );
+    let keep = 0;
+    while (keep < next.length && sameMessage(initial[keep]!, next[keep]!))
+      keep++;
+    assert.equal(keep, index, `delta must include ${JSON.stringify(patch)}`);
+    assert.deepEqual([...initial.slice(0, keep), ...next.slice(keep)], next);
+    assert(!sameMessage(next[index]!, initial[index]!));
+  }
+  assert(!sameMessage(initial[0]!, messageView({ ...entries[0]!, id: 'new' })));
+  assert(
+    !sameMessage(
+      initial[1]!,
+      messageView({ ...entries[1]!, kind: 'thinking' }),
+    ),
+  );
+  assert.deepEqual(initial[3]!.details, {
+    name: 'read',
+    running: true,
+    failed: false,
+    arguments: '{"path":"fixture.ts"}',
+    result: 'First line',
+  });
+  assert.deepEqual(initial[4]!.details, {
+    name: 'review',
+    prompt: 'Check this patch',
+  });
+  assert.deepEqual(initial[5]!.details, { tone: 'warning' });
+  assert.deepEqual(initial[6]!.details, {
+    tone: 'error',
+    label: 'Reply Failed',
+  });
+  assert.equal(
+    messageView({ id: 'fallback', kind: 'error', text: 'Try again' }).details
+      .label,
+    'Reply Failed',
+  );
+
+  const root =
+    '/tmp/tau-attachments-123-ABC/12345678-1234-4123-8123-123456789abc';
+  const text = `Review this\n\nAttached files:\n${root}/1-report.txt\n${root}/2-image.png`;
+  const user = messageView({ id: 'attachment', kind: 'user', text });
+  assert.equal(
+    user.details.display,
+    'Review this\n\n1-report.txt, 2-image.png',
+  );
+  assert(!user.details.display.includes('/tmp/'));
+  // Raw transcript text is retained for identity; only the presentation is redacted.
+  assert.equal(user.text, text);
+  assert.equal(
+    messageView({
+      id: 'skill-files',
+      kind: 'skill',
+      text: '',
+      skillPrompt: text,
+    }).details.prompt,
+    user.details.display,
+  );
+  assert.equal(
+    messageView({ id: 'ordinary', kind: 'user', text: '/tmp/ordinary.txt' })
+      .details.display,
+    undefined,
+  );
+
+  const output = `${'a'.repeat(16_383)}😀${'b'.repeat(40_000)}😀${'z'.repeat(16_383)}`;
+  const preview = messageView({
+    id: 'large-tool',
+    kind: 'tool',
+    text: '',
+    toolResult: output,
+    toolArguments: output,
+  }).details;
+  assert(preview.result!.includes('… [truncated] …'));
+  assert(preview.result!.length < 33_000);
+  assert(
+    preview.result!.startsWith('aaaa') && preview.result!.endsWith('zzzz'),
+  );
+  assert(!/[\uD800-\uDFFF]/.test(preview.result!));
+  assert.equal(preview.arguments, preview.result);
+  console.log(
+    'ok transcript deltas, metadata, attachment presentation and bounded Unicode details',
+  );
+}
+
+async function controllerChecks(): Promise<void> {
+  const session = createSession();
+  const snapshot = (): typeof session.view.value => session.view.value;
+  const until = async (
+    test: () => boolean,
+    description: string,
+  ): Promise<void> => {
+    const deadline = Date.now() + 6000;
+    while (!test()) {
+      assert(Date.now() < deadline, `Timed out: ${description}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const edit = (text: string): Promise<void> =>
+    session.dispatch({ type: 'edit', owner: snapshot().owner, text });
+  try {
+    await session.initialize();
+    await until(
+      () => snapshot().canSend && snapshot().header.canRename,
+      'sandbox ready',
+    );
+    const original = snapshot();
+    const controller = controllerByKey(original.owner)!;
+    assert(controller);
+    const project = original.projects.find(
+      (item) => item.id === original.project,
+    )!;
+    const active = project.sessions.find((item) => item.selected)!;
+    const sibling = project.sessions.find((item) => item.id !== active.id)!;
+    assert(sibling);
+
+    await edit('/rel');
+    assert(
+      snapshot().composer.commands.some((command) => command.name === 'reload'),
+    );
+    const complete: Action = {
+      type: 'composer',
+      target: original.target,
+      operation: 'complete',
+      text: '/rel',
+      command: 'reload',
+      followUp: false,
+    };
+    await session.dispatch({ ...complete, target: 'stale' });
+    await session.dispatch({ ...complete, text: '/wrong' });
+    await session.dispatch({ ...complete, command: 'missing' });
+    assert.equal(snapshot().draft, '/rel');
+    const messagesBefore = snapshot().messages;
+    await session.dispatch(complete);
+    assert.equal(snapshot().draft, '/reload ');
+    assert.deepEqual(snapshot().messages, messagesBefore);
+    assert(!snapshot().streaming);
+    assert.deepEqual(snapshot().composer.commands, []);
+    await edit('/rel');
+    await session.dispatch({ ...complete, command: null });
+    assert.equal(snapshot().draft, '/reload ');
+    console.log(
+      'ok command completion and stale keystrokes without command execution',
+    );
+
+    await edit('Keep this draft');
+    await session.dispatch({
+      type: 'header',
+      target: 'stale',
+      name: 'Wrong session',
+    });
+    assert.equal(snapshot().title, original.title);
+    await session.dispatch({
+      type: 'header',
+      target: original.target,
+      name: '   ',
+    });
+    assert.equal(snapshot().title, original.title);
+    await session.dispatch({
+      type: 'header',
+      target: original.target,
+      name: '  Parity renamed  ',
+    });
+    await until(
+      () => snapshot().title === 'Parity renamed' && !snapshot().header.pending,
+      'rename acknowledged',
+    );
+    assert.equal(snapshot().draft, 'Keep this draft');
+    await session.dispatch({
+      type: 'select',
+      project: project.id,
+      session: sibling.id,
+    });
+    await until(
+      () => snapshot().canSend && snapshot().owner !== original.owner,
+      'sibling ready',
+    );
+    const siblingTitle = snapshot().title;
+    await session.dispatch({
+      type: 'header',
+      target: original.target,
+      name: 'Late rename',
+    });
+    assert.equal(snapshot().title, siblingTitle);
+    await session.dispatch({
+      type: 'select',
+      project: project.id,
+      session: active.id,
+    });
+    await until(
+      () => snapshot().canSend && snapshot().owner === original.owner,
+      'renamed session restored',
+    );
+    assert.equal(snapshot().title, 'Parity renamed');
+    assert.equal(snapshot().draft, 'Keep this draft');
+    console.log(
+      'ok sandbox session rename persistence, normalization and target isolation',
+    );
+
+    const incident = (id: number): FeedbackIncident => ({
+      id,
+      title: 'Operation Failed',
+      message: 'Try again.',
+      acknowledged: false,
+      controllerKey: controller.key,
+    });
+    controller.feedback.push(incident(900_001));
+    assert.equal(snapshot().feedbackState.incident?.id, 900_001);
+    assert(snapshot().feedbackState.modal);
+    const dismiss: Action = {
+      type: 'feedback',
+      target: snapshot().target,
+      incident: 900_001,
+      operation: 'dismiss',
+    };
+    await session.dispatch({ ...dismiss, target: 'stale' });
+    await session.dispatch({ ...dismiss, incident: 0 });
+    assert.equal(snapshot().feedbackState.incident?.id, 900_001);
+    controller.feedback.find((item) => item.id === 900_001)!.acknowledged =
+      true;
+    controller.feedback.push(incident(900_002));
+    await session.dispatch(dismiss);
+    assert.equal(snapshot().feedbackState.incident?.id, 900_002);
+    await session.dispatch({ ...dismiss, incident: 900_002 });
+    assert.equal(snapshot().feedbackState.incident, null);
+    assert.equal(snapshot().draft, 'Keep this draft');
+    console.log(
+      'ok feedback dismissal rejects stale targets and superseded incidents',
+    );
+
+    const dialog: ExtensionDialog = {
+      key: 'parity-editor',
+      requestId: 'parity-request',
+      method: 'editor',
+      title: 'Edit fixture',
+      draft: 'Initial answer',
+      submitting: false,
+      error: '',
+      controllerKey: controller.key,
+      runtimeId: controller.runtimeId,
+      generation: controller.generation,
+      projectName: project.name,
+      sessionName: snapshot().title,
+    };
+    state.extensionDialogs.push(dialog);
+    const answer: Action = {
+      type: 'extension',
+      target: snapshot().target,
+      dialog: dialog.key,
+      edit: true,
+      value: 'Updated answer',
+    };
+    await session.dispatch({ ...answer, target: 'stale' });
+    await session.dispatch({ ...answer, dialog: 'superseded' });
+    assert.equal(snapshot().prompt?.draft, 'Initial answer');
+    await session.dispatch(answer);
+    assert.equal(snapshot().prompt?.draft, 'Updated answer');
+    state.extensionDialogs[0]!.submitting = true;
+    await session.dispatch({
+      ...answer,
+      value: 'Do not overwrite while submitting',
+    });
+    assert.equal(snapshot().prompt?.draft, 'Updated answer');
+    state.extensionDialogs[0]!.submitting = false;
+    state.extensionDialogs[0]!.generation += 1;
+    await session.dispatch({
+      ...answer,
+      value: 'Do not overwrite another generation',
+    });
+    assert.equal(snapshot().prompt?.draft, 'Updated answer');
+    state.extensionDialogs.splice(0);
+    state.extensionDialogs.push({
+      ...dialog,
+      key: 'replacement-editor',
+      draft: 'Replacement answer',
+    });
+    await session.dispatch(answer);
+    assert.equal(snapshot().prompt?.draft, 'Replacement answer');
+    state.extensionDialogs.splice(0);
+    assert.equal(snapshot().draft, 'Keep this draft');
+    console.log(
+      'ok extension edits reject stale targets, replaced dialogs, busy and superseded runtimes',
+    );
+  } finally {
+    state.extensionDialogs.splice(0);
+    session.dispose();
+  }
+}
+
+const timeout = setTimeout(() => {
+  console.error('projection checks timed out');
+  process.exit(1);
+}, 20_000);
+try {
+  transcriptChecks();
+  await controllerChecks();
+  clearTimeout(timeout);
+  process.exit(0);
+} catch (error) {
+  clearTimeout(timeout);
+  console.error(error);
+  process.exit(1);
+}
