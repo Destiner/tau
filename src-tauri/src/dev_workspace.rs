@@ -34,14 +34,29 @@ pub fn seed(profile: &StorageProfile) -> Result<(), String> {
     let mut index = 0;
     for project in projects {
         let directory = profile.data_dir().join("projects").join(&project.name);
-        fs::create_dir_all(&directory).map_err(seed_error)?;
-        fs::write(
-            directory.join("README.md"),
+        let mut directories = fs::DirBuilder::new();
+        let mut readme = fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            directories.mode(0o700);
+            readme.mode(0o600);
+        }
+        directories
+            .recursive(true)
+            .create(&directory)
+            .map_err(seed_error)?;
+        let mut file = readme
+            .write(true)
+            .create_new(true)
+            .open(directory.join("README.md"))
+            .map_err(seed_error)?;
+        file.write_all(
             format!(
                 "# {}\n\nDisposable Tau development fixture. Changes are discarded when this app exits.\n\n## Tasks\n{}\n",
                 project.name,
                 project.sessions.iter().map(|session| format!("- {}", session.title)).collect::<Vec<_>>().join("\n"),
-            ),
+            ).as_bytes(),
         )
         .map_err(seed_error)?;
         let project_path = directory.to_string_lossy().into_owned();
