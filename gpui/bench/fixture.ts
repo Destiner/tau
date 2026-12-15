@@ -17,6 +17,7 @@ const titles = [
 export default async function seed(
   profile: Profile,
   shell: 'tauri' | 'gpui',
+  history: 'plain' | 'mixed' = 'plain',
 ): Promise<{ env: NodeJS.ProcessEnv; sessions: string[] }> {
   assert.equal(process.platform, 'linux', 'Benchmark fixtures target Linux');
   assert(shell === 'tauri' || shell === 'gpui');
@@ -87,7 +88,11 @@ export default async function seed(
       },
     ];
     let previous = '00000001';
-    const add = (role: 'user' | 'assistant', text: string): void => {
+    const add = (
+      role: 'user' | 'assistant',
+      text: string,
+      thinking?: string,
+    ): void => {
       const number = entries.length;
       const entryId = number.toString(16).padStart(8, '0');
       entries.push({
@@ -97,7 +102,10 @@ export default async function seed(
         timestamp: date(number),
         message: {
           role,
-          content: [{ type: 'text', text }],
+          content: [
+            ...(thinking ? [{ type: 'thinking', thinking }] : []),
+            { type: 'text', text },
+          ],
           timestamp: start + number * 1_000,
           ...(role === 'assistant'
             ? {
@@ -129,7 +137,18 @@ export default async function seed(
       for (let pair = 1; pair <= 2500; pair++) {
         const item = String(pair).padStart(4, '0');
         add('user', `Check atlas history item ${item}.`);
-        add('assistant', `Atlas history item ${item} verified.`);
+        // Only the native interaction canary changes the heights and adds
+        // a disclosure. Timed comparisons default to identical short rows.
+        const mixed = history === 'mixed';
+        add(
+          'assistant',
+          mixed && pair === 1246
+            ? 'A tall row before the search target.\n'.repeat(50).trim()
+            : `Atlas history item ${item} verified.`,
+          mixed && pair === 2499
+            ? 'Check the adjacent history rows.'
+            : undefined,
+        );
       }
     } else {
       add(

@@ -10,7 +10,7 @@ await withIsolatedPi(
     throw new Error('Unexpected submission');
   },
   async (profile) => {
-    const { env } = await seed(profile, 'gpui');
+    const { env } = await seed(profile, 'gpui', 'mixed');
     await withDriver(
       env,
       async ({ run, expect, until }) => {
@@ -42,6 +42,9 @@ await withIsolatedPi(
         await expect('id:composer', { focused: true });
         await select('History review');
         await see(last);
+        await run('click role:button label:"thinking"');
+        await expect('id:activity-details');
+        await run('click id:composer');
         await run('type Read later');
         await expect('id:composer', { value: 'Read later' });
         await run('key secondary-f');
@@ -53,9 +56,11 @@ await withIsolatedPi(
         await expect('id:find-count', { label: '2500 / 2500' });
         await see(last);
         await run('key secondary-a');
+        await run('resize 900 1000');
         await run('type 1249 verified');
         await expect('id:find-count', { label: '1 / 1' });
         await see(middle, 65);
+        await expect('id:activity-details', null);
         await run('key escape');
         await expect('id:jump-to-latest');
         const parked = await see(middle);
@@ -69,6 +74,9 @@ await withIsolatedPi(
         await run('click id:jump-to-latest');
         await expect('id:jump-to-latest', null);
         await see(last);
+        await expect('id:activity-details');
+        await run('click role:button label:"thinking"');
+        await expect('id:activity-details', null);
         await run('scroll 520 370 0 500');
         await expect('id:jump-to-latest');
         await run('click id:jump-to-latest');

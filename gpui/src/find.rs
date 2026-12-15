@@ -431,6 +431,9 @@ impl Tau {
                 row.size.height,
                 fraction,
             );
+            // Only the leading overdraw has known heights. Pull the hit just
+            // below Find, not across estimated rows that may be pages tall.
+            let next = next.min(offset + px(FIND_CLEARANCE));
             if offset != next {
                 list.scroll_by(offset - next);
                 window.request_animation_frame();

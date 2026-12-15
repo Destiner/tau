@@ -39,6 +39,7 @@ pub const COPY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const ACTIVITY_DOWN: &[u8] = include_bytes!("../assets/product-icons/activity-chevron-down.svg");
 const ACTIVITY_UP: &[u8] = include_bytes!("../assets/product-icons/activity-chevron-up.svg");
 const PROSE_LINE: f32 = 21.;
+const MAX_EXPANDED: usize = 512;
 
 fn is_activity(message: &Message) -> bool {
     matches!(message.kind.as_str(), "tool" | "thinking" | "skill")
@@ -162,6 +163,7 @@ fn activity_summary(message: &Message) -> (&str, &str, bool) {
 
 fn activity(
     id: &str,
+    expanded: bool,
     message: &Message,
     theme: Theme,
     window: &mut Window,
@@ -169,8 +171,8 @@ fn activity(
 ) -> Div {
     let d = &message.details;
     let (name, argument, expandable) = activity_summary(message);
-    let state = window.use_keyed_state(format!("expanded-{id}"), cx, |_, _| false);
-    let expanded = expandable && *state.read(cx);
+    let expanded = expandable && expanded;
+    let key = id.to_owned();
     let focus = window.use_keyed_state(format!("activity-focus-{id}"), cx, |_, cx| {
         cx.focus_handle()
     });
@@ -292,12 +294,18 @@ fn activity(
                 ),
         )
         .when(expandable || marked, |b| b.child(end))
-        .on_click(move |_, _, cx| {
-            state.update(cx, |open, cx| {
-                *open = !*open;
-                cx.notify();
-            })
-        });
+        .on_click(cx.listener(move |this, _, _, cx| {
+            // Virtual rows lose frame-local state when they leave the viewport.
+            // Retain only target-qualified IDs, never the tool output.
+            let open = &mut this.expanded_activities;
+            if let Some(index) = open.iter().position(|other| *other == key) {
+                open.remove(index);
+            } else {
+                open.push_front(key.clone());
+                open.truncate(MAX_EXPANDED);
+            }
+            cx.notify();
+        }));
     div().flex().flex_col().child(header).when(expanded, |row| {
         row.child(activity_details(id, message, theme, window))
     })
@@ -536,7 +544,14 @@ impl Tau {
             )),
             "notice" | "error" => body.child(notice(&id, message, theme)),
             "compaction" => body.child(self.compaction(&id, message, theme, window, cx)),
-            _ => body.child(activity(&id, message, theme, window, cx)),
+            _ => body.child(activity(
+                &id,
+                self.expanded_activities.contains(&id),
+                message,
+                theme,
+                window,
+                cx,
+            )),
         };
         let compact = is_activity(message)
             && self

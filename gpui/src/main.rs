@@ -72,6 +72,7 @@ struct Tau {
     viewer: Option<viewer::Viewer>,
     sidebar_ui: sidebar::SidebarUi,
     scroll_ui: scroll::ScrollUi,
+    expanded_activities: std::collections::VecDeque<String>,
     quit_ui: quit::QuitUi,
     feedback_ui: feedback::FeedbackUi,
     extension_ui: extension::ExtensionUi,
@@ -186,6 +187,7 @@ impl Tau {
             viewer: None,
             sidebar_ui: sidebar::SidebarUi::new(cx),
             scroll_ui: Default::default(),
+            expanded_activities: Default::default(),
             quit_ui: quit::QuitUi::new(window, cx),
             feedback_ui: feedback::FeedbackUi::new(cx),
             extension_ui: Default::default(),
@@ -258,6 +260,7 @@ impl Tau {
         self.extension_ui = Default::default();
         self.composer_ui = Default::default();
         self.scroll_ui = Default::default();
+        self.expanded_activities.clear();
         self.transcript = ScrollHandle::new();
         self.diagrams = Default::default();
         self.hints = Default::default();
