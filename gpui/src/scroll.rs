@@ -221,7 +221,9 @@ impl ScrollUi {
                         row.id.clone(),
                         ListOffset {
                             item_ix: 0,
-                            offset_in_item: (position.top - row.content_y).max(px(0.)),
+                            // A prepended prefix replaces the short column's
+                            // top inset. Preserve the row's signed displacement.
+                            offset_in_item: position.top - row.content_y,
                         },
                     )
                 } else {
