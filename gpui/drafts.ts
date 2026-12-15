@@ -1,7 +1,9 @@
 import {
   createController,
   createPhantomSession,
+  draftTitle,
   nextControllerKey,
+  sessionTitleMarkdown,
   setActiveSessionView,
   state,
   type ProjectSummary,
@@ -303,6 +305,10 @@ function restoreDrafts(records: Draft[]): Map<Draft, SessionController> {
       !record.uncertain.some((text) => text.trim() === record.draft.trim())
     )
       controller.draft = record.draft;
+    if (controller.phantom && controller.draft) {
+      session.title = draftTitle(controller.draft);
+      session.titleMarkdown = sessionTitleMarkdown(controller.draft);
+    }
     for (const text of record.failed) controller.queueFailedDrafts.push(text);
     for (const text of record.uncertain)
       controller.queueFailedDrafts.push(text);

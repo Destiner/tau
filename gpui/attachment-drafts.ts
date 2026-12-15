@@ -537,8 +537,11 @@ async function openIsolatedAttachmentDrafts(): Promise<{
   return {
     store: installed.store,
     async stop(): Promise<void> {
-      await installed.stop();
-      await storage.close();
+      try {
+        await installed.stop();
+      } finally {
+        await storage.close();
+      }
     },
   };
 }

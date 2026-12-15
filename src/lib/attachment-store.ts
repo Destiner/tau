@@ -145,6 +145,8 @@ function indexedDbStorage(): AttachmentStorage {
 class AttachmentDraftStore {
   private tail: Promise<void> = Promise.resolve();
   private owners = new WeakMap<SessionController, string>();
+  private holders = new Map<string, WeakRef<SessionController>>();
+  private failedWrites = new Map<string, DraftIdentity>();
   private superseded = new WeakMap<SessionController, Set<string>>();
   private blobs = new WeakMap<
     Blob,
@@ -177,6 +179,7 @@ class AttachmentDraftStore {
     if (!id) {
       id = crypto.randomUUID();
       this.owners.set(controller, id);
+      this.holders.set(id, new WeakRef(controller));
     }
     const superseded = [...(this.superseded.get(controller) ?? [])];
     const buffers = new Map<string, Promise<ArrayBuffer>>();
@@ -189,9 +192,10 @@ class AttachmentDraftStore {
         if (file.blob) {
           let blob = this.blobs.get(file.blob);
           if (!blob) {
-            blob = { key: crypto.randomUUID(), bytes: file.blob.arrayBuffer() };
-            void blob.bytes.catch(() => undefined);
-            this.blobs.set(file.blob, blob);
+            const source = file.blob;
+            blob = { key: crypto.randomUUID(), bytes: source.arrayBuffer() };
+            void blob.bytes.catch(() => this.blobs.delete(source));
+            this.blobs.set(source, blob);
           }
           blobKey = `${id}:${blob.key}`;
           buffers.set(blobKey, blob.bytes);
@@ -222,19 +226,42 @@ class AttachmentDraftStore {
     const hasFiles =
       record.composer.files.length || record.reviews.length || record.send;
     return this.enqueue(async () => {
-      const bytes = new Map<string, ArrayBuffer>();
-      for (const [key, buffer] of buffers) bytes.set(key, await buffer);
-      await this.storage.commit(
-        record.id,
-        hasFiles ? record : undefined,
-        bytes,
-        superseded,
-      );
+      // Ownership can change while a captured snapshot waits behind another write.
+      const current = (): boolean =>
+        this.owners.get(controller) === record.id &&
+        this.holders.get(record.id)?.deref() === controller;
+      if (!current()) return;
+      try {
+        const bytes = new Map<string, ArrayBuffer>();
+        for (const [key, buffer] of buffers) bytes.set(key, await buffer);
+        if (!current()) return;
+        const obsoleteIds = superseded.filter((obsolete) => {
+          const holder = this.holders.get(obsolete)?.deref();
+          return !holder || this.owners.get(holder) !== obsolete;
+        });
+        await this.storage.commit(
+          record.id,
+          hasFiles ? record : undefined,
+          bytes,
+          obsoleteIds,
+        );
+        this.failedWrites.delete(record.id);
+        for (const obsolete of obsoleteIds) {
+          this.failedWrites.delete(obsolete);
+          this.holders.delete(obsolete);
+          this.superseded.get(controller)?.delete(obsolete);
+        }
+      } catch {
+        this.failedWrites.set(record.id, record.identity);
+        throw new Error(storageError);
+      }
     });
   }
 
-  flush(): Promise<void> {
-    return this.tail;
+  async flush(): Promise<void> {
+    await this.tail;
+    // A successful read or unrelated write must not hide an unsaved draft.
+    if (this.failedWrites.size) throw new Error(storageError);
   }
 
   async restore(): Promise<
@@ -288,13 +315,23 @@ class AttachmentDraftStore {
   }
 
   adopt(controller: SessionController, id: string): void {
-    const previous = this.owners.get(controller);
-    if (previous && previous !== id) {
-      const obsolete = this.superseded.get(controller) ?? new Set<string>();
-      obsolete.add(previous);
-      this.superseded.set(controller, obsolete);
+    const candidate = this.holders.get(id)?.deref();
+    const holder =
+      candidate && this.owners.get(candidate) === id ? candidate : undefined;
+    const obsolete = new Set([
+      ...(this.superseded.get(controller) ?? []),
+      ...(holder ? (this.superseded.get(holder) ?? []) : []),
+    ]);
+    if (holder && holder !== controller) {
+      this.owners.delete(holder);
+      this.superseded.delete(holder);
     }
+    const previous = this.owners.get(controller);
+    if (previous && previous !== id) obsolete.add(previous);
+    obsolete.delete(id);
+    this.superseded.set(controller, obsolete);
     this.owners.set(controller, id);
+    this.holders.set(id, new WeakRef(controller));
   }
 
   transfer(
@@ -305,13 +342,18 @@ class AttachmentDraftStore {
     const targetId = this.owners.get(target);
     if (!sourceId || source === target) return Promise.resolve();
     this.owners.set(target, sourceId);
+    this.holders.set(sourceId, new WeakRef(target));
     this.owners.delete(source);
     const obsolete = new Set([
       ...(this.superseded.get(source) ?? []),
       ...(this.superseded.get(target) ?? []),
     ]);
     if (targetId && targetId !== sourceId) obsolete.add(targetId);
+    obsolete.delete(sourceId);
     this.superseded.set(target, obsolete);
+    // The source may be reused for a new session; it must not delete the
+    // destination's recovery records when its next draft is saved.
+    this.superseded.delete(source);
     return Promise.resolve();
   }
 
@@ -321,14 +363,17 @@ class AttachmentDraftStore {
     workingDirectory: string,
   ): Promise<void> {
     return this.enqueue(async () => {
+      const matches = (identity: DraftIdentity): boolean =>
+        identity.projectPath === projectPath &&
+        identity.connectionString === connectionString &&
+        identity.workingDirectory === workingDirectory;
       for (const record of await this.storage.read()) {
-        if (
-          record.identity.projectPath === projectPath &&
-          record.identity.connectionString === connectionString &&
-          record.identity.workingDirectory === workingDirectory
-        ) {
+        if (matches(record.identity))
           await this.storage.commit(record.id, undefined, new Map());
-        }
+      }
+      // The first write may have failed before there was a record to delete.
+      for (const [id, identity] of this.failedWrites) {
+        if (matches(identity)) this.failedWrites.delete(id);
       }
     });
   }
