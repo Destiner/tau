@@ -688,6 +688,51 @@ describe('command-created session durability — replacement', () => {
     ]);
   });
 
+  it.each(['replacement', 'supersession'])(
+    'ignores predecessor registration rejection after %s',
+    async (change) => {
+      const telemetry = await import('../../telemetry');
+      const {
+        captureConnectedSessionIdentity,
+        registerMaterializedPredecessor,
+      } = await import('./registration');
+      const controller = makeController({ syncing: true });
+      const identity = captureConnectedSessionIdentity(controller);
+      let reject!: (reason: Error) => void;
+      vi.mocked(telemetry.invokeTraced).mockReturnValueOnce(
+        new Promise<never>((_, fail) => {
+          reject = fail;
+        }),
+      );
+      let finish!: (session: null) => void;
+      vi.mocked(telemetry.invokeTraced).mockReturnValueOnce(
+        new Promise<null>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const earlier = registerMaterializedPredecessor(controller, identity);
+      controller.sessionName = 'Newer';
+      const later =
+        change === 'supersession'
+          ? registerMaterializedPredecessor(
+              controller,
+              captureConnectedSessionIdentity(controller),
+            )
+          : undefined;
+      if (!later) controller.sessionId = 'successor';
+      reject(new Error('registration failed'));
+      expect(await earlier).toBe(false);
+      expect(controller.syncing).toBe(true);
+      expect(feedbackMessage(controller)).toBe('');
+      finish(null);
+      if (later) {
+        expect(await later).toBe(false);
+        expect(controller.syncing).toBe(false);
+        expect(feedbackMessage(controller)).not.toBe('');
+      }
+    },
+  );
+
   it('keeps the predecessor reachable when registration fails', async () => {
     const telemetry = await import('../../telemetry');
     const { handleResponse } = await import('./index');
