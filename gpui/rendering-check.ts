@@ -6,7 +6,7 @@ import {
   unsafeDiagram,
 } from '../src/dev/diagram-fixtures';
 
-import { blocksFor, type Block } from './blocks';
+import { blocksFor, hasBlocks, type Block } from './blocks';
 import renderDiagram from './diagram';
 import { highlights, type Span } from './highlights';
 
@@ -228,6 +228,140 @@ function markdownChecks(): void {
   );
 }
 
+function tableAndLooseListChecks(): void {
+  for (const source of [
+    '| Left | Center | Right |\n| :--- | :---: | ---: |\n| **bold** | `code` | λ🙂 |',
+    'Left | Right\n--- | ---:\nA\\|B | <script>not executable</script>',
+    '| Single |\n| --- |\n| Cell |',
+  ]) {
+    for (const newline of ['\n', '\r\n', '\r']) {
+      const text = source.replaceAll('\n', newline);
+      assert(hasBlocks(text), 'Tables without headings enter the formatter');
+      const sealed: number[] = [];
+      assert.deepEqual(
+        blocksFor(text, (end) => sealed.push(end)),
+        [{ kind: 'table', text }],
+      );
+      assert.deepEqual(
+        sealed,
+        [],
+        'Table rows can still grow during streaming',
+      );
+    }
+  }
+  for (const prefix of ['', '- [x] ']) {
+    const source = prefix
+      ? `${prefix}First paragraph\n\n  Second **paragraph**.\n\n- [ ] Next`
+      : '- First paragraph\n\n  Second **paragraph**.\n\n- Next';
+    const result = blocks(source);
+    assert.equal(result.length, 1);
+    const list = result[0]!;
+    assert(list.kind === 'list');
+    assert.deepEqual(
+      list.rows.map((row) => row.text),
+      ['First paragraph\n\nSecond **paragraph**.', 'Next'],
+    );
+    assert.equal(list.rows[0]!.checked, prefix ? true : undefined);
+    assert.equal(list.rows[1]!.checked, prefix ? false : undefined);
+  }
+  const ordinary = blocks('3. First\n9. Second')[0]!;
+  assert(ordinary.kind === 'list');
+  assert.deepEqual(
+    ordinary.rows.map((row) => row.marker),
+    ['3.', '4.'],
+  );
+  const multiline = blocks('- **First**\n  next\n\n  Third')[0]!;
+  assert(multiline.kind === 'list');
+  assert.equal(multiline.rows[0]!.text, '**First**\nnext\n\nThird');
+  assert.equal(multiline.rows[0]!.display, '**First**  \nnext\n\nThird');
+  const codeLines = blocks('- `first\n  next`')[0]!;
+  assert(codeLines.kind === 'list');
+  assert.equal(
+    codeLines.rows[0]!.display,
+    undefined,
+    'Inline code is never rewritten',
+  );
+  for (const source of [
+    '- Item\n\n  > A nested quote',
+    '- Item\n\n  ```js\n  safe()\n  ```',
+    '- Item\n  - Nested\n\n  Continuation after nested list',
+  ]) {
+    assert.equal(
+      blocksFor(source),
+      undefined,
+      'Complex lists retain intact source',
+    );
+    assert.deepEqual(blocks(`# Heading\n\n${source}`)[1], {
+      kind: 'markdown',
+      text: source,
+    });
+  }
+  const table = (columns: number, rows: number): string =>
+    [
+      Array(columns).fill('Column').join(' | '),
+      Array(columns).fill('---').join(' | '),
+      ...Array.from({ length: rows }, () =>
+        Array(columns).fill('Cell').join(' | '),
+      ),
+    ].join('\n');
+  assert.equal(blocksFor(table(65, 1)), undefined, 'Column bound');
+  assert.equal(blocksFor(table(2, 257)), undefined, 'Row bound');
+  assert.equal(
+    blocksFor(table(64, 64)),
+    undefined,
+    'Cell bound includes header',
+  );
+  const reference =
+    '| A | B |\n| --- | --- |\n| [label][ref] | value |\n\n[ref]: https://example.invalid';
+  assert.equal(
+    blocksFor(reference),
+    undefined,
+    'References remain document-scoped',
+  );
+  for (const newline of ['\n', '\r\n', '\r']) {
+    const fence = ['```text', 'sealed 🧪', '```'].join(newline);
+    const tail = table(2, 1).replaceAll('\n', newline);
+    for (const lines of [1, 2, 3]) {
+      const separator = newline.repeat(lines);
+      const source = `${fence}${separator}${tail}`;
+      const sealed: { end: number; count: number }[] = [];
+      const result = blocksFor(source, (end, count) =>
+        sealed.push({ end, count }),
+      );
+      assert(result);
+      assert.deepEqual(
+        result.map((block) => block.kind),
+        ['code', 'table'],
+      );
+      // Marked attaches a single newline to the fence's raw span, but emits
+      // multiple newlines as a separate space token. Sealing follows that span.
+      const prefix = fence + (lines === 1 ? newline : '');
+      assert.deepEqual(sealed, [{ end: prefix.length, count: 1 }]);
+      const boundary = sealed[0]!;
+      assert.equal(source.slice(0, boundary.end), prefix);
+      assert.equal(
+        source.slice(boundary.end),
+        (lines === 1 ? '' : separator) + tail,
+        'The sealed prefix never consumes table source',
+      );
+      assert.deepEqual(blocksFor(prefix), result.slice(0, boundary.count));
+      assert.deepEqual(blocksFor(source.slice(boundary.end)), [
+        { kind: 'table', text: tail },
+      ]);
+      const appended = blocks(`${source}${newline}More | Cells`);
+      assert.deepEqual(
+        appended.slice(0, boundary.count),
+        result.slice(0, boundary.count),
+      );
+      assert.deepEqual(appended[1], {
+        kind: 'table',
+        text: `${tail}${newline}More | Cells`,
+      });
+    }
+  }
+  assert.equal(blocksFor('| Incomplete |\n| :'), undefined);
+}
+
 function validSpans(text: string, spans: Span[]): void {
   const boundaries = new Set([0]);
   let bytes = 0;
@@ -370,6 +504,7 @@ function diagramChecks(): void {
 }
 
 markdownChecks();
+tableAndLooseListChecks();
 highlightChecks();
 diagramChecks();
 console.log('GPUI rendering checks passed');

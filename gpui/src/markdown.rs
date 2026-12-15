@@ -1,7 +1,7 @@
 use gpui_kit::{
     AnyElement, Context, FontWeight, HighlightStyle, ImageSource, Overflow, StyleRefinement,
-    Window,
-    base::text::{TextView, TextViewStyle},
+    TestSupportExt, Window,
+    base::text::{SelectionFormat, TextView, TextViewStyle},
     div,
     prelude::*,
     px, relative, rems, rgb, rgba,
@@ -106,6 +106,7 @@ fn prose_style(theme: Theme, user: bool) -> TextViewStyle {
         0xebeef0
     };
     let mut table = StyleRefinement::default()
+        .bg(rgb(if user { theme.user } else { theme.canvas }))
         .text_size(size * 0.94)
         .rounded(px(8.));
     table.overflow.x = Some(Overflow::Scroll);
@@ -161,7 +162,15 @@ fn prose_style(theme: Theme, user: bool) -> TextViewStyle {
                 .bg(rgb(sunk))
                 .font_weight(FontWeight::SEMIBOLD),
         )
-        .with_table_cell(StyleRefinement::default().px(px(12.)).py(px(6.)))
+        .with_table_cell(
+            StyleRefinement::default()
+                .px(px(11.))
+                .py(px(6.))
+                .whitespace_nowrap()
+                // Vue has row separators, not a vertical cell grid. Kit's
+                // inter-column slack inherits this color, not the row rule.
+                .border_color(rgba(0x00000000)),
+        )
 }
 
 pub type Mark = (std::ops::Range<usize>, HighlightStyle);
@@ -172,6 +181,46 @@ pub fn rich_text(id: &str, text: &str, theme: Theme) -> impl IntoElement {
 
 pub fn fragment(id: &str, text: &str, user: bool, theme: Theme) -> AnyElement {
     marked_text(id, text, theme, user, &[]).into_any_element()
+}
+
+// Checklist labels keep loose paragraphs inside their marker's text column.
+// Callers still provide the original source for their accessibility label.
+pub fn list_fragment(
+    id: &str,
+    text: &str,
+    display: Option<&str>,
+    user: bool,
+    theme: Theme,
+) -> AnyElement {
+    if !needs_markdown(text) {
+        return div()
+            .id(format!("list-prose:{id}"))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .children(text.split_inclusive("\n\n").enumerate().map(|(i, part)| {
+                paragraph(i, part, theme, std::iter::empty())
+                    .when(part.ends_with("\n\n"), |element| element.mb(px(3.64 - 9.)))
+            }))
+            .into_any_element();
+    }
+    markdown_view(id, display.unwrap_or(text), user, theme, 3.64).into_any_element()
+}
+
+fn markdown_view(id: &str, text: &str, user: bool, theme: Theme, gap: f32) -> TextView {
+    TextView::markdown(format!("markdown:{id}"), text.to_owned())
+        .markdown_raw_html(false)
+        .selectable(true)
+        .selection_format(SelectionFormat::Plain)
+        // Nested and streamed fallback code should not acquire a language header.
+        .code_block_actions(|_, _, _| div())
+        .image_source(|_| ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
+        .link(|link, _| web_link(&link.url).then(|| link.clone()))
+        .style(prose_style(theme, user).with_paragraph_gap(rems(gap / 16.)))
+        .min_w_0()
+        .max_w_full()
+        .text_size(theme.prose_size)
+        .line_height(px(21.))
 }
 
 pub fn marked_text(
@@ -207,17 +256,7 @@ pub fn marked_text(
             .into_any_element();
     }
 
-    let view = TextView::markdown(format!("markdown:{id}"), text.to_owned())
-        .markdown_raw_html(false)
-        // Nested and streamed fallback code should not acquire a language header.
-        .code_block_actions(|_, _, _| div())
-        .image_source(|_| ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
-        .link(|link, _| web_link(&link.url).then(|| link.clone()))
-        .style(prose_style(theme, user))
-        .min_w_0()
-        .max_w_full()
-        .text_size(theme.prose_size)
-        .line_height(px(21.));
+    let view = markdown_view(id, text, user, theme, 9.);
     marked_block(view.into_any_element(), theme, marks)
 }
 
@@ -249,6 +288,9 @@ pub enum Block {
     },
     List {
         rows: Vec<checklist::Row>,
+    },
+    Table {
+        text: String,
     },
     Code {
         text: String,
@@ -296,6 +338,16 @@ impl Tau {
                     fragment(&key, text, user, theme)
                 }
                 Block::List { rows } => checklist::list(&key, rows, user, theme),
+                Block::Table { text } => {
+                    inset = false;
+                    div()
+                        .id("markdown-table")
+                        .test_support()
+                        .min_w_0()
+                        .max_w_full()
+                        .child(fragment(&key, text, user, theme))
+                        .into_any_element()
+                }
                 Block::Code {
                     text,
                     language,
@@ -384,6 +436,26 @@ mod tests {
         ] {
             assert!(needs_markdown(text), "{text}");
         }
+    }
+
+    #[test]
+    fn tables_keep_their_untrusted_source_at_the_native_boundary() {
+        let source = "| A | B |\n| :--- | ---: |\n| **bold** | λ🙂 |";
+        let wire = serde_json::json!({ "kind": "table", "text": source });
+        let block = serde_json::from_value::<Block>(wire).expect("synthetic table");
+        let Block::Table { text } = block else {
+            panic!("table variant expected");
+        };
+        assert_eq!(text, source);
+        assert!(structured(&text));
+        assert!(needs_markdown(&text));
+    }
+
+    #[test]
+    fn image_bearing_tables_remain_readable_without_loading_assets() {
+        let source = "| Image |\n| --- |\n| ![alt](https://example.invalid/image) |";
+        assert!(structured(source));
+        assert!(!needs_markdown(source));
     }
 
     #[test]

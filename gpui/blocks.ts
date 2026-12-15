@@ -5,10 +5,12 @@ import type { Span } from './highlights';
 type Block =
   | { kind: 'markdown'; text: string }
   | { kind: 'heading'; text: string; level: number }
+  | { kind: 'table'; text: string }
   | {
       kind: 'list';
       rows: {
         text: string;
+        display?: string;
         checked?: boolean;
         depth: number;
         marker: string;
@@ -47,15 +49,19 @@ function listRows(
 ): Extract<Block, { kind: 'list' }>['rows'] | undefined {
   const rows: Extract<Block, { kind: 'list' }>['rows'] = [];
   function append(token: Tokens.List, depth: number): boolean {
-    // Paragraphs, quotes and code inside loose lists need Kit's intact layout.
-    if (depth > 16 || token.loose) return false;
-    for (const item of token.items) {
+    // Keep quotes, code and interleaved nested blocks on Kit's intact path.
+    if (depth > 16) return false;
+    for (const [index, item] of token.items.entries()) {
       if (rows.length >= MAX_ROWS) return false;
-      const marker = /^ {0,3}([*+-]|\d{1,9}[.)])(?:[ \t]|$)/.exec(
+      const sourceMarker = /^ {0,3}([*+-]|\d{1,9}[.)])(?:[ \t]|$)/.exec(
         item.raw,
       )?.[1];
-      if (!marker) return false;
-      let text: string | undefined;
+      if (!sourceMarker) return false;
+      // HTML <ol> numbers from its start, not subsequent source markers.
+      const marker = token.ordered
+        ? `${(typeof token.start === 'number' ? token.start : 1) + index}.`
+        : sourceMarker;
+      const paragraphs: string[] = [];
       const nested: Tokens.List[] = [];
       for (const child of item.tokens) {
         if (child.type === 'checkbox' || child.type === 'space') continue;
@@ -63,25 +69,60 @@ function listRows(
           nested.push(child as Tokens.List);
         } else if (
           (child.type === 'text' || child.type === 'paragraph') &&
-          text === undefined &&
           nested.length === 0
         ) {
-          text = trimBlankLines(child.raw);
+          let raw = child.raw;
+          const first = (child as Tokens.Paragraph | Tokens.Text).tokens?.[0];
+          // Marked nests the disabled checkbox inside a loose paragraph but
+          // emits it beside tight text. Never expose a second literal checkbox.
+          if (
+            item.task &&
+            paragraphs.length === 0 &&
+            first?.type === 'checkbox'
+          ) {
+            if (!raw.startsWith(first.raw)) return false;
+            raw = raw.slice(first.raw.length);
+          }
+          paragraphs.push(trimBlankLines(raw));
         } else {
           return false;
         }
       }
-      if (text === undefined || !text || /\n[ \t]*\n/.test(text)) return false;
+      const text = paragraphs.join('\n\n');
+      if (!text) return false;
       // Native rows reuse this source as their accessibility label, so escaping
       // block markers would leak backslashes there. Keep those lists intact.
+      const parts = marked.lexer(text, { gfm: true, breaks: true });
       if (
-        !marked
-          .lexer(text, { gfm: true, breaks: true })
-          .every((part) => part.type === 'paragraph' || part.type === 'space')
+        !parts.every(
+          (part) => part.type === 'paragraph' || part.type === 'space',
+        )
       )
         return false;
+      const display = parts
+        .map((part) => {
+          if (part.type !== 'paragraph') return part.raw;
+          const paragraph = part as Tokens.Paragraph;
+          if (
+            !paragraph.raw.startsWith(paragraph.text) ||
+            paragraph.tokens.map((inline) => inline.raw).join('') !==
+              paragraph.text
+          )
+            return part.raw;
+          return (
+            paragraph.tokens
+              .map((inline) =>
+                inline.type === 'br' && inline.raw === '\n'
+                  ? '  \n'
+                  : inline.raw,
+              )
+              .join('') + paragraph.raw.slice(paragraph.text.length)
+          );
+        })
+        .join('');
       rows.push({
         text,
+        ...(display !== text ? { display } : {}),
         ...(item.task ? { checked: item.checked === true } : {}),
         depth,
         marker,
@@ -90,15 +131,13 @@ function listRows(
     }
     return true;
   }
-  return append(list, 0) && rows.some((row) => row.checked !== undefined)
-    ? rows
-    : undefined;
+  return append(list, 0) && rows.length > 0 ? rows : undefined;
 }
 
 function hasBlocks(source: string): boolean {
   return (
     source.length <= 128 * 1024 &&
-    /^(?: {0,3}(?:#{1,6}(?:\s|$)|`{3,}|~{3,}|[*+-](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|(?:=+|-+)[ \t]*$)| {4}\S|\t\S)/m.test(
+    /^(?: {0,3}(?:#{1,6}(?:\s|$)|`{3,}|~{3,}|[*+-](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|(?:=+|-+)[ \t]*$)| {4}\S|\t\S| {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\||$))/m.test(
       source,
     )
   );
@@ -177,6 +216,20 @@ function blocksFor(
           text: trimBlankLines(original(position, end)),
           level: (token as Tokens.Heading).depth,
         };
+      } else if (token.type === 'table' && !references) {
+        const table = token as Tokens.Table;
+        // Kit owns column layout, alignment and cross-cell selection. Retain
+        // escaped pipes and inline syntax rather than rebuilding cell source.
+        if (
+          table.header.length <= 64 &&
+          table.rows.length <= MAX_ROWS &&
+          (table.rows.length + 1) * table.header.length <= 4096
+        ) {
+          block = {
+            kind: 'table',
+            text: trimBlankLines(original(position, end)),
+          };
+        }
       } else if (token.type === 'code') {
         const code = token as Tokens.Code;
         block = {
@@ -208,6 +261,8 @@ function blocksFor(
       if (block) {
         flush(position);
         blocks.push(block);
+        // Seal the lexer's exact raw span: a single trailing newline belongs
+        // to the fence, while a separate blank-line token stays in the suffix.
         // Reference resolution can still change with appended definitions.
         if (block.kind === 'code' && block.closed && !references)
           sealed?.(offsets?.[end] ?? end, blocks.length);

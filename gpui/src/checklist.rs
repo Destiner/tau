@@ -8,6 +8,7 @@ use crate::theme::{self, Theme};
 #[derive(PartialEq, serde::Deserialize)]
 pub struct Row {
     pub text: String,
+    pub display: Option<String>,
     pub checked: Option<bool>,
     pub depth: usize,
     pub marker: String,
@@ -100,9 +101,10 @@ pub fn list(id: &str, rows: &[Row], user: bool, theme: Theme) -> AnyElement {
                         .test_support()
                         .flex_1()
                         .min_w_0()
-                        .child(crate::markdown::fragment(
+                        .child(crate::markdown::list_fragment(
                             &format!("{id}-label-{index}"),
                             &row.text,
+                            row.display.as_deref(),
                             user,
                             theme,
                         )),
