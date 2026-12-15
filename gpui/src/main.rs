@@ -5,6 +5,7 @@ mod bridge;
 mod checklist;
 mod code;
 mod composer;
+mod composer_focus;
 mod diagram;
 mod drafts;
 mod extension;
@@ -391,6 +392,12 @@ impl Tau {
             return;
         }
         let switched = next.owner != self.view.owner;
+        let draft_ready = composer_focus::became_ready(
+            &self.view,
+            &next,
+            self.pending_navigation,
+            self.root_focus.is_focused(window),
+        );
         if next.target != self.view.target {
             self.viewer = None;
         }
@@ -442,7 +449,7 @@ impl Tau {
         {
             self.root_focus.focus(window, cx);
         }
-        if (prompt_changed || loaded)
+        if (prompt_changed || loaded || draft_ready && self.menu.is_none())
             && !self.feature_modal()
             && self.viewer.is_none()
             && self.picker.is_none()
