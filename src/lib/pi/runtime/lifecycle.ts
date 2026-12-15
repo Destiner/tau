@@ -972,6 +972,8 @@ function watchSettingRequest(controller: SessionController): void {
     setTimeout(() => {
       settingRequestTimers.delete(controller.key);
       if (!controller.pendingSettingRequestId) return;
+      controller.unconfirmedSettingRequestId =
+        controller.pendingSettingRequestId;
       controller.pendingSettingRequestId = '';
       controller.pendingEffort = '';
       setControllerError(controller, errorCopy.settingConfirmation);
@@ -980,6 +982,7 @@ function watchSettingRequest(controller: SessionController): void {
 }
 
 function clearSettingRequestWatch(controller: SessionController): void {
+  controller.unconfirmedSettingRequestId = undefined;
   const timer = settingRequestTimers.get(controller.key);
   if (!timer) return;
   settingRequestTimers.delete(controller.key);

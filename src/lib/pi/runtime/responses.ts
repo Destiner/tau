@@ -102,6 +102,17 @@ import {
   invalidateSetup,
 } from './setup';
 
+function applyModelState(
+  controller: SessionController,
+  data: Record<string, unknown>,
+): void {
+  const model = asRecord(data.model);
+  controller.currentModelProvider = stringValue(model?.provider);
+  controller.currentModelId = stringValue(model?.id);
+  controller.currentModelName = stringValue(model?.name);
+  controller.currentEffort = normalizeEffort(data.thinkingLevel);
+}
+
 async function handleResponse(
   controller: SessionController,
   response: Record<string, unknown>,
@@ -295,6 +306,33 @@ async function reduceResponse(
   const resolvesPendingSetting =
     Boolean(controller.pendingSettingRequestId) &&
     responseId === controller.pendingSettingRequestId;
+  // A timed-out change can still succeed. Reconcile only its model fields;
+  // never reopen the pending operation or let an old idle state end a new run.
+  if (responseId && responseId === controller.unconfirmedSettingRequestId) {
+    if (!responseDispatchStillCurrent || controller.pendingSettingRequestId)
+      return;
+    controller.unconfirmedSettingRequestId = undefined;
+    if (response.success !== true) return;
+    if (command === 'set_model' || command === 'set_thinking_level') {
+      const id = nextRequestId('model-state');
+      controller.unconfirmedSettingRequestId = id;
+      try {
+        await rpc(controller, { id, type: 'get_state' });
+      } catch {
+        if (controller.unconfirmedSettingRequestId === id)
+          controller.unconfirmedSettingRequestId = undefined;
+      }
+    } else if (command === 'get_state') {
+      const data = asRecord(response.data);
+      if (
+        data &&
+        data.sessionId === controller.sessionId &&
+        data.sessionFile === controller.sessionPath
+      )
+        applyModelState(controller, data);
+    }
+    return;
+  }
   if (
     (command === 'set_model' ||
       command === 'set_thinking_level' ||
@@ -657,11 +695,7 @@ async function reduceResponse(
     if (resolvesMaterializationState) {
       controller.materializationStateRequestId = '';
     }
-    const model = asRecord(data.model);
-    controller.currentModelProvider = stringValue(model?.provider);
-    controller.currentModelId = stringValue(model?.id);
-    controller.currentModelName = stringValue(model?.name);
-    controller.currentEffort = normalizeEffort(data.thinkingLevel);
+    applyModelState(controller, data);
     if (resolvesPendingSetting) {
       controller.pendingSettingRequestId = '';
       clearSettingRequestWatch(controller);

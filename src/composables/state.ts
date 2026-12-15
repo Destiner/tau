@@ -286,6 +286,7 @@ interface SessionController {
   currentEffort: ThinkingLevel;
   pendingEffort: ThinkingLevel | '';
   pendingSettingRequestId: string;
+  unconfirmedSettingRequestId?: string;
   models: ModelOption[];
   // Captured at launch; later snapshot reads cannot refresh Pi's loaded auth/resources.
   localSettingsResourceRevision?: number;

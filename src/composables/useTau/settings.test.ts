@@ -139,6 +139,74 @@ it('ignores a failed model verification dispatched before replacement', async ()
   expect(controller.pendingSettingRequestId).toBe('newer');
 });
 
+it.each(['ack', 'readback', 'effort'])(
+  'reconciles a late %s without disturbing a new run',
+  async (late) => {
+    const effort = late === 'effort';
+    if (effort) await selectEffort('high');
+    else await selectModel('test/model');
+    const ack = {
+      id: controller.pendingSettingRequestId,
+      command: effort ? 'set_thinking_level' : 'set_model',
+      success: true,
+    };
+    if (late === 'readback') await handleResponse(controller, ack);
+    await vi.advanceTimersByTimeAsync(10001);
+    expect(controller.pendingSettingRequestId).toBe('');
+    controller.streaming = true;
+    if (late !== 'readback') await handleResponse(controller, ack);
+    const latest = vi.mocked(invoke).mock.calls.at(-1)?.[1] as {
+      request: { id: string };
+    };
+    expect(latest.request.id).toMatch(/^tau-model-state-/);
+    await handleResponse(controller, {
+      id: latest.request.id,
+      command: 'get_state',
+      success: true,
+      data: {
+        sessionId: controller.sessionId,
+        sessionFile: controller.sessionPath,
+        isStreaming: false,
+        model: { provider: 'test', id: 'model', name: 'Confirmed' },
+        thinkingLevel: 'high',
+      },
+    });
+    expect(controller.streaming).toBe(true);
+    expect(controller.currentModelName).toBe('Confirmed');
+    expect(controller.currentEffort).toBe('high');
+    expect(controller.pendingSettingRequestId).toBe('');
+  },
+);
+
+it('does not reconcile a timed-out readback after a newer setting', async () => {
+  await selectModel('test/model');
+  await handleResponse(controller, {
+    id: controller.pendingSettingRequestId,
+    command: 'set_model',
+    success: true,
+  });
+  const id = controller.pendingSettingRequestId;
+  await vi.advanceTimersByTimeAsync(10001);
+  await selectEffort('high');
+  await handleResponse(controller, {
+    id: controller.pendingSettingRequestId,
+    command: 'set_thinking_level',
+    success: true,
+  });
+  expect(controller.currentEffort).toBe('high');
+  await handleResponse(controller, {
+    id,
+    command: 'get_state',
+    success: true,
+    data: {
+      sessionId: controller.sessionId,
+      sessionFile: controller.sessionPath,
+      thinkingLevel: 'off',
+    },
+  });
+  expect(controller.currentEffort).toBe('high');
+});
+
 it('a late write failure does not replace confirmation timeout feedback', async () => {
   const dispatch = deferred();
   vi.mocked(invoke).mockReturnValueOnce(dispatch.promise);
