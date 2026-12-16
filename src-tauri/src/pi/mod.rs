@@ -101,6 +101,10 @@ fn start_pi_with<H: host::Host>(
         executable_paths.push(path);
     }
     let mut command = Command::new(&pi_path);
+    // A terminal launching regular Tau may itself belong to a GPUI session.
+    command
+        .env_remove("TAU_GPUI_RUNTIME")
+        .env_remove("TAU_GPUI_NATIVE_PARENT");
     configure_child_path(&mut command, &executable_paths)?;
     let helper_path = crate::pi_helper::provision(crate::profile::current()?.data_dir())?;
     command
