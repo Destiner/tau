@@ -452,20 +452,30 @@ impl Panel<'_, '_> {
     fn servers(&mut self, mut list: Div) -> Div {
         let theme = self.theme;
         for (index, server) in self.state.servers.iter().enumerate() {
-            let mut item = row().hover(move |s| s.bg(rgba(theme.hover))).child(
-                self.toggle(
-                    &format!("mcp-{index}"),
-                    &format!("Enable {}", server.name),
-                    self.action("mcp-toggle")
-                        .item(&server.id)
-                        .toggle(!server.enabled),
-                    !server.can_toggle,
-                    server.enabled,
-                    index,
-                )
-                .flex_1()
-                .child(identity(&server.name, &server.detail, theme, false)),
-            );
+            // GPUI needs a stateful row to repaint on pointer entry and exit.
+            let mut item = row()
+                .id(("settings-mcp-row", index))
+                .test_support()
+                .hover(move |s| s.bg(rgba(theme.hover)))
+                .child(
+                    self.toggle(
+                        &format!("mcp-{index}"),
+                        &format!("Enable {}", server.name),
+                        self.action("mcp-toggle")
+                            .item(&server.id)
+                            .toggle(!server.enabled),
+                        !server.can_toggle,
+                        server.enabled,
+                        index,
+                    )
+                    .flex_1()
+                    .child(identity(
+                        &server.name,
+                        &server.detail,
+                        theme,
+                        false,
+                    )),
+                );
             if !self.state.native && server.auth == "oauth" {
                 let (label, verb, disabled) = match server.status.as_str() {
                     "stored" => ("Sign Out", "mcp-logout", !server.can_logout),

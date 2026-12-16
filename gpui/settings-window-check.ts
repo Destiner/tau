@@ -236,7 +236,13 @@ async function main(): Promise<void> {
 
       stage = 'MCP capabilities';
       await page(driver, 'mcps');
-      await expect('id:settings-mcp-0', { label: 'Enable Sample Tools' });
+      // The hover owner needs its own persistent identity, even on checked rows.
+      await expect('id:settings-mcp-0 within=settings-mcp-row-0', {
+        label: 'Enable Sample Tools',
+      });
+      await expect('id:settings-mcp-2 within=settings-mcp-row-2');
+      await run('move id:settings-mcp-row-0');
+      await run('move id:settings-mcp-row-2');
       await checked(driver, 'mcp-0', true);
       await press(driver, 'id:settings-mcp-0');
       await checked(driver, 'mcp-0', false);
