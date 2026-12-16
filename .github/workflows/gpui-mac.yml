@@ -85,5 +85,6 @@ jobs:
       - name: Check the native shell and production desktop backend
         working-directory: gpui
         run: |
+          export TMPDIR="$(cd "$TMPDIR" && pwd -P)"
           cargo test --locked --release --features app
           cargo test --manifest-path ../src-tauri/Cargo.toml --locked --release --no-default-features --features gpui-app --lib --target-dir target
