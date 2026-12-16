@@ -8,33 +8,29 @@ import {
   readdir,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 
 import sharedFixture from './shared-smoke';
+import workspace from './workspace';
 
-const poison = 'tau-candidate-poison-do-not-load';
+const poison = 'tau-smoke-poison-do-not-load';
 const stages = new Set([
-  'setup',
-  'profile',
-  'activate',
-  'runtime',
+  'ready',
   'settings',
-  'candidate-shared-settings',
-  'shared-profile-preserved',
-  'candidate-shortlist-saved',
-  'candidate-shortlist-restored',
-  'candidate-shortlist-closed',
+  'shortlist-saved',
+  'shortlist-restored',
+  'shortlist-closed',
   'sent',
   'streaming',
   'confirming',
   'cancelled',
   'idle',
   'models',
-  'prompt',
   'reply',
   'complete',
   'frame',
@@ -43,13 +39,9 @@ const stages = new Set([
   'edited',
   'drained',
   'timeout',
-  'candidate-choice',
-  'candidate-ready',
-  'candidate-edited',
-  'candidate-reply',
-  'candidate-saved',
-  'candidate-restored',
-  'cleanup',
+  'saved',
+  'restored',
+  'failed',
 ]);
 
 async function snapshot(directory: string): Promise<string> {
@@ -75,24 +67,15 @@ async function snapshot(directory: string): Promise<string> {
 
 async function smoke(): Promise<void> {
   const [app, pi, option] = process.argv.slice(2);
-  const shared = option === '--shared';
   const crash = option === '--crash';
   const busy = option === '--busy';
   const window = crash || busy || option === '--window';
-  const mode = shared
-    ? '--shared-test'
-    : crash
-      ? '--crash-test'
-      : busy
-        ? '--busy-test'
-        : window
-          ? '--window-test'
-          : '--self-test';
+  const mode = option ?? '--session';
   let canRemove = true;
   let release: (() => void) | undefined;
   let children: number[] = [];
   assert(
-    process.argv.length === (window || shared ? 5 : 4) && app && pi,
+    process.argv.length === (window ? 5 : 4) && app && pi,
     'Invalid arguments',
   );
   assert(isAbsolute(app) && isAbsolute(pi), 'Absolute arguments required');
@@ -105,21 +88,18 @@ async function smoke(): Promise<void> {
   const found = bun.which('node');
   assert(found && isAbsolute(found), 'External Node required');
   const node = await realpath(found);
-  const root = await realpath(
-    await mkdtemp(join(tmpdir(), 'tau-candidate-smoke-')),
-  );
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tau-gpui-smoke-')));
   const poisoned = join(root, 'poisoned');
   const cwd = join(poisoned, 'cwd');
-  const home = join(poisoned, 'home');
-  const agent = join(poisoned, 'agent');
+  const home = join(root, 'home');
   const temporary = join(root, 'tmp');
   const config = join(poisoned, 'config');
-  const data = join(poisoned, 'data');
+  const data = join(home, '.local/share');
   const cache = join(poisoned, 'cache');
   let requests = 0;
   let replied = 0;
   let modelFailed = false;
-  const fixture = shared ? sharedFixture(poison) : undefined;
+  const fixture = window ? undefined : sharedFixture(poison);
   const server = createServer((request, response) => {
     if (fixture) {
       fixture.handle(request, response);
@@ -128,6 +108,7 @@ async function smoke(): Promise<void> {
     void (async (): Promise<void> => {
       requests++;
       assert.equal(requests, 1, 'Model replay rejected');
+      assert.equal(request.headers.authorization, 'Bearer tau-fixture-auth');
       assert.equal(request.method, 'POST', 'Unexpected model method');
       assert.equal(
         request.url,
@@ -173,7 +154,7 @@ async function smoke(): Promise<void> {
                 return part.text;
               })
               .join('');
-      assert.equal(prompt, 'candidate prompt', 'Unexpected synthetic prompt');
+      assert.equal(prompt, 'Smoke prompt', 'Unexpected synthetic prompt');
       response.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-store',
@@ -184,7 +165,7 @@ async function smoke(): Promise<void> {
       ): void => {
         response.write(
           `data: ${JSON.stringify({
-            id: 'chatcmpl-candidate',
+            id: 'chatcmpl-desktop',
             object: 'chat.completion.chunk',
             created: 1700000000,
             model: 'tau-live',
@@ -193,7 +174,7 @@ async function smoke(): Promise<void> {
         );
       };
       delta({ role: 'assistant', content: '' });
-      delta({ content: 'candidate reply' });
+      delta({ content: 'Smoke reply' });
       if (busy)
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -210,19 +191,10 @@ async function smoke(): Promise<void> {
   server.requestTimeout = 10_000;
   server.headersTimeout = 10_000;
   try {
-    for (const directory of [
-      cwd,
-      home,
-      agent,
-      temporary,
-      config,
-      data,
-      cache,
-    ]) {
+    for (const directory of [cwd, config, cache, temporary]) {
       await mkdir(directory, { recursive: true });
     }
-    for (const directory of [cwd, home, agent, join(home, '.pi', 'agent')]) {
-      await mkdir(directory, { recursive: true });
+    for (const directory of [cwd, config]) {
       await writeFile(join(directory, 'AGENTS.md'), poison);
       await writeFile(join(directory, '.env'), `TAU_SMOKE_POISON=${poison}\n`);
       await writeFile(
@@ -241,7 +213,12 @@ async function smoke(): Promise<void> {
     });
     const address = server.address();
     assert(address && typeof address !== 'string', 'Missing loopback listener');
-    // No caller environment, credentials, display sockets, or production profiles.
+    const files = await workspace(home, address.port, window);
+    // Match a globally installed CLI, including the npm launcher symlink.
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    await symlink(pi, join(bin, 'pi'));
+    // Ordinary production paths under a disposable HOME. No caller credentials.
     const env: NodeJS.ProcessEnv = {
       ...(window && process.platform === 'linux'
         ? {
@@ -250,7 +227,8 @@ async function smoke(): Promise<void> {
             MESA_SHADER_CACHE_DIR: temporary,
           }
         : {}),
-      PATH: '/usr/bin:/bin',
+      PATH: [bin, dirname(node), '/usr/bin', '/bin'].join(':'),
+      SHELL: '/usr/bin/false',
       HOME: home,
       USERPROFILE: home,
       TMPDIR: temporary,
@@ -259,15 +237,9 @@ async function smoke(): Promise<void> {
       XDG_CONFIG_HOME: config,
       XDG_DATA_HOME: data,
       XDG_CACHE_HOME: cache,
-      TAU_GPUI_RUNTIME: 'isolated',
-      TAU_GPUI_LOOPBACK: '1',
-      TAU_GPUI_SHARED_PI: '1',
-      TAU_GPUI_ATTACHMENT_PROBE: '1',
-      TAU_GPUI_TEST_ROOT: poisoned,
-      TAU_GPUI_SCENARIO: poison,
-      TAU_PI_PATH: join(poisoned, 'no-pi'),
-      PI_CODING_AGENT_SESSION_DIR: data,
-      PI_CODING_AGENT_DIR: agent,
+      ...(window
+        ? { PI_CODING_AGENT_DIR: join(home, 'Custom Pi', 'agent') }
+        : {}),
       PI_OFFLINE: '1',
       PI_TELEMETRY: '0',
       NO_PROXY: '127.0.0.1,localhost',
@@ -275,21 +247,17 @@ async function smoke(): Promise<void> {
     };
     await new Promise<void>((accept, reject) => {
       canRemove = false;
-      const child = spawn(
-        join(app, 'Contents', 'MacOS', 'TauGPUI'),
-        [mode, node, pi, String(address.port)],
-        {
-          cwd,
-          env,
-          stdio: ['ignore', 'ignore', 'pipe'],
-          timeout: 60_000,
-          killSignal: 'SIGKILL',
-        },
-      );
+      const child = spawn(join(app, 'Contents', 'MacOS', 'TauGPUI'), [mode], {
+        cwd,
+        env,
+        stdio: ['ignore', 'ignore', 'pipe'],
+        timeout: 60_000,
+        killSignal: 'SIGKILL',
+      });
       const deadline = setTimeout(() => {
         child.kill('SIGKILL');
         child.stderr?.destroy();
-        reject(new Error('Candidate did not close'));
+        reject(new Error('desktop did not close'));
       }, 65_000);
       let killed = false;
       let pending = '';
@@ -299,8 +267,8 @@ async function smoke(): Promise<void> {
         // Only explicit bounded stage tokens may leave this process.
         for (const character of bytes.toString('utf8')) {
           if (character === '\n') {
-            const stage = pending.startsWith('candidate: ')
-              ? pending.slice(11).trim()
+            const stage = pending.startsWith('smoke: ')
+              ? pending.slice(7).trim()
               : '';
             if (!dropping && stages.has(stage) && !seen.has(stage)) {
               seen.add(stage);
@@ -329,7 +297,7 @@ async function smoke(): Promise<void> {
                   child.kill('SIGKILL');
                 }
               }
-              console.log(`candidate: ${stage}`);
+              console.log(`smoke: ${stage}`);
             }
             pending = '';
             dropping = false;
@@ -341,7 +309,7 @@ async function smoke(): Promise<void> {
           }
         }
       });
-      child.once('error', () => reject(new Error('Candidate launch failed')));
+      child.once('error', () => reject(new Error('desktop launch failed')));
       child.once('close', (code, signal) => {
         clearTimeout(deadline);
         if (crash) {
@@ -357,20 +325,12 @@ async function smoke(): Promise<void> {
         }
         const steps = window
           ? ['frame', 'project', 'focused', 'edited', 'drained']
-          : [
-              shared
-                ? 'candidate-shared-settings'
-                : 'candidate-shortlist-saved',
-              'candidate-restored',
-              'candidate-shortlist-restored',
-              'complete',
-            ];
-        if (shared) steps.push('shared-profile-preserved');
+          : ['shortlist-saved', 'restored', 'shortlist-restored', 'complete'];
         if (busy)
           steps.push('sent', 'streaming', 'confirming', 'cancelled', 'idle');
         if (code === 0 && signal === null && steps.every((s) => seen.has(s)))
           accept();
-        else reject(new Error('Candidate self-test failed'));
+        else reject(new Error('desktop self-test failed'));
       });
     });
     if (crash) {
@@ -388,7 +348,7 @@ async function smoke(): Promise<void> {
           await new Promise((resolve) => setTimeout(resolve, 100));
       }
       assert(!requests && !children.length, 'Direct children did not exit');
-      console.log('candidate: direct children exited after SIGKILL');
+      console.log('desktop: direct children exited after SIGKILL');
     } else if (window) {
       if (busy)
         assert(
@@ -396,34 +356,22 @@ async function smoke(): Promise<void> {
           'Busy model check failed',
         );
       else assert(!requests, 'Unexpected model call');
-      const profiles = (await readdir(temporary)).filter((name) =>
-        name.startsWith('Tau GPUI smoke '),
-      );
-      assert(profiles.length === 1, 'Expected one disposable window profile');
-      const journal = JSON.parse(
-        await readFile(
-          join(temporary, profiles[0]!, 'workspace/tau/gpui-drafts.json'),
-          'utf8',
-        ),
-      ) as {
+      const journal = JSON.parse(await readFile(files.journal, 'utf8')) as {
         records: { draft: string; failed: string[]; uncertain: string[] }[];
       };
       const record = journal.records[0];
       assert(
         journal.records.length === 1 &&
-          record?.draft === 'Candidate window draft' &&
+          record?.draft === 'Smoke window draft' &&
           !record.failed.length &&
           !record.uncertain.length,
         'Expected a saved draft',
       );
-    } else if (fixture) {
-      fixture.verify();
     } else {
-      assert(
-        !modelFailed && requests === 1 && replied === 1,
-        'Candidate model check failed',
-      );
+      assert(fixture);
+      fixture.verify();
     }
+    if (!crash) await files.verify(busy);
     canRemove = true;
     assert(
       (await snapshot(poisoned)) === before,
@@ -439,8 +387,8 @@ async function smoke(): Promise<void> {
 
 try {
   await smoke();
-  console.log('GPUI candidate smoke passed');
+  console.log('GPUI desktop smoke passed');
 } catch {
-  console.error('GPUI candidate smoke failed');
+  console.error('GPUI desktop smoke failed');
   process.exitCode = 1;
 }

@@ -31,11 +31,17 @@ require(env["GITHUB_ACTIONS"] == "true" && env["TAU_MAC_HOST"] == "github-hosted
 let id = "com.destiner.tau.gpui"
 let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Tau GPUI.app", isDirectory: true)
 require(Bundle(url: url)?.bundleIdentifier == id, "identity")
+let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+defer { try? FileManager.default.removeItem(at: home) }
+let recovery = home.appendingPathComponent("Library/Application Support/tau/gpui", isDirectory: true)
 for _ in 0..<2 {
     require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty, "already running")
     var launched: NSRunningApplication?
     let config = NSWorkspace.OpenConfiguration()
     config.createsNewApplicationInstance = true
+    config.environment = ["HOME": home.path, "PI_CODING_AGENT_DIR": home.appendingPathComponent(".pi/agent").path,
+                          "SHELL": "/usr/bin/false", "PI_OFFLINE": "1", "PI_TELEMETRY": "0"]
     NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
         require(error == nil && app != nil, "open")
         launched = app
@@ -63,5 +69,6 @@ for _ in 0..<2 {
     require(wait { app.isTerminated && NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty }, "termination")
     // Observation only. Never signal a process discovered by enumeration.
     require(wait { Darwin.kill(pids[0], 0) == -1 && errno == ESRCH }, "controller exit")
+    require(FileManager.default.fileExists(atPath: recovery.path), "disposable app storage")
     print("Launch Services: active window, controller and quit passed")
 }

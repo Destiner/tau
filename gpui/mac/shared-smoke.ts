@@ -61,10 +61,10 @@ export default function sharedFixture(poison: string): {
   ): void => {
     if (seen.has(value)) return;
     seen.add(value);
-    console.log(`candidate: ${value}`);
+    console.log(`smoke: ${value}`);
   };
   const toolName = 'mcp__trial__probe';
-  const callId = 'call_candidate_probe';
+  const callId = 'call_desktop_probe';
   const toolCall = {
     id: callId,
     type: 'function',
@@ -72,7 +72,7 @@ export default function sharedFixture(poison: string): {
   };
 
   const readCall = {
-    id: 'call_candidate_read',
+    id: 'call_desktop_read',
     type: 'function',
     function: {
       name: 'read',
@@ -158,7 +158,9 @@ export default function sharedFixture(poison: string): {
     const messages = array(payload.messages).map(object);
     const users = messages.filter((message) => message.role === 'user');
     assert(
-      users.length === 1 && text(users[0]?.content) === 'candidate prompt',
+      users.length === 2 &&
+        text(users[0]?.content) === 'Earlier prompt' &&
+        text(users[1]?.content) === 'Smoke prompt',
     );
     const names = array(payload.tools).map(
       (value) => object(object(value).function).name,
@@ -174,9 +176,12 @@ export default function sharedFixture(poison: string): {
         (name) => typeof name === 'string' && name.startsWith('mcp__project__'),
       ),
     );
-    const conversation = messages.filter(
+    const history = messages.filter(
       (message) => message.role !== 'system' && message.role !== 'developer',
     );
+    assert.equal(history[1]?.role, 'assistant');
+    assert.equal(text(history[1]?.content), 'Earlier reply');
+    const conversation = history.slice(2);
     if (requests === 1) {
       assert(initialized === 1 && listed === 1 && calls === 0);
       assert.deepEqual(
@@ -209,7 +214,7 @@ export default function sharedFixture(poison: string): {
     });
     const delta = (value: ObjectValue, finish: string | null = null): void => {
       response.write(
-        `data: ${JSON.stringify({ id: 'chatcmpl-candidate', object: 'chat.completion.chunk', created: 1700000000, model: 'tau-live', choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`,
+        `data: ${JSON.stringify({ id: 'chatcmpl-desktop', object: 'chat.completion.chunk', created: 1700000000, model: 'tau-live', choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`,
       );
     };
     if (requests < 3) {
@@ -218,7 +223,7 @@ export default function sharedFixture(poison: string): {
       delta({}, 'tool_calls');
     } else {
       delta({ role: 'assistant', content: '' });
-      delta({ content: 'candidate reply' });
+      delta({ content: 'Smoke reply' });
       delta({}, 'stop');
     }
     response.end('data: [DONE]\n\n');

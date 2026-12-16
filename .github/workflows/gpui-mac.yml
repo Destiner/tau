@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  candidate:
+  desktop:
     if: github.ref == 'refs/heads/spike/gpui-kit-1'
     runs-on: macos-15
     timeout-minutes: 60
@@ -47,41 +47,43 @@ jobs:
           package-manager-cache: false
       - name: Build, package, verify and install on the fresh hosted runner
         run: bash gpui/mac/install.sh
-      - name: Verify refusal to replace, terminal and normal Launch Services startup
+      - name: Verify separate bundle, occupied destination and normal Launch Services startup
         timeout-minutes: 5
         env:
           TAU_MAC_HOST: ${{ runner.environment }}
         run: |
           set -euo pipefail
-          if bash gpui/mac/install.sh; then exit 1; fi
-          if bash gpui/mac/install.sh --app-only; then exit 1; fi
-          python3 gpui/mac/terminal-check.py
-          swift gpui/mac/launch-check.swift
-      - name: Check app-only installation and explicit Pi profile selection
-        timeout-minutes: 15
-        env:
-          TAU_MAC_HOST: ${{ runner.environment }}
-        run: |
-          set -euo pipefail
-          test "$TAU_MAC_HOST" = github-hosted
-          saved="$(mktemp -d)"
-          profile="$HOME/Library/Application Support/Tau GPUI"
-          cp "$profile/runtime.json" "$saved/runtime.json"
-          mv "$HOME/Applications/Tau GPUI.app" "$saved/initial.app"
-          bash gpui/mac/install.sh --app-only
-          cmp "$profile/runtime.json" "$saved/runtime.json"
-          python3 gpui/mac/selection-check.py
-      - name: Check installed Pi, Settings, draft recovery and AppKit shutdown
-        run: |
-          set -euo pipefail
-          entry="$HOME/Library/Application Support/Tau GPUI Tools/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
           app="$HOME/Applications/Tau GPUI.app"
           codesign --verify --deep --strict "$app"
-          for mode in '' '--shared' '--window' '--busy' '--crash'; do
-            "$app/Contents/MacOS/bun" --no-env-file gpui/mac/smoke.ts "$app" "$entry" ${mode:+"$mode"}
+          test ! -e "$HOME/Library/Application Support/Tau GPUI"
+          test ! -e "$HOME/Library/Application Support/Tau GPUI Tools"
+          test ! -e "$HOME/Library/Application Support/tau"
+          if bash gpui/mac/install.sh; then exit 1; fi
+          swift gpui/mac/launch-check.swift
+          test ! -e "$HOME/Library/Application Support/tau"
+      - name: Exercise the production paths with a disposable existing Tau workspace and Pi
+        run: |
+          set -euo pipefail
+          # Only the probe binary contains synthetic input. Use the installed
+          # bundle's controller and Bun without modifying the signed app.
+          (cd gpui && cargo build --locked --release --features smoke)
+          scratch="$(mktemp -d)"
+          app="$HOME/Applications/Tau GPUI.app"
+          probe="$scratch/Tau GPUI.app"
+          mkdir -p "$probe/Contents/MacOS"
+          cp "$app/Contents/Info.plist" "$probe/Contents/Info.plist"
+          cp gpui/target/release/tau-gpui-spike "$probe/Contents/MacOS/TauGPUI"
+          ln -s "$app/Contents/Resources" "$probe/Contents/Resources"
+          ln -s "$app/Contents/MacOS/bun" "$probe/Contents/MacOS/bun"
+          npm install --prefix "$scratch" --ignore-scripts --no-audit --no-fund --no-save @earendil-works/pi-coding-agent@1.10.0
+          entry="$scratch/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+          for mode in '' '--window' '--busy' '--crash'; do
+            "$app/Contents/MacOS/bun" --no-env-file gpui/mac/smoke.ts "$probe" "$entry" ${mode:+"$mode"}
           done
-      - name: Check native shell and candidate profile locks
+          codesign --verify --deep --strict "$app"
+          test ! -e "$HOME/Library/Application Support/tau"
+      - name: Check the native shell and production desktop backend
         working-directory: gpui
         run: |
-          cargo test --locked --release --features candidate
-          cargo test --manifest-path ../src-tauri/Cargo.toml --locked --release --no-default-features --lib --target-dir target -- runtime::candidate pi_helper::tests::shared_pi
+          cargo test --locked --release --features app
+          cargo test --manifest-path ../src-tauri/Cargo.toml --locked --release --no-default-features --features gpui-app --lib --target-dir target
