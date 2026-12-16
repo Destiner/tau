@@ -40,7 +40,15 @@ type ProjectsAction = {
   target: string;
   path: string;
   verb:
-    'rename' | 'edit' | 'submit' | 'close' | 'up' | 'down' | 'new' | 'toggle';
+    | 'rename'
+    | 'edit'
+    | 'submit'
+    | 'close'
+    | 'up'
+    | 'down'
+    | 'move'
+    | 'new'
+    | 'toggle';
   value: string;
   token: string;
 };
@@ -124,9 +132,18 @@ async function dispatchProjects(
       await tau.toggleProject(project);
       break;
     case 'up':
-    case 'down': {
-      const destination = index + (action.verb === 'up' ? -1 : 1);
-      if (destination >= 0 && destination < projects.length)
+    case 'down':
+    case 'move': {
+      // Drag destinations are project identities, not stale sidebar indices.
+      const destination =
+        action.verb === 'move'
+          ? projects.findIndex((item) => item.path === action.value)
+          : index + (action.verb === 'up' ? -1 : 1);
+      if (
+        destination !== index &&
+        destination >= 0 &&
+        destination < projects.length
+      )
         await tau.reorderProjects(index, destination);
       break;
     }

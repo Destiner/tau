@@ -20,6 +20,7 @@ const CHEVRON_DOWN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 const CHEVRON_RIGHT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>"#;
 
 mod archive;
+mod reorder;
 mod width;
 
 const DEFAULT_WIDTH: f32 = 260.;
@@ -29,6 +30,8 @@ const MAX_WIDTH: f32 = 480.;
 pub struct SidebarUi {
     pub width: f32,
     archive: std::cell::RefCell<archive::ArchiveUi>,
+    project_scroll: gpui_kit::ScrollHandle,
+    drag: Option<reorder::ProjectDrag>,
     resizing: bool,
     resize_focus: FocusHandle,
     pub current: std::cell::RefCell<Option<FocusHandle>>,
@@ -39,10 +42,16 @@ impl SidebarUi {
         Self {
             width: width::load(),
             archive: std::cell::RefCell::new(archive::ArchiveUi::new()),
+            project_scroll: gpui_kit::ScrollHandle::new(),
+            drag: None,
             resizing: false,
             resize_focus: cx.focus_handle(),
             current: Default::default(),
         }
+    }
+
+    pub fn cancel_drag(&mut self) -> bool {
+        self.drag.take().is_some()
     }
 
     pub fn stop_resize(&mut self) {
@@ -747,15 +756,19 @@ impl Tau {
             .py(px(6.))
             .px(px(if archived { 6. } else { 8. }))
             .when(archived, |d| d.flex().flex_col().overflow_hidden())
-            .when(!archived, |d| d.overflow_y_scroll())
+            .when(!archived, |d| {
+                d.overflow_y_scroll()
+                    .track_scroll(&self.sidebar_ui.project_scroll)
+            })
             .on_hover(cx.listener(|this, hold, _, cx| {
                 this.dispatch(Action::HoldSessions { hold: *hold }, cx);
             }));
         if archived {
             list = list.child(self.archive_list(theme, window, cx));
         } else {
-            for project in &self.view.projects {
+            for (index, project) in self.view.projects.iter().enumerate() {
                 let id = project.id.clone();
+                let (hover, reveal) = self.project_reveal(project, index, window, cx);
                 let toggle = if project.collapsed {
                     "Expand"
                 } else {
@@ -794,6 +807,12 @@ impl Tau {
                             this.new_session_key(event, Some(shortcut_project.clone()), window, cx);
                         }))
                         .group("project-row")
+                        .on_hover(move |entered, _, cx| {
+                            hover.update(cx, |hover, cx| {
+                                *hover = *entered;
+                                cx.notify();
+                            });
+                        })
                         .flex()
                         .items_center()
                         .h(px(30.))
@@ -828,7 +847,8 @@ impl Tau {
                                 .h(px(30.))
                                 .text_size(px(13.))
                                 .line_height(px(16.))
-                                .px(px(5.))
+                                .pr(px(5.))
+                                .pl(px(5. + 22. * reveal))
                                 .text_color(rgb(if id == self.view.project {
                                     theme.text
                                 } else {
@@ -967,7 +987,10 @@ impl Tau {
                                     );
                                     this.focus_editor(window, cx);
                                 })),
-                        ),
+                        )
+                        .when(!self.view.projects_disabled, |row| {
+                            row.child(self.project_grip(project, reveal, theme, window, cx))
+                        }),
                 );
                 if !project.collapsed {
                     group = group.pb(px(5.));
@@ -990,6 +1013,9 @@ impl Tau {
                                 .child("No active sessions"),
                         );
                     }
+                }
+                if let Some(drag) = &self.sidebar_ui.drag {
+                    group = drag.position_group(index, group, window, cx);
                 }
                 list = list.child(group);
             }

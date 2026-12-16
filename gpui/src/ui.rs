@@ -44,6 +44,7 @@ impl Render for Tau {
             self.sync_feedback(window, cx);
         }
         self.sync_quit(window, cx);
+        self.prepare_project_drag(window);
         self.sync_diagrams(theme, window, cx);
         self.hints.begin(window, cx);
         let mut root = div()
@@ -174,7 +175,9 @@ impl Render for Tau {
                 chat = chat.children(self.find_bar(theme, window, cx));
                 root = root.child(chat);
             }
-            root = root.children(self.sidebar_resize_overlay(cx));
+            root = root
+                .children(self.sidebar_resize_overlay(cx))
+                .children(self.project_drag_overlay(theme, window, cx));
         }
         if let Some(picker) = self.picker {
             root = root.child(self.palette(picker, theme, window, cx));

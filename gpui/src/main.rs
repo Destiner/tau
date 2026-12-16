@@ -174,6 +174,7 @@ impl Tau {
             if !window.is_window_active() {
                 this.close_menu(false, window, cx);
                 this.sidebar_ui.stop_resize();
+                this.sidebar_ui.cancel_drag();
                 this.dispatch(Action::HoldSessions { hold: false }, cx);
                 this.queue_ui.hide_preview();
                 this.hints.dismiss();
@@ -329,6 +330,7 @@ impl Tau {
         self.menu = None;
         self.picker = None;
         self.sidebar_ui.stop_resize();
+        self.sidebar_ui.cancel_drag();
         self.settings_ui.drop_provider_input();
         self.view = View::default();
         let shutdown = cx.background_spawn(async move {
@@ -542,6 +544,12 @@ impl Tau {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.sidebar_ui.cancel_drag() {
+            cx.stop_propagation();
+            window.prevent_default();
+            cx.notify();
+            return;
+        }
         if self.quit_key(event, window, cx)
             || self.feedback_key(event, window, cx)
             || self.workspace_key(event, window, cx)

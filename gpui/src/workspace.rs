@@ -196,7 +196,7 @@ impl Tau {
         self.workspace_ui.origin = window.focused(cx).map(|f| (self.view.target.clone(), f));
         self.workspace_request(WorkspaceOperation::Remove, path, cx);
     }
-    fn workspace_entry_blocked(&self) -> bool {
+    pub(super) fn workspace_entry_blocked(&self) -> bool {
         self.host.is_none()
             || self.host_phase != crate::HostPhase::Running
             || self.feature_modal()

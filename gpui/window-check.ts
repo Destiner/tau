@@ -492,6 +492,53 @@ await withWindow(
 
 await withWindow('', async ({ run, expect, until }) => {
   await expect('id:composer', { focused: true });
+  await run('type Draft during reorder');
+  const grips = (): Promise<Element[]> => run('find id:project-grip');
+  const order = (first: string, last: string): Promise<void> =>
+    until(async () => {
+      const [a, b] = await grips();
+      return (
+        a?.label === 'Reorder ' + first &&
+        b?.label === 'Reorder ' + last &&
+        a.bounds.y < b.bounds.y
+      );
+    }, `Project order: ${first}, ${last}`);
+  await order('atlas', 'notes');
+  const [atlas, notes] = await grips();
+  const { x, y, width, height } = atlas!.bounds;
+  const left = Math.round(x + width / 2);
+  const top = Math.round(y + height / 2);
+  const bottom = notes!.bounds.y + 15;
+  await run(`move ${left} ${top}`);
+  await expect('id:tooltip', { label: 'Drag to Reorder' });
+  await run(`drag ${left} ${top} 320 ${bottom} steps=12 duration=200`);
+  await order('atlas', 'notes');
+  await run(`drag ${left} ${top} ${left} ${bottom} steps=12 duration=200`);
+  await order('notes', 'atlas');
+  await expect('id:project-drag-preview', null);
+  await expect('id:composer', { value: 'Draft during reorder', focused: true });
+  await expect('id:session-title', { label: 'Workspace overview' });
+  await run('click id:show-archive');
+  await expect('id:archived');
+  await expect('id:project-grip', null);
+  await run('click id:show-archive');
+  await order('notes', 'atlas');
+
+  // A collapsed group must stay put after swapping with a taller neighbor.
+  await run('click role:button label:notes');
+  await expect('role:button label:"Triage inbox"', null);
+  const below = (await grips())[1]!.bounds.y + 15;
+  await run(`drag ${left} ${top} ${left} ${below} steps=12 duration=200`);
+  await order('atlas', 'notes');
+  await expect('role:button label:"Triage inbox"', null);
+  const last = (await grips())[1]!.bounds.y + 15;
+  await run(`drag ${left} ${last} ${left} ${top} steps=12 duration=200`);
+  await order('notes', 'atlas');
+  await expect('id:composer', { value: 'Draft during reorder' });
+});
+
+await withWindow('', async ({ run, expect, until }) => {
+  await expect('id:composer', { focused: true });
   await run('type Local draft');
   await run('key secondary-shift-n');
   await expect('id:session-title', { label: 'Workspace overview' });
