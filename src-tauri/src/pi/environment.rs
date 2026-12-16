@@ -38,6 +38,10 @@ pub(super) struct LoginShellEnvironment {
 }
 #[cfg(not(feature = "tauri-app"))]
 pub fn resolve_pi_binary() -> Option<PathBuf> {
+    #[cfg(unix)]
+    if let Some(candidate) = crate::Candidate::current() {
+        return Some(candidate.entry().to_owned());
+    }
     // Never fall back to an installed Pi if the isolated launcher disappears.
     env::var_os("TAU_PI_PATH")
         .map(PathBuf::from)

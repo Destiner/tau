@@ -1,5 +1,11 @@
 //! Desktop command surface for the isolated native preview. The Tauri command
 //! wrappers and this entry point both call the same process and storage code.
+#[cfg(unix)]
+pub(crate) mod candidate;
+#[cfg(unix)]
+pub(crate) mod candidate_scope;
+#[cfg(unix)]
+mod candidate_workspace;
 pub(crate) mod loopback;
 mod projects;
 
@@ -156,6 +162,10 @@ impl Runtime {
     /// Run off the foreground thread. Like Tauri, return structured errors (in
     /// particular ownership conflicts) to the controller, not just strings.
     pub fn invoke(&self, command: &str, args: Value) -> Result<Value, Value> {
+        #[cfg(unix)]
+        if let Some(profile) = candidate::current() {
+            profile.authorize(command, &args).map_err(Value::String)?;
+        }
         // Validate raw registry records before any snapshot or remote read can use them.
         if (self.loopback.is_some()
             && !matches!(

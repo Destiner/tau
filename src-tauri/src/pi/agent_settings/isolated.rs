@@ -1,5 +1,5 @@
-//! Offline preview adapter. Never resolve a login shell, execute a launcher shim,
-//! or let a caller select the Pi installation or storage directory.
+//! Isolated preview and dedicated candidate settings adapters. Never resolve a
+//! login shell, execute a launcher shim, or accept caller-selected installations.
 use super::*;
 use serde_json::{json, Value};
 use std::{
@@ -199,6 +199,11 @@ fn verify_launcher(launcher: &Path, node: &Path, entry: &Path) -> SettingsResult
 }
 
 pub(super) fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> {
+    #[cfg(unix)]
+    if let Some(candidate) = crate::runtime::candidate::current() {
+        candidate.check().map_err(|_| unsupported())?;
+        return prepare_candidate_command(candidate.root(), candidate.node(), candidate.entry());
+    }
     let root = absolute("TAU_GPUI_TEST_ROOT")?;
     let agent = root.join("agent");
     let tmp = root.join("tmp");
@@ -248,6 +253,118 @@ pub(super) fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> 
     #[cfg(target_os = "linux")]
     crate::Runtime::bind_child_lifetime(&mut command);
     Ok((command, cwd))
+}
+
+// Candidate settings use the real SDK, never the preview fixture adapter.
+#[cfg(unix)]
+fn prepare_candidate_command(
+    root: &Path,
+    node: &Path,
+    entry: &Path,
+) -> SettingsResult<(Command, tempfile::TempDir)> {
+    let agent = root.join("agent");
+    let tmp = root.join("tmp");
+    let home = root.join("home");
+    if !root.is_absolute()
+        || !physical(root)
+        || crate::profile::current()
+            .map_err(|_| unsupported())?
+            .data_dir()
+            != root.join("workspace/tau")
+        || [&agent, &tmp, &home]
+            .iter()
+            .any(|path| !path.is_dir() || !physical(path))
+        || !node.is_absolute()
+        || !entry.is_absolute()
+        || !physical(node)
+        || !physical(entry)
+        || node.starts_with(root)
+        || entry.starts_with(root)
+        || !environment::is_executable_file(node)
+        || !entry.is_file()
+        || !entry.ends_with("dist/bundle/cli.js")
+    {
+        return Err(unsupported());
+    }
+    let cwd = tempfile::Builder::new()
+        .prefix("tau-agent-settings-")
+        .tempdir_in(&tmp)
+        .map_err(|_| SettingsError::failed())?;
+    // env_clear also drops helper_command's profile variable: restore it explicitly.
+    // Arguments, working directory, pipes and process-group setup remain intact.
+    let mut command = helper_command(cwd.path(), node, entry, &agent)?;
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("TMPDIR", &tmp)
+        .env("PI_CODING_AGENT_DIR", &agent)
+        .env("PI_OFFLINE", "1")
+        .env("PI_TELEMETRY", "0")
+        .env("TAU_GPUI_RUNTIME", "candidate")
+        .env("TAU_GPUI_TEST_ROOT", root);
+    Ok((command, cwd))
+}
+
+#[cfg(any(unix, test))]
+fn executable_config(value: &Value) -> bool {
+    match value {
+        Value::String(value) => value.trim_start().starts_with('!'),
+        Value::Array(values) => values.iter().any(executable_config),
+        Value::Object(values) => values.values().any(executable_config),
+        _ => false,
+    }
+}
+
+#[cfg(any(unix, test))]
+pub(super) fn check_candidate_agent(agent: &Path) -> SettingsResult<()> {
+    // The candidate has no resource/package or MCP management surface. Reject
+    // discovery inputs rather than letting a settings read resolve them.
+    for name in ["extensions", "skills", "prompts", "themes"] {
+        let path = agent.join(name);
+        if !absent(&path)
+            && (!physical(&path) || !fs::read_dir(path).is_ok_and(|mut dir| dir.next().is_none()))
+        {
+            return Err(unsupported());
+        }
+    }
+    for name in [
+        "settings.json",
+        "models.json",
+        "auth.json",
+        "mcp.json",
+        "mcp-auth.json",
+    ] {
+        let path = agent.join(name);
+        if absent(&path) {
+            continue;
+        }
+        regular(&path)?;
+        let config: Value = serde_json::from_slice(&fs::read(&path).map_err(|_| unsupported())?)
+            .map_err(|_| SettingsError {
+                code: ErrorCode::InvalidConfig,
+            })?;
+        if !config.is_object() || executable_config(&config) {
+            return Err(unsupported());
+        }
+        if matches!(name, "mcp.json" | "mcp-auth.json")
+            && !config.as_object().is_some_and(serde_json::Map::is_empty)
+        {
+            return Err(unsupported());
+        }
+        if name == "settings.json" {
+            for key in ["packages", "extensions", "skills", "prompts", "themes"] {
+                if config
+                    .get(key)
+                    .is_some_and(|value| !value.as_array().is_some_and(Vec::is_empty))
+                {
+                    return Err(unsupported());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -432,6 +549,60 @@ mod tests {
             fs::remove_file(agent.join("link")).unwrap();
             std::os::unix::fs::symlink("missing", agent.join("auth.json")).unwrap();
             assert!(check_agent(&agent).is_err());
+        }
+    }
+
+    #[test]
+    fn candidate_profile_allows_dedicated_auth_but_not_executable_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().canonicalize().unwrap();
+        fs::write(agent.join("settings.json"), r#"{"enabledModels":["p/m"]}"#).unwrap();
+        fs::write(agent.join("models.json"), "{}").unwrap();
+        fs::write(
+            agent.join("auth.json"),
+            r#"{"p":{"type":"api_key","key":"test-only-not-a-credential"}}"#,
+        )
+        .unwrap();
+        assert!(check_candidate_agent(&agent).is_ok());
+        for name in ["settings.json", "models.json", "auth.json"] {
+            let path = agent.join(name);
+            let original = fs::read(&path).unwrap();
+            fs::write(&path, r#"{"nested":[{"key":"  !command"}]}"#).unwrap();
+            assert!(check_candidate_agent(&agent).is_err());
+            fs::write(path, original).unwrap();
+        }
+        fs::write(agent.join("settings.json"), r#"{"packages":["package"]}"#).unwrap();
+        assert!(check_candidate_agent(&agent).is_err());
+        fs::write(agent.join("settings.json"), "{}").unwrap();
+        fs::write(agent.join("mcp.json"), r#"{"servers":{}}"#).unwrap();
+        assert!(check_candidate_agent(&agent).is_err());
+        fs::remove_file(agent.join("mcp.json")).unwrap();
+        fs::create_dir(agent.join("extensions")).unwrap();
+        assert!(check_candidate_agent(&agent).is_ok());
+        fs::write(agent.join("extensions/resource"), "").unwrap();
+        assert!(check_candidate_agent(&agent).is_err());
+    }
+
+    #[test]
+    fn candidate_profile_rejects_redirected_and_non_json_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = temp.path().canonicalize().unwrap();
+        let settings = agent.join("settings.json");
+        fs::write(
+            &settings,
+            "// JSON comments are not accepted at this boundary",
+        )
+        .unwrap();
+        assert!(check_candidate_agent(&agent).is_err());
+        fs::write(&settings, "{}").unwrap();
+        assert!(check_candidate_agent(&agent).is_ok());
+        #[cfg(unix)]
+        {
+            fs::hard_link(&settings, agent.join("models.json")).unwrap();
+            assert!(check_candidate_agent(&agent).is_err());
+            fs::remove_file(agent.join("models.json")).unwrap();
+            std::os::unix::fs::symlink(&settings, agent.join("models.json")).unwrap();
+            assert!(check_candidate_agent(&agent).is_err());
         }
     }
 

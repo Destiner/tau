@@ -99,6 +99,10 @@ pub(super) fn load_project_registry() -> Result<ProjectRegistry, String> {
     read_json_or_default(&project_registry_path()?)
 }
 pub fn pi_agent_dir() -> Result<PathBuf, String> {
+    #[cfg(all(unix, not(feature = "tauri-app")))]
+    if let Some(candidate) = crate::Candidate::current() {
+        return Ok(candidate.root().join("agent"));
+    }
     if !crate::host_process::SUPPORTED {
         return Ok(profile::current()?.data_dir().join("pi"));
     }

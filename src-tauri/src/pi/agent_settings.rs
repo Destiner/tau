@@ -1,6 +1,11 @@
 //! Private, desktop-only settings transport. Helper output never enters session events.
 #[cfg(not(feature = "tauri-app"))]
 mod isolated;
+#[cfg(all(unix, not(feature = "tauri-app")))]
+pub(crate) fn validate_candidate_config(agent: &std::path::Path) -> Result<(), String> {
+    isolated::check_candidate_agent(agent)
+        .map_err(|_| "Check the dedicated Pi configuration. Tau GPUI does not load extra packages, MCPs or executable settings.".to_owned())
+}
 #[cfg(test)]
 mod tests;
 use super::{environment, PiState};

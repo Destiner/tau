@@ -673,7 +673,8 @@ type ReloadAPI = {
 
 export default function (pi: ReloadAPI): void {
   // Event support is required for the attachment companion contract.
-  if (pi.on) registerAttachments(pi);
+  if (pi.on && process.env.TAU_GPUI_RUNTIME !== 'candidate')
+    registerAttachments(pi);
   const nonce = process.env.TAU_PROJECT_TRUST_NONCE;
   const privateNonce =
     nonce && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(nonce)

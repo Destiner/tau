@@ -73,6 +73,13 @@ pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
                 return Err("The workspace is outside the test profile.".into());
             }
             for project in registry.projects {
+                #[cfg(unix)]
+                if crate::Candidate::current().is_some() {
+                    crate::runtime::candidate_scope::project(
+                        &root.join("tau"),
+                        project.path.as_ref(),
+                    )?;
+                }
                 let valid = if project.remote.is_some() {
                     loopback
                         .as_ref()
