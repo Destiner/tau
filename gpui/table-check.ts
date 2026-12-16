@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import type { Driver } from './driver';
+import type { Driver, Element } from './driver';
 
 export default async function checkTables(
   withWindow: (
@@ -68,7 +68,7 @@ export default async function checkTables(
       const table = tables[1]!;
       const x = table.bounds.x + table.bounds.width / 2;
       const y = table.bounds.y + table.bounds.height / 2;
-      const header = async () =>
+      const header = async (): Promise<Element['bounds']> =>
         (await run('find id:row-0 within=markdown-table')).at(-1)!.bounds;
       const before = await header();
       await run(`scroll ${x} ${y} -160 12`);

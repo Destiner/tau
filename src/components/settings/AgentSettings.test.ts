@@ -27,7 +27,7 @@ const renderer = createRenderer<object, object>({
 const cleanup: (() => void)[] = [];
 afterEach(() => cleanup.splice(0).forEach((fn) => fn()));
 function setup() {
-  const store: AgentSettingsStore = {
+  const store: ReturnType<typeof useAgentSettings> = {
     snapshot: ref<AgentSettingsStore['snapshot']['value']>(null),
     operations: {},
     auth: ref<AgentSettingsStore['auth']['value']>(null),
@@ -37,6 +37,7 @@ function setup() {
     close: vi.fn(),
     refresh: vi.fn(),
     mutate: vi.fn(),
+    openAuth: vi.fn(),
     replyAuth: vi.fn(),
     cancelAuth: vi.fn(),
   };
