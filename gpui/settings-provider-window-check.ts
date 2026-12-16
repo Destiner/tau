@@ -101,10 +101,15 @@ try {
       await driver.run('key ctrl-,');
       await driver.expect('id:settings-dialog');
 
-      stage = 'unknown provider status needs no manual check';
+      stage = 'only configured providers have status labels';
       await driver.expect('id:settings-provider-name-2', {
         label: 'Synthetic OAuth',
       });
+      await driver.expect('id:settings-provider-status-0', {
+        label: 'External',
+      });
+      await driver.expect('id:settings-provider-status-1', null);
+      await driver.expect('id:settings-provider-status-2', null);
       await driver.expect(
         'role:button label:"Check State" within=settings-dialog',
         null,

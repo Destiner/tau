@@ -376,15 +376,24 @@ impl Panel<'_, '_> {
                         .font_weight(FontWeight::MEDIUM)
                         .child(provider.name.clone()),
                 );
-            {
-                let status = match provider.status.as_str() {
-                    "oauth" => "Account",
-                    "apiKey" => "API key",
-                    "external" => "External",
-                    "none" => "Not connected",
-                    _ => "Unknown",
-                };
-                item = item.child(div().text_color(rgb(theme.muted)).child(status));
+            let status = match provider.status.as_str() {
+                "oauth" => Some("Account"),
+                "apiKey" => Some("API key"),
+                "external" => Some("External"),
+                _ => None,
+            };
+            if let Some(status) = status {
+                item = item.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "settings-provider-status-{index}"
+                        )))
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_label(status)
+                        .text_color(rgb(theme.muted))
+                        .child(status),
+                );
             }
             if self.state.provider_management && provider.offers_api_key {
                 item = item.child(self.control(
