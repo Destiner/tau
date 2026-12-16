@@ -125,15 +125,17 @@ const app = createWorkspace(
   {
     ...tau,
     projectActionsDisabled: computed(() => false),
-    async addLocalProject(path): Promise<void> {
+    async addLocalProject(path): Promise<boolean> {
       assert(typeof path === 'string');
       accepted.push(path);
+      if (path === '/synthetic/physical') return false;
       state.workspace?.projects.push({
         ...project,
-        path,
-        workingDirectory: path,
+        path: '/synthetic/physical',
+        workingDirectory: '/synthetic/physical',
         sessions: [],
       });
+      return true;
     },
   },
   true,
@@ -178,10 +180,17 @@ try {
   await app.dispatch(action('choose', '/synthetic/user-folder'));
   assert.deepEqual(accepted, ['/synthetic/user-folder']);
   assert.equal(app.view.value.mode, '');
+  // The registered path can differ from the chosen path. Its presence
+  // doesn't make a later cancelled or superseded import successful.
+  await app.dispatch(action('open'));
+  await app.dispatch(action('choose', '/synthetic/physical'));
+  assert.equal(app.view.value.mode, 'choose');
+  assert(app.view.value.error);
+  await app.dispatch(action('close'));
   await app.dispatch(action('open'));
   state.workspace = { ...state.workspace!, projects: [] };
   await app.dispatch(action('choose', '/synthetic/replaced'));
-  assert.deepEqual(accepted, ['/synthetic/user-folder']);
+  assert.deepEqual(accepted, ['/synthetic/user-folder', '/synthetic/physical']);
 } finally {
   app.dispose();
   state.remoteDialogOpen = false;

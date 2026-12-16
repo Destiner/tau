@@ -893,7 +893,9 @@ if (!isIosTarget) {
     'Open Local Project',
     'Mod+Shift+O',
     safe,
-    () => addLocalProject(),
+    async () => {
+      await addLocalProject();
+    },
     'Project',
   );
 }

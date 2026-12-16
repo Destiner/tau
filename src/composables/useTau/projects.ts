@@ -81,8 +81,9 @@ function createProjects(
     else void newSession(target);
   }
 
-  async function addLocalProject(path?: string | MouseEvent): Promise<void> {
-    if (isIosTarget || projectActionsDisabled.value || localOpening) return;
+  async function addLocalProject(path?: string | MouseEvent): Promise<boolean> {
+    if (isIosTarget || projectActionsDisabled.value || localOpening)
+      return false;
     const suppliedPath = typeof path === 'string' ? path : undefined;
     const intent = beginNavigation();
     localOpening = true;
@@ -98,30 +99,33 @@ function createProjects(
     } catch {
       if (isCurrentNavigation(intent))
         setWorkspaceError(errorCopy.folderPicker);
-      return;
+      return false;
     } finally {
       localOpening = false;
     }
-    if (!selection || !isCurrentNavigation(intent)) return;
+    if (!selection || !isCurrentNavigation(intent)) return false;
     try {
       const imported = await writeWorkspace<ProjectSummary>('import_project', {
         path: selection,
       });
-      if (!isCurrentNavigation(intent)) return;
+      if (!isCurrentNavigation(intent)) return false;
       if (state.workspace && !state.workspace.piPath) {
         const workspace = await invokeTraced<WorkspaceSnapshot>(
           'load_workspace',
           {},
         );
-        if (!isCurrentNavigation(intent)) return;
+        if (!isCurrentNavigation(intent)) return false;
         if (state.workspace) state.workspace.piPath = workspace.piPath;
       }
       const project = mergeImportedProject(imported);
-      if (project) activateProject(project);
+      if (!project) return false;
+      activateProject(project);
+      return true;
     } catch {
       if (suppliedPath) throw new Error(errorCopy.importProject);
       if (isCurrentNavigation(intent))
         setWorkspaceError(errorCopy.importProject);
+      return false;
     }
   }
 

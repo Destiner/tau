@@ -348,10 +348,9 @@ function createWorkspace(
           'Opening has not been confirmed. Wait before trying again.';
     }, 15000);
     try {
-      await tau.addLocalProject(path);
+      const opened = await tau.addLocalProject(path);
       if (disposed || opening.value !== form) return;
-      if (tau.state.workspace?.projects.some((p) => p.path === path))
-        opening.value = null;
+      if (opened) opening.value = null;
       else form.error = 'The project could not be opened. Try again.';
     } catch {
       if (!disposed && opening.value === form)

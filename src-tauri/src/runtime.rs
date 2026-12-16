@@ -427,9 +427,12 @@ fn desktop_mutations_use_the_existing_tau_registries() {
     let runtime = open().unwrap();
     assert!(open().is_err());
     assert!(runtime.invoke("gpui_local_projects", json!({})).is_err());
+    let link = base.join("linked");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
     let row = runtime
-        .invoke("import_project", json!({"path":project}))
+        .invoke("import_project", json!({"path":link}))
         .unwrap();
+    assert_eq!(row["path"], json!(project));
     assert_eq!(row["sessions"][0]["id"], "saved");
     assert_eq!(row["sessions"][0]["selected"], true);
     runtime

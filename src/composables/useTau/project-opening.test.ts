@@ -581,6 +581,24 @@ describe('project opening', () => {
     },
   );
 
+  it('confirms a supplied folder by the imported project, not its selected spelling', async () => {
+    const saved = session('existing', { selected: true });
+    const existing = project('/projects/physical', [saved]);
+    resetState([existing]);
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'import_project') return existing;
+      if (command === 'start_pi') return 1;
+      return undefined;
+    });
+    tau = useTau();
+
+    expect(await tau.addLocalProject('/projects/link')).toBe(true);
+    await expectActive(existing.path, saved.id);
+    expect(state.workspace?.projects.map((item) => item.path)).toEqual([
+      existing.path,
+    ]);
+  });
+
   it('keeps a draft-bearing ephemeral session eligible when reopening its project', async () => {
     const sourceSession = session('source', { selected: true });
     const source = project('/projects/source', [sourceSession]);
@@ -774,7 +792,7 @@ describe('project opening', () => {
     );
     await tau.newSession(first);
     imported.resolve(second);
-    await secondOpening;
+    expect(await secondOpening).toBe(false);
     expect(state.workspace?.projects).toEqual([first, second]);
     expect(state.activeProjectPath).toBe(first.path);
   });
