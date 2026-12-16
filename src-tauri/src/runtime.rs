@@ -200,7 +200,10 @@ impl Runtime {
             | "stop_pi"
             | "agent_settings_request"
             | "agent_settings_close"
-            | "agent_settings_cancel" => self.pi.invoke(command, args),
+            | "agent_settings_cancel"
+            | "agent_settings_auth_poll"
+            | "agent_settings_auth_reply"
+            | "agent_settings_auth_open" => self.pi.invoke(command, args),
             _ => storage::invoke(command, args).map_err(Value::String),
         }
     }
@@ -480,6 +483,9 @@ mod tests {
             "forget_ssh_destination",
             "list_remote_directories",
             "agent_settings_delete",
+            "agent_settings_auth_poll",
+            "agent_settings_auth_reply",
+            "agent_settings_auth_open",
             "read_admin_mode",
             "unknown_command",
         ] {

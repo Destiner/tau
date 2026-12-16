@@ -1,10 +1,12 @@
-//! Non-Tauri dispatch preserves owner fencing without exposing authentication commands.
+//! Non-Tauri dispatch preserves owner fencing; isolated previews cannot authenticate.
 use super::*;
 use serde_json::{json, Value};
 
 fn supported_request(request: &SettingsRequest) -> bool {
     match request {
         SettingsRequest::Read {} | SettingsRequest::SetModels { .. } => true,
+        #[cfg(all(feature = "gpui-app", not(tau_isolated)))]
+        SettingsRequest::ProviderLogin { .. } | SettingsRequest::ProviderLogout { .. } => true,
         #[cfg(not(tau_isolated))]
         SettingsRequest::SetMcpEnabled { .. }
         | SettingsRequest::UpdatePackages { .. }
@@ -21,6 +23,8 @@ struct Args {
     settings_id: String,
     request: Option<SettingsRequest>,
     operation_id: Option<String>,
+    prompt_id: Option<String>,
+    value: Option<String>,
     #[serde(rename = "telemetryContext")]
     _context: Option<serde::de::IgnoredAny>,
 }
@@ -52,24 +56,59 @@ impl AgentSettingsState {
     fn dispatch(&self, pi: &PiState, command: &str, args: Args) -> SettingsResult<Value> {
         let owner = &args.owner_id;
         let settings = &args.settings_id;
-        match (command, args.request, args.operation_id) {
-            ("agent_settings_request", Some(request), None) => {
+        match (
+            command,
+            args.request,
+            args.operation_id,
+            args.prompt_id,
+            args.value,
+        ) {
+            ("agent_settings_request", Some(request), None, None, None) => {
                 if !supported_request(&request) {
                     return Err(unsupported());
                 }
                 let op = begin_request(self, pi, owner, settings, &request)?;
+                if request.login() {
+                    return Ok(json!(SettingsReply::Auth {
+                        operation_id: op.id.clone(),
+                        auth: SettingsAuthState::Working,
+                    }));
+                }
                 let _cancel = CancelOnDrop(op.clone());
                 op.wait();
                 Ok(json!(terminal_reply(self, pi, owner, settings, &op)))
             }
-            ("agent_settings_cancel", None, Some(id)) => {
+            #[cfg(all(feature = "gpui-app", not(tau_isolated)))]
+            ("agent_settings_auth_poll", None, Some(id), None, None) => {
+                Ok(json!(poll_auth(self, pi, owner, settings, &id)))
+            }
+            #[cfg(all(feature = "gpui-app", not(tau_isolated)))]
+            ("agent_settings_auth_reply", None, Some(id), Some(prompt), Some(value)) => {
+                let op = owned_operation(self, pi, owner, settings, &id)?;
+                submit_reply(&op, &prompt, value)?;
+                Ok(Value::Null)
+            }
+            #[cfg(all(feature = "gpui-app", not(tau_isolated)))]
+            ("agent_settings_auth_open", None, Some(id), Some(prompt), None) => {
+                let op = owned_operation(self, pi, owner, settings, &id)?;
+                // Fence ownership changes through the native side effect.
+                let manager = pi.inner.lock().map_err(|_| SettingsError::failed())?;
+                if manager.ownership_revision != op.ownership_revision
+                    || manager.require_owner(owner).is_err()
+                {
+                    return Err(SettingsError::cancelled());
+                }
+                browser::open(&op, &prompt)?;
+                Ok(Value::Null)
+            }
+            ("agent_settings_cancel", None, Some(id), None, None) => {
                 let op = owned_operation(self, pi, owner, settings, &id)?;
                 op.cancel();
                 op.wait();
                 cancellation_result(&op)?;
                 Ok(Value::Null)
             }
-            ("agent_settings_close", None, None) => {
+            ("agent_settings_close", None, None, None, None) => {
                 if let Some(op) = closing_operation(self, pi, owner, settings)? {
                     op.cancel();
                     op.wait();
@@ -150,17 +189,138 @@ mod tests {
     }
 
     #[test]
-    fn authentication_requests_never_start_helpers() {
+    fn provider_auth_is_only_available_in_the_desktop_gpui_app() {
+        for value in [
+            request(
+                "providerLogin",
+                json!({"provider":"fixture", "method":"oauth"}),
+            ),
+            request("providerLogout", json!({"provider":"fixture"})),
+        ] {
+            assert_eq!(
+                supported_request(&serde_json::from_value(value).unwrap()),
+                cfg!(all(feature = "gpui-app", not(tau_isolated)))
+            );
+        }
+    }
+
+    #[cfg(all(feature = "gpui-app", not(tau_isolated)))]
+    #[test]
+    fn private_fake_auth_flow_checks_prompts_ownership_and_close() {
+        let state = AgentSettingsState::default();
+        let pi = PiState::default();
+        let owner = uuid::Uuid::new_v4().to_string();
+        let settings = uuid::Uuid::new_v4().to_string();
+        crate::pi::claim_pi_frontend_inner(&pi.inner, owner.clone(), 0).unwrap();
+        let (op, receiver) = state
+            .start(
+                owner.clone(),
+                settings.clone(),
+                1,
+                &SettingsRequest::ProviderLogin {
+                    target_id: "synthetic".into(),
+                    revision: "synthetic".into(),
+                    provider: "synthetic".into(),
+                    method: "oauth".into(),
+                    value: None,
+                },
+            )
+            .unwrap_or_else(|_| panic!("fake operation"));
+        let args = json!({"ownerId":owner, "settingsId":settings, "operationId":op.id});
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_poll", args.clone()),
+            Ok(json!({"state":"working"}))
+        );
+        *op.state.lock().unwrap() = SettingsAuthState::Waiting {
+            interaction: SettingsInteraction {
+                id: "synthetic-prompt".into(),
+                kind: InteractionKind::Input,
+                label: "Synthetic".into(),
+                secret: Some(true),
+                options: None,
+                url: Some("https://auth.pi.dev/login".into()),
+            },
+        };
+        let mut reply = args.clone();
+        reply["promptId"] = json!("stale");
+        reply["value"] = json!("synthetic-answer");
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_reply", reply.clone()),
+            Err(json!({"code":"conflict"}))
+        );
+        reply["promptId"] = json!("synthetic-prompt");
+        let mut open = reply.clone();
+        open.as_object_mut().unwrap().remove("value");
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_open", reply.clone()),
+            Err(json!({"code":"unsupported"}))
+        );
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_open", open.clone()),
+            Ok(Value::Null)
+        );
+        let mut extra = args.clone();
+        extra["value"] = json!("synthetic-answer");
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_poll", extra),
+            Err(json!({"code":"unsupported"}))
+        );
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_reply", reply.clone()),
+            Ok(Value::Null)
+        );
+        let bytes = receiver.try_recv().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"promptId":"synthetic-prompt", "value":"synthetic-answer"})
+        );
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_reply", reply),
+            Err(json!({"code":"conflict"}))
+        );
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_open", open.clone()),
+            Err(json!({"code":"conflict"}))
+        );
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_poll", args.clone()),
+            Ok(json!({"state":"working"}))
+        );
+        op.finish(Err(SettingsError::cancelled()));
+        assert_eq!(
+            state.invoke(
+                &pi,
+                "agent_settings_close",
+                json!({"ownerId":owner, "settingsId":settings})
+            ),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_open", open),
+            Err(json!({"code":"conflict"}))
+        );
+        assert!(state.inner.lock().unwrap().operations.is_empty());
+        crate::pi::claim_pi_frontend_inner(&pi.inner, uuid::Uuid::new_v4().to_string(), 1).unwrap();
+        assert_eq!(
+            state.invoke(&pi, "agent_settings_auth_poll", args),
+            Ok(json!({"state":"error", "error":{"code":"conflict"}}))
+        );
+    }
+
+    #[test]
+    fn unsupported_authentication_requests_never_start_helpers() {
         let state = AgentSettingsState::default();
         let pi = PiState::default();
         let owner = uuid::Uuid::new_v4().to_string();
         let settings = uuid::Uuid::new_v4().to_string();
         crate::pi::claim_pi_frontend_inner(&pi.inner, owner.clone(), 0).unwrap();
         for request in [
+            #[cfg(not(all(feature = "gpui-app", not(tau_isolated))))]
             request(
                 "providerLogin",
                 json!({"provider": "fixture", "method": "apiKey", "value": "fixture"}),
             ),
+            #[cfg(not(all(feature = "gpui-app", not(tau_isolated))))]
             request("providerLogout", json!({"provider": "fixture"})),
             request("mcpLogin", json!({"server": "fixture"})),
             request("mcpLogout", json!({"server": "fixture"})),
@@ -176,7 +336,11 @@ mod tests {
                 Ok(json!({"kind": "error", "error": {"code": "unsupported"}}))
             );
         }
-        for command in ["agent_settings_auth_poll", "agent_settings_auth_reply"] {
+        for command in [
+            "agent_settings_auth_poll",
+            "agent_settings_auth_reply",
+            "agent_settings_auth_open",
+        ] {
             assert_eq!(
                 state.invoke(
                     &pi,

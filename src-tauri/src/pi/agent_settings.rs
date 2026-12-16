@@ -1,4 +1,6 @@
 //! Private, desktop-only settings transport. Helper output never enters session events.
+#[cfg(all(feature = "gpui-app", not(feature = "tauri-app"), not(tau_isolated)))]
+mod browser;
 #[cfg(not(feature = "tauri-app"))]
 mod dispatch;
 #[cfg(tau_isolated)]
@@ -29,7 +31,7 @@ use tauri::State;
 
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const INPUT_LIMIT: usize = 1024 * 1024;
-#[cfg(any(feature = "tauri-app", test))]
+#[cfg(any(not(tau_isolated), test))]
 const AUTH_VALUE_LIMIT: usize = 32 * 1024;
 const POLL: Duration = Duration::from_millis(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
@@ -296,7 +298,6 @@ pub enum SettingsReply {
     Snapshot {
         snapshot: SettingsSnapshot,
     },
-    #[cfg_attr(not(any(feature = "tauri-app", test)), allow(dead_code))]
     Auth {
         operation_id: String,
         auth: SettingsAuthState,
@@ -349,9 +350,9 @@ impl SettingsSnapshot {
             && self.errors.keys().all(|key| matches!(key.as_str(), "providers" | "models" | "scope" | "mcp" | "packages"))
     }
 }
-#[cfg(feature = "tauri-app")]
+#[cfg(not(tau_isolated))]
 fn safe_url(value: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(value) else {
+    let Ok(url) = url::Url::parse(value) else {
         return false;
     };
     if !text(value, 8192)
@@ -391,7 +392,7 @@ fn safe_url(value: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
 }
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 fn safe_url(_: &str) -> bool {
     false
 }
@@ -419,7 +420,7 @@ struct Operation {
     terminal_received: AtomicBool,
     state: Mutex<SettingsAuthState>,
     // Keep the sender alive until teardown, even for non-interactive requests.
-    #[cfg_attr(not(any(feature = "tauri-app", test)), allow(dead_code))]
+    #[cfg_attr(all(tau_isolated, not(test)), allow(dead_code))]
     replies: mpsc::SyncSender<Vec<u8>>,
     finished: (Mutex<bool>, Condvar),
     mutation: bool,
@@ -1049,8 +1050,18 @@ pub fn agent_settings_auth_poll(
     let _span = telemetry_context
         .as_ref()
         .and_then(|c| telemetry.start_command_span(c, "agent_settings_auth_poll"));
+    poll_auth(&state, &pi, &owner_id, &settings_id, &operation_id)
+}
+#[cfg(not(tau_isolated))]
+fn poll_auth(
+    state: &AgentSettingsState,
+    pi: &PiState,
+    owner: &str,
+    settings: &str,
+    id: &str,
+) -> SettingsAuthState {
     let result = (|| {
-        let op = owned_operation(&state, &pi, &owner_id, &settings_id, &operation_id)?;
+        let op = owned_operation(state, pi, owner, settings, id)?;
         let value = op
             .state
             .lock()
@@ -1060,6 +1071,7 @@ pub fn agent_settings_auth_poll(
     })();
     result.unwrap_or_else(|error| SettingsAuthState::Error { error })
 }
+
 #[cfg(feature = "tauri-app")]
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -1081,7 +1093,7 @@ pub fn agent_settings_auth_reply(
     submit_reply(&op, &prompt_id, value)
 }
 
-#[cfg(any(feature = "tauri-app", test))]
+#[cfg(any(not(tau_isolated), test))]
 fn submit_reply(op: &Operation, prompt_id: &str, value: String) -> SettingsResult<()> {
     let mut state = op.state.lock().map_err(|_| SettingsError::failed())?;
     let SettingsAuthState::Waiting { interaction } = &*state else {

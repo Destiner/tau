@@ -7887,6 +7887,8 @@ dependencies = [
  "dirs 6.0.0",
  "getrandom 0.4.4",
  "libc",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "russh",
  "security-framework-sys",
  "serde",
@@ -7896,6 +7898,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "url",
  "uuid",
  "zeroize",
 ]

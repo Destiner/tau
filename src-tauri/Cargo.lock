@@ -5006,6 +5006,8 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "libc",
+ "objc2-app-kit",
+ "objc2-foundation",
  "opentelemetry",
  "opentelemetry-semantic-conventions",
  "opentelemetry_sdk",
@@ -5028,6 +5030,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "url",
  "uuid",
  "zeroize",
 ]

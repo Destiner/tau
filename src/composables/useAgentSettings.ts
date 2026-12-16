@@ -76,7 +76,7 @@ interface AgentSettingsStore {
 function useAgentSettings(
   events: SettingsEvents = {},
   service: SettingsService = agentSettingsService,
-): AgentSettingsStore {
+): AgentSettingsStore & { openAuth(promptId: string): Promise<void> } {
   const snapshot = shallowRef<SettingsSnapshot | null>(null);
   const operations = reactive<Record<string, SettingsOperation>>({});
   const auth = shallowRef<{
@@ -428,6 +428,24 @@ function useAgentSettings(
       release();
     }
   }
+  async function openAuth(promptId: string): Promise<void> {
+    const active = auth.value;
+    if (
+      !service.openAuth ||
+      !owner ||
+      !active ||
+      replyPending ||
+      submittedPrompt === promptId ||
+      active.state.state !== 'waiting' ||
+      active.state.interaction?.id !== promptId ||
+      !active.state.interaction.url
+    )
+      throw new Error('Sign-in link unavailable');
+    await bounded(
+      service.openAuth(owner, active.operationId, promptId),
+      READ_MS,
+    );
+  }
   async function replyAuth(promptId: string, value: string): Promise<void> {
     const active = auth.value,
       id = owner;
@@ -510,6 +528,7 @@ function useAgentSettings(
     close,
     refresh,
     mutate,
+    openAuth,
     replyAuth,
     cancelAuth,
   };

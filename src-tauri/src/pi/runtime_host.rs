@@ -83,9 +83,12 @@ impl RuntimeHost {
 
     pub(crate) fn invoke(&self, command: &str, args: Value) -> Result<Value, Value> {
         match command {
-            "agent_settings_request" | "agent_settings_close" | "agent_settings_cancel" => {
-                self.settings.invoke(&self.state, command, args)
-            }
+            "agent_settings_request"
+            | "agent_settings_close"
+            | "agent_settings_cancel"
+            | "agent_settings_auth_poll"
+            | "agent_settings_auth_reply"
+            | "agent_settings_auth_open" => self.settings.invoke(&self.state, command, args),
             "read_pi_frontend_revision" => {
                 let manager = self
                     .state
@@ -272,8 +275,12 @@ mod tests {
         .unwrap();
         for request in [
             json!({"kind":"read","path":"outside"}),
+            #[cfg(not(all(feature = "gpui-app", not(tau_isolated))))]
             json!({"kind":"providerLogin","targetId":"t","revision":"r","provider":"p","method":"oauth"}),
+            #[cfg(not(all(feature = "gpui-app", not(tau_isolated))))]
             json!({"kind":"providerLogout","targetId":"t","revision":"r","provider":"p"}),
+            json!({"kind":"mcpLogin","targetId":"t","revision":"r","server":"s"}),
+            json!({"kind":"mcpLogout","targetId":"t","revision":"r","server":"s"}),
             #[cfg(tau_isolated)]
             json!({"kind":"setMcpEnabled","targetId":"t","revision":"r","server":"s","enabled":true}),
             #[cfg(tau_isolated)]
