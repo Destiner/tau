@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import type { Driver } from './driver';
+import type { Driver, Element } from './driver';
 
 export default async function checkMarkdown(
   withWindow: (
@@ -19,7 +19,8 @@ export default async function checkMarkdown(
     await expect('id:composer', { focused: true });
     await run('key secondary-n');
     await expect('id:session-title', { label: 'New Session' });
-    const source = "const café = 'été';\n\n  console.log(café);\n";
+    const source =
+      "const café = 'été';\n\n  console.log(café); // A long line that extends beyond the narrow viewport.\n";
     const markdown = [
       '## Markdown Review',
       '**Bold**, *italic*, ~~removed~~ and `inline`.',
@@ -85,6 +86,26 @@ export default async function checkMarkdown(
       await expect('id:composer', { value: source, focused: true });
       await run('key secondary-a backspace');
     }
+
+    await run('resize 640 550');
+    const block = async (): Promise<Element['bounds']> =>
+      (await run('find id:code-block')).at(-1)!.bounds;
+    const lines = async (): Promise<Element['bounds']> =>
+      (await run('find id:code-lines')).at(-1)!.bounds;
+    await until(async () => (await block()).width < 380, 'narrow code block');
+    const frame = await block();
+    const before = await lines();
+    assert(before.width > frame.width, 'code retains its unwrapped width');
+    const x = frame.x + frame.width / 2;
+    const y = frame.y + frame.height / 2;
+    await run(`scroll ${x} ${y} -100 9`);
+    const sideways = await lines();
+    assert(sideways.x < before.x, 'the code scrolled horizontally');
+    assert.deepEqual(await block(), frame);
+    await run(`scroll ${x} ${y} 0 40`);
+    const vertical = await lines();
+    assert(vertical.y > sideways.y, 'vertical input scrolls the transcript');
+    assert.equal(vertical.x, sideways.x);
   });
 
   await withWindow('', async ({ run, expect, until }) => {

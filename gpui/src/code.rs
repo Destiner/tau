@@ -192,6 +192,7 @@ impl RenderOnce for Fence {
                             &self.id,
                             div()
                                 .id("code-scroll")
+                                .flex()
                                 .px(px(11.))
                                 .py(px(11.))
                                 .font_family(MONO)
@@ -199,7 +200,14 @@ impl RenderOnce for Fence {
                                 .line_height(px(19.5))
                                 .text_color(rgb(theme.text))
                                 .whitespace_nowrap()
-                                .child(code),
+                                // Measure the unwrapped lines, not just the clipped viewport.
+                                .child(
+                                    div()
+                                        .id("code-lines")
+                                        .test_support()
+                                        .flex_none()
+                                        .child(code),
+                                ),
                             window,
                             cx,
                         )
