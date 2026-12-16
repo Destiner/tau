@@ -12,6 +12,8 @@ use crate::smoke_window::{self, Probe};
 const PROMPT: &str = "Smoke prompt";
 const REPLY: &str = "Smoke reply";
 const DRAFT: &str = "Smoke saved draft";
+const PROVIDER: &str = "openai";
+const SYNTHETIC_KEY: &str = "tau-smoke-provider-key-synthetic-only";
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 // This module is not linked into the installed app. The harness clears the
@@ -134,6 +136,39 @@ fn run() -> Result<()> {
             && view.model == active_model,
         "shortlist-saved"
     );
+    ensure!(provider(&view, false), "provider-eligible");
+    send(
+        &mut host,
+        Action::Settings(
+            view.settings
+                .action(&view.target, "provider-key")
+                .item(PROVIDER),
+        ),
+        &view,
+        "provider-open",
+    )?;
+    view = wait(&mut host, &frames, "provider-form", |view| {
+        view.settings.provider_form.as_ref().is_some_and(|form| {
+            form.provider == PROVIDER && form.kind == "key" && !form.token.is_empty()
+        })
+    })?;
+    let token = view.settings.provider_form.as_ref().unwrap().token.clone();
+    send(
+        &mut host,
+        Action::Settings(
+            view.settings
+                .action(&view.target, "provider-submit")
+                .item(PROVIDER)
+                .form_token(&token)
+                .value(SYNTHETIC_KEY),
+        ),
+        &view,
+        "provider-submit",
+    )?;
+    view = wait(&mut host, &frames, "provider-saved", |view| {
+        provider(view, true) && view.settings.provider_form.is_none()
+    })?;
+    ensure!(settings(&view), "provider-saved");
     send(
         &mut host,
         Action::Settings(view.settings.action(&view.target, "escape")),
@@ -195,6 +230,53 @@ fn run() -> Result<()> {
             && view.model == active_model,
         "shortlist-restored"
     );
+    ensure!(provider(&view, true), "provider-restored");
+    eprintln!("smoke: provider-restored");
+    for cancelled in [true, false] {
+        send(
+            &mut host,
+            Action::Settings(
+                view.settings
+                    .action(&view.target, "provider-logout")
+                    .item(PROVIDER),
+            ),
+            &view,
+            "provider-remove",
+        )?;
+        view = wait(&mut host, &frames, "provider-confirmation", |view| {
+            view.settings
+                .confirmation
+                .as_ref()
+                .is_some_and(|confirmation| {
+                    confirmation.kind == "provider-logout"
+                        && confirmation.id == PROVIDER
+                        && !confirmation.token.is_empty()
+                })
+        })?;
+        ensure!(provider(&view, true), "provider-confirmation");
+        let token = view.settings.confirmation.as_ref().unwrap().token.clone();
+        send(
+            &mut host,
+            Action::Settings(
+                view.settings
+                    .action(&view.target, if cancelled { "cancel" } else { "confirm" })
+                    .value(&token),
+            ),
+            &view,
+            "provider-decision",
+        )?;
+        view = wait(
+            &mut host,
+            &frames,
+            if cancelled {
+                "provider-cancelled"
+            } else {
+                "provider-removed"
+            },
+            |view| view.settings.confirmation.is_none() && provider(view, cancelled),
+        )?;
+        ensure!(settings(&view), "provider-preserved");
+    }
     send(
         &mut host,
         Action::Settings(view.settings.action(&view.target, "escape")),
@@ -209,6 +291,32 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+fn provider(view: &View, configured: bool) -> bool {
+    view.settings.open
+        && view.settings.provider_management
+        && !view.settings.loading
+        && !view.settings.pending
+        && view.settings.error.is_empty()
+        && view.settings.capability_errors.providers.is_empty()
+        && view
+            .settings
+            .operations
+            .get("provider:openai")
+            .is_none_or(|operation| {
+                !operation.pending && !operation.uncertain && operation.error.is_empty()
+            })
+        && view.settings.providers.iter().any(|provider| {
+            provider.id == PROVIDER
+                && provider.configured == configured
+                && provider.can_logout == configured
+                && if configured {
+                    provider.status == "apiKey"
+                } else {
+                    provider.can_use_api_key
+                }
+        })
+}
+
 fn settings(view: &View) -> bool {
     view.settings.open
         && view.settings.native
@@ -220,7 +328,8 @@ fn settings(view: &View) -> bool {
                 && provider.configured
                 && provider.status == "apiKey"
                 && !provider.can_login
-                && !provider.can_logout
+                && !provider.can_use_api_key
+                && provider.can_logout
         })
         && view.settings.servers.len() == 2
         && view.settings.servers.iter().all(|server| {

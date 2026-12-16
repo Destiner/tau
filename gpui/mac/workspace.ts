@@ -4,6 +4,21 @@ import { join } from 'node:path';
 
 const active = '11111111-1111-4111-8111-111111111111';
 const archived = '22222222-2222-4222-8222-222222222222';
+const syntheticKey = 'tau-smoke-provider-key-synthetic-only';
+
+async function verifyPrivate(directory: string): Promise<void> {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) await verifyPrivate(path);
+    else {
+      assert(entry.isFile(), 'Unexpected recovery entry');
+      assert(
+        !(await readFile(path)).includes(syntheticKey),
+        'Synthetic credential reached recovery storage',
+      );
+    }
+  }
+}
 
 function transcript(id: string, cwd: string): string {
   const timestamp = '2026-06-15T10:30:00.000Z';
@@ -191,6 +206,21 @@ export default async function workspace(
           'tau-replay/tau-live',
           'tau-replay/tau-alternate',
         ]);
+      }
+      if (!window) {
+        const auth = JSON.parse(
+          await readFile(join(agent, 'auth.json'), 'utf8'),
+        ) as Record<string, { type?: unknown; key?: unknown }>;
+        assert(
+          Object.keys(auth).length === 1 &&
+            auth['tau-replay']?.type === 'api_key' &&
+            auth['tau-replay']?.key === 'tau-fixture-auth' &&
+            !Object.hasOwn(auth, 'openai'),
+          'Provider removal or existing auth preservation failed',
+        );
+        await verifyPrivate(data);
+        await verifyPrivate(sessions);
+        console.log('smoke: provider-storage');
       }
       console.log('smoke: Tau metadata and Pi transcript verified');
     },

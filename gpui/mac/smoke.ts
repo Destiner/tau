@@ -25,6 +25,12 @@ const stages = new Set([
   'shortlist-saved',
   'shortlist-restored',
   'shortlist-closed',
+  'provider-form',
+  'provider-saved',
+  'provider-restored',
+  'provider-confirmation',
+  'provider-cancelled',
+  'provider-removed',
   'sent',
   'streaming',
   'confirming',
@@ -247,18 +253,19 @@ async function smoke(): Promise<void> {
     };
     await new Promise<void>((accept, reject) => {
       canRemove = false;
+      const timeout = window ? 60_000 : 120_000;
       const child = spawn(join(app, 'Contents', 'MacOS', 'TauGPUI'), [mode], {
         cwd,
         env,
         stdio: ['ignore', 'ignore', 'pipe'],
-        timeout: 60_000,
+        timeout,
         killSignal: 'SIGKILL',
       });
       const deadline = setTimeout(() => {
         child.kill('SIGKILL');
         child.stderr?.destroy();
         reject(new Error('desktop did not close'));
-      }, 65_000);
+      }, timeout + 5000);
       let killed = false;
       let pending = '';
       let dropping = false;
@@ -325,7 +332,18 @@ async function smoke(): Promise<void> {
         }
         const steps = window
           ? ['frame', 'project', 'focused', 'edited', 'drained']
-          : ['shortlist-saved', 'restored', 'shortlist-restored', 'complete'];
+          : [
+              'shortlist-saved',
+              'provider-form',
+              'provider-saved',
+              'restored',
+              'shortlist-restored',
+              'provider-restored',
+              'provider-confirmation',
+              'provider-cancelled',
+              'provider-removed',
+              'complete',
+            ];
         if (busy)
           steps.push('sent', 'streaming', 'confirming', 'cancelled', 'idle');
         if (code === 0 && signal === null && steps.every((s) => seen.has(s)))
