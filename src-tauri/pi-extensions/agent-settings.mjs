@@ -98,19 +98,24 @@ const defaultBytes = bytes;
 const defaultJson = json;
 const defaultDigestFiles = digestFiles;
 
-// Only the native isolated launcher supplies this marker; it is never a request field.
-function fixtureReader(agentDir) {
+// Modes are launcher choices, never request fields. Shared reads retain the
+// no-follow boundary without imposing the empty isolated-fixture constraints.
+function fixtureReader(agentDir, sharedRead = false) {
   const root = process.env.TAU_AGENT_SETTINGS_FIXTURE_ROOT;
-  if (root === undefined) return null;
+  if (!sharedRead && root === undefined) return null;
   const limit = 1024 * 1024;
   const directories = [];
-  if (!isAbsolute(root) || agentDir !== join(root, 'agent'))
+  if (!sharedRead && (!isAbsolute(root) || agentDir !== join(root, 'agent')))
     throw 'unsupported';
-  for (let path = agentDir; ; path = dirname(path)) {
-    const s = lstatSync(path);
-    if (!s.isDirectory() || realpathSync(path) !== path) throw 'unsupported';
-    directories.push([path, s.dev, s.ino]);
-    if (path === dirname(path)) break;
+  try {
+    for (let path = agentDir; ; path = dirname(path)) {
+      const s = lstatSync(path);
+      if (!s.isDirectory() || realpathSync(path) !== path) throw 'unsupported';
+      directories.push([path, s.dev, s.ino]);
+      if (path === dirname(path)) break;
+    }
+  } catch (error) {
+    throw codes.has(error) ? error : 'invalidConfig';
   }
   const verify = () => {
     for (const [path, dev, ino] of directories) {
@@ -123,6 +128,7 @@ function fixtureReader(agentDir) {
       )
         throw 'conflict';
     }
+    if (sharedRead) return;
     for (const name of ['extensions', 'skills', 'prompts', 'themes']) {
       const path = join(agentDir, name);
       let s;
@@ -152,7 +158,8 @@ function fixtureReader(agentDir) {
       } catch (e) {
         if (
           e?.code === 'ENOENT' &&
-          !['settings.json', 'models.json'].includes(basename(path))
+          (sharedRead ||
+            !['settings.json', 'models.json'].includes(basename(path)))
         )
           return null;
         throw e;
@@ -206,11 +213,12 @@ function fixtureReader(agentDir) {
         throw 'conflict';
       const data = buffer.subarray(0, length);
       if (
+        !sharedRead &&
         ['auth.json', 'mcp.json', 'mcp-auth.json'].includes(basename(path)) &&
         (length > 3 || data.toString().trim() !== '{}')
       )
         throw 'unsupported';
-      if (basename(path) === 'settings.json') {
+      if (!sharedRead && basename(path) === 'settings.json') {
         const config = JSON.parse(data.toString('utf8'));
         if (!record(config)) throw 'invalidConfig';
         for (const key of [
@@ -512,17 +520,21 @@ export async function createBoundary({
   sdk: injected,
   internals: injectedInternals,
   signal,
+  sharedRead = false,
 }) {
   const install = installation ?? installationFor(launcher, node);
   if (!isAbsolute(agentDir) || !isAbsolute(cwd)) throw 'unsupported';
   if (install.identity() !== install.fingerprint) throw 'conflict';
-  const isolatedRead = fixtureReader(agentDir);
-  const bytes = isolatedRead ?? defaultBytes;
+  const protectedRead = fixtureReader(agentDir, sharedRead);
+  const isolatedRead = sharedRead ? null : protectedRead;
+  const bytes = protectedRead ?? defaultBytes;
   const json = (path, transform) => defaultJson(path, transform, bytes);
   const digestFiles = (directory, selected) =>
     defaultDigestFiles(directory, selected, bytes);
-  if (isolatedRead) digestFiles(agentDir);
-  const canonical = initializeAgentDirectory(agentDir);
+  if (protectedRead) digestFiles(agentDir);
+  const canonical = sharedRead
+    ? realpathSync(agentDir)
+    : initializeAgentDirectory(agentDir);
   const stat = statSync(canonical);
   const targetId = id(install.fingerprint, canonical, stat.dev, stat.ino);
   const verifyTarget = () => {
@@ -564,12 +576,13 @@ export async function createBoundary({
     )),
   };
   if (
-    !sdk.SettingsManager?.fromStorage ||
     !sdk.ModelRuntime?.create ||
-    !sdk.DefaultPackageManager ||
-    !internal.FileSettingsStorage ||
-    !internal.FileAuthStorageBackend ||
-    !internal.AuthStorage
+    (!sharedRead &&
+      (!sdk.SettingsManager?.fromStorage ||
+        !sdk.DefaultPackageManager ||
+        !internal.FileSettingsStorage ||
+        !internal.FileAuthStorageBackend ||
+        !internal.AuthStorage))
   )
     throw 'unsupported';
   let expectedRevision;
@@ -587,32 +600,36 @@ export async function createBoundary({
   const changed = () => {
     expectedRevision = digestFiles(canonical);
   };
-  const rawStorage = new internal.FileSettingsStorage(cwd, canonical);
-  const settings = sdk.SettingsManager.fromStorage(
-    {
-      withLock(scope, fn) {
-        if (scope !== 'global') return fn(undefined);
-        if (isolatedRead) digestFiles(canonical);
-        return rawStorage.withLock(scope, (current) => {
-          if (isolatedRead) {
-            digestFiles(canonical);
-            const checked = bytes(join(canonical, 'settings.json'));
-            if (
-              (checked?.toString('utf8') ?? undefined) !==
-              (current ?? undefined)
-            )
-              throw 'conflict';
-          }
-          if (writing) guard();
-          const next = fn(current);
-          if (writing && next !== undefined) guard();
-          if (isolatedRead) digestFiles(canonical);
-          return next;
-        });
-      },
-    },
-    { projectTrusted: false },
-  );
+  const rawStorage = sharedRead
+    ? null
+    : new internal.FileSettingsStorage(cwd, canonical);
+  const settings = sharedRead
+    ? null
+    : sdk.SettingsManager.fromStorage(
+        {
+          withLock(scope, fn) {
+            if (scope !== 'global') return fn(undefined);
+            if (isolatedRead) digestFiles(canonical);
+            return rawStorage.withLock(scope, (current) => {
+              if (isolatedRead) {
+                digestFiles(canonical);
+                const checked = bytes(join(canonical, 'settings.json'));
+                if (
+                  (checked?.toString('utf8') ?? undefined) !==
+                  (current ?? undefined)
+                )
+                  throw 'conflict';
+              }
+              if (writing) guard();
+              const next = fn(current);
+              if (writing && next !== undefined) guard();
+              if (isolatedRead) digestFiles(canonical);
+              return next;
+            });
+          },
+        },
+        { projectTrusted: false },
+      );
   // SDK 1.10 can fall back to `npm root -g` during listing. Disable that command-only
   // legacy lookup; managed installs and local/git paths still use Pi's resolver.
   const packageManager = (settingsManager) => {
@@ -625,7 +642,7 @@ export async function createBoundary({
     instance.getLegacyGlobalNpmInstallPath = () => undefined;
     return instance;
   };
-  const manager = packageManager(settings);
+  const manager = sharedRead ? null : packageManager(settings);
   const flush = async () => {
     let failed = false;
     try {
@@ -716,7 +733,8 @@ export async function createBoundary({
     const runtime = await sdk.ModelRuntime.create({
       credentials,
       authPath: join(canonical, 'auth.json'),
-      modelsPath: join(canonical, 'models.json'),
+      // Shared files are read only through the bounded reader, never by SDK stores.
+      modelsPath: sharedRead ? null : join(canonical, 'models.json'),
       allowModelNetwork: false,
       refreshOnCreate: false,
     });
@@ -768,6 +786,53 @@ export async function createBoundary({
       provider: m.provider,
       name: text(m.name, m.id),
     }));
+    if (sharedRead) {
+      for (const [provider, entry] of Object.entries(config.providers ?? {})) {
+        if (!record(entry)) throw 'invalidConfig';
+        const existing = providers.find((p) => p.id === provider);
+        if (existing) existing.name = text(entry.name, existing.name);
+        else
+          providers.push({
+            id: provider,
+            name: text(entry.name, provider),
+            status:
+              auth[provider]?.type === 'oauth'
+                ? 'oauth'
+                : auth[provider]?.type === 'api_key'
+                  ? external(auth[provider])
+                    ? 'external'
+                    : 'apiKey'
+                  : entry.apiKey
+                    ? 'external'
+                    : 'unknown',
+            methods: [],
+          });
+        if (entry.models !== undefined && !Array.isArray(entry.models))
+          throw 'invalidConfig';
+        if (entry.modelOverrides !== undefined && !record(entry.modelOverrides))
+          throw 'invalidConfig';
+        for (const model of entry.models ?? []) {
+          if (!record(model) || typeof model.id !== 'string' || !model.id)
+            throw 'invalidConfig';
+          const projected = {
+            key: `${provider}/${model.id}`,
+            id: model.id,
+            provider,
+            name: text(model.name, model.id),
+          };
+          const index = models.findIndex((m) => m.key === projected.key);
+          if (index < 0) models.push(projected);
+          else models[index] = projected;
+        }
+        for (const model of models.filter((m) => m.provider === provider)) {
+          const override = entry.modelOverrides?.[model.id];
+          if (override !== undefined && !record(override))
+            throw 'invalidConfig';
+          if (override?.name !== undefined)
+            model.name = text(override.name, model.name);
+        }
+      }
+    }
     return { providers, models };
   }
   let resources = [];
@@ -856,7 +921,7 @@ export async function createBoundary({
   }
   async function snapshot() {
     verifyTarget();
-    if (typeof settings.reload === 'function') await settings.reload();
+    if (typeof settings?.reload === 'function') await settings.reload();
     const before = digestFiles(canonical);
     const result = {
       targetId,
@@ -878,7 +943,10 @@ export async function createBoundary({
     }
     try {
       const s = json(join(canonical, 'settings.json'));
-      validateSettings(s);
+      if (sharedRead) {
+        if (s.enabledModels !== undefined && !strings(s.enabledModels))
+          throw 'invalidConfig';
+      } else validateSettings(s);
       result.enabledModels = s.enabledModels ?? [];
     } catch (e) {
       result.errors.scope = { code: codes.has(e) ? e : 'failed' };
@@ -923,7 +991,7 @@ export async function createBoundary({
       result.errors.mcp = { code: codes.has(e) ? e : 'failed' };
     }
     try {
-      result.packages = await packages();
+      if (!sharedRead) result.packages = await packages();
     } catch (e) {
       result.errors.packages = { code: codes.has(e) ? e : 'failed' };
     }
@@ -1439,6 +1507,7 @@ export async function createBoundary({
       try {
         if (!record(request) || typeof request.kind !== 'string')
           throw 'unsupported';
+        if (sharedRead && request.kind !== 'read') throw 'unsupported';
         if (isolatedRead && !['read', 'setModels'].includes(request.kind))
           throw 'unsupported';
         const before = await snapshot();
@@ -1560,13 +1629,18 @@ export async function runCli() {
   });
   try {
     const request = await initial;
+    const [launcher, node, mode, ...extra] = process.argv.slice(2);
+    if ((mode !== undefined && mode !== '--shared-read') || extra.length)
+      throw 'unsupported';
+    if (mode === '--shared-read' && request?.kind !== 'read')
+      throw 'unsupported';
     interactive =
       request?.kind === 'providerLogin' || request?.kind === 'mcpLogin';
     if (interactive && lines.closed) throw 'cancelled';
-    const [launcher, node] = process.argv.slice(2);
     const boundary = await createBoundary({
       launcher,
       node,
+      sharedRead: mode === '--shared-read',
       agentDir: process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi/agent'),
       cwd: process.cwd(),
       signal: controller.signal,
