@@ -88,10 +88,12 @@ const native: NativeTransport = {
   },
 };
 
+const candidate = process.env.TAU_GPUI_RUNTIME === 'candidate';
 const isolated = process.env.TAU_GPUI_RUNTIME === 'isolated';
-const session = createSession(process.argv[2], isolated ? native : undefined);
+const connected = candidate || isolated;
+const session = createSession(process.argv[2], connected ? native : undefined);
 const ack = ref(0);
-const records = computed(() => (isolated ? captureDrafts() : []));
+const records = computed(() => (connected ? captureDrafts() : []));
 let ready = false;
 let dirty = false;
 let previous: typeof session.view.value | undefined;
@@ -155,7 +157,7 @@ async function start(drafts: Draft[]): Promise<void> {
   await session.initialize();
   const persistFiles = isolated && process.platform === 'linux';
   if (drafts.length || persistFiles) {
-    if (!isolated) process.exit(1);
+    if (!connected) process.exit(1);
     // initialize can resolve after process launch but before Pi's identity
     // arrives. Only attach saved work to a settled bootstrap identity.
     const loading = (): boolean =>
@@ -204,7 +206,7 @@ function read(line: string): void {
   } else if (
     'drain' in item &&
     count === 2 &&
-    isolated &&
+    connected &&
     ready &&
     item.drain === ack.value
   ) {
@@ -312,5 +314,7 @@ async function finish(ordered: boolean): Promise<void> {
 }
 
 process.stdin.on('end', () => {
+  // No pending native mutation can ever receive its reply after a lost pipe.
+  if (candidate && !closing) process.exit(1);
   if (!closing) void finish(false).catch(() => process.exit(1));
 });

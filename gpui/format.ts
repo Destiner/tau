@@ -85,7 +85,12 @@ export default class Formatter {
       try {
         if (!this.worker) {
           const worker = new Worker(
-            new URL('./render-worker.ts', import.meta.url),
+            new URL(
+              import.meta.url.endsWith('.js')
+                ? './render-worker.js'
+                : './render-worker.ts',
+              import.meta.url,
+            ),
           );
           worker.on('message', (layout: Layout) => {
             if (this.worker === worker) this.finish(layout);
