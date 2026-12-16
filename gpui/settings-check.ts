@@ -486,26 +486,72 @@ async function providerChecks(): Promise<void> {
   controller.dispose();
 }
 
+async function automaticReadChecks(): Promise<void> {
+  const sandbox = createSandboxSettings();
+  const requests: string[] = [];
+  const controller = createSettingsController(false, () => 'fixture-target', {
+    ...sandbox.service,
+    async request(owner, request) {
+      requests.push(request.kind);
+      const reply = await sandbox.service.request(owner, request);
+      if (request.kind !== 'read')
+        return { kind: 'error', error: { code: 'timeout' } };
+      if (requests.length === 1 && reply.kind === 'snapshot')
+        reply.snapshot.errors.models = { code: 'failed' };
+      return reply;
+    },
+  });
+  await action(controller, 'open');
+  assert(controller.view.value.modelsLocked);
+  await action(controller, 'page', { page: 'models' });
+  assert(!controller.view.value.modelsLocked);
+  await action(controller, 'page', { page: 'providers' });
+  assert.deepEqual(requests, ['read', 'read']);
+  await action(controller, 'provider-login', { id: 'sample' });
+  const status = (): string | undefined =>
+    controller.view.value.providers.find((p) => p.id === 'sample')?.status;
+  assert.equal(status(), 'oauth');
+  await action(controller, 'provider-logout', { id: 'sample' });
+  await action(controller, 'confirm');
+  assert.equal(status(), 'none');
+  assert.deepEqual(requests.slice(2), [
+    'providerLogin',
+    'read',
+    'providerLogout',
+    'read',
+  ]);
+  assert(!controller.view.value.operations['provider:sample']?.uncertain);
+  await controller.dispose();
+}
+
 async function recoveryChecks(): Promise<void> {
   const sandbox = createSandboxSettings();
   const attempts: string[][] = [];
+  let reads = 0;
   const controller = createSettingsController(true, () => 'fixture-target', {
     ...sandbox.service,
     async request(owner, request) {
+      if (request.kind === 'read') reads++;
       if (request.kind === 'setModels') {
         attempts.push(request.models);
-        if (attempts.length === 1)
+        if (attempts.length === 1) {
+          sandbox.failRead();
           return { kind: 'error', error: { code: 'unconfirmed' } };
+        }
+        if (attempts.length === 3) {
+          await sandbox.service.request(owner, request);
+          return { kind: 'error', error: { code: 'timeout' } };
+        }
       }
       return sandbox.service.request(owner, request);
     },
   });
   await action(controller, 'open');
   await action(controller, 'model-toggle', { id: 'sample/model-0' });
+  assert.equal(reads, 2, 'An uncertain save triggers one automatic read');
+  assert(controller.view.value.error);
   assert(controller.view.value.modelsLocked);
   assert(controller.view.value.operations.models?.uncertain);
-  sandbox.failRead();
-  await action(controller, 'refresh');
   await action(controller, 'models-save');
   assert(controller.view.value.modelsLocked);
   assert.equal(attempts.length, 1);
@@ -520,6 +566,20 @@ async function recoveryChecks(): Promise<void> {
   await action(controller, 'models-save');
   assert.deepEqual(attempts, [['sample/model-1'], ['sample/model-1']]);
   assert(!controller.view.value.dirty);
+  await action(controller, 'model-toggle', { id: 'sample/model-2' });
+  assert.equal(reads, 4);
+  assert.equal(
+    attempts.length,
+    3,
+    'A lost acknowledgement must not replay a save',
+  );
+  assert(!controller.view.value.modelsLocked);
+  assert(!controller.view.value.operations.models?.uncertain);
+  assert(!controller.view.value.dirty);
+  assert.deepEqual(
+    controller.view.value.shortlist.map(({ id }) => id),
+    ['sample/model-1', 'sample/model-2'],
+  );
   controller.dispose();
 }
 
@@ -611,6 +671,7 @@ async function drainChecks(): Promise<void> {
 await appChecks();
 await drainChecks();
 await providerChecks();
+await automaticReadChecks();
 await packageRetryChecks();
 await recoveryChecks();
 await modelWriteChecks();

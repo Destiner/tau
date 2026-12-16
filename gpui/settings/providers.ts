@@ -24,7 +24,10 @@ function displayLabel(text: string, fallback: string): string {
   return /https?:\/\//i.test(text) ? fallback : text;
 }
 
-function createProviderForms(store: ReturnType<typeof useAgentSettings>): {
+function createProviderForms(
+  store: ReturnType<typeof useAgentSettings>,
+  refresh: () => Promise<void>,
+): {
   form: Readonly<Ref<ProviderForm | null>>;
   clear(): void;
   start(
@@ -123,7 +126,10 @@ function createProviderForms(store: ReturnType<typeof useAgentSettings>): {
       operation?.error
     ) {
       show(current, 'key', 'API Key', operation.error);
-    } else clear();
+    } else {
+      clear();
+      if (operation?.uncertain) await refresh();
+    }
   }
 
   async function start(

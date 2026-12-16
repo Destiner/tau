@@ -186,7 +186,7 @@ function createSettingsController(
   const app = native && process.env.TAU_GPUI_RUNTIME === 'app';
   const sandbox = createSandboxSettings();
   const store = useAgentSettings(events, service ?? sandbox.service);
-  const providers = createProviderForms(store);
+  const providers = createProviderForms(store, refresh);
   const open = ref(false);
   const token = ref('');
   const page = ref<SettingsPage>('providers');
@@ -320,7 +320,7 @@ function createSettingsController(
           : '',
         models:
           snapshot?.errors.models || snapshot?.errors.scope
-            ? 'Models could not be read. Check the saved state before editing.'
+            ? 'Models could not be read. Reopen Models to try again.'
             : '',
         mcps: snapshot?.errors.mcp ? 'MCP servers could not be read.' : '',
         packages: snapshot?.errors.packages
@@ -465,6 +465,8 @@ function createSettingsController(
       saving.value = false;
       if (!ok || store.snapshot.value?.targetId !== draftTarget.value) {
         failed.value = true;
+        // A lost acknowledgement may still mean the write succeeded. Read once, never replay.
+        if (store.operations.models?.uncertain) await refresh();
         return;
       }
       saved.value = submitted;
@@ -504,8 +506,15 @@ function createSettingsController(
       store.error.value
     )
       return;
+    const opening = token.value;
     retries.set(key, request);
     await store.mutate(key, request);
+    if (
+      token.value === opening &&
+      key.startsWith('provider:') &&
+      store.operations[key]?.uncertain
+    )
+      await refresh();
   }
   async function dispatch(action: SettingsAction): Promise<void> {
     // The dialog belongs to the app, not to a session generation. Check
@@ -593,6 +602,12 @@ function createSettingsController(
       case 'page':
         if (action.page && pages.includes(action.page)) {
           page.value = action.page;
+          if (
+            action.page === 'models' &&
+            view.value.capabilityErrors.models &&
+            !store.error.value
+          )
+            await refresh();
         }
         return;
       case 'search':

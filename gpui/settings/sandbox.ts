@@ -24,7 +24,7 @@ function settingsFixture(): SettingsSnapshot {
       {
         id: 'synthetic-oauth',
         name: 'Synthetic OAuth',
-        status: 'none',
+        status: 'unknown',
         methods: [{ id: 'account', label: 'Sign In', kind: 'oauth' }],
       },
       {

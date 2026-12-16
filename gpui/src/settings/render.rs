@@ -266,6 +266,20 @@ impl Panel<'_, '_> {
         if op.pending || (!op.uncertain && op.error.is_empty() && !(models && state.can_save)) {
             return None;
         }
+        if op.uncertain && (models || key.starts_with("provider:")) {
+            return (!state.loading).then(|| {
+                div().child(message(
+                    &format!("settings-operation-error-{index}"),
+                    if models {
+                        "The saved shortlist could not be confirmed. Your changes are kept."
+                    } else {
+                        "The provider change could not be confirmed."
+                    },
+                    true,
+                    self.theme,
+                ))
+            });
+        }
         let text = if !op.error.is_empty() {
             &op.error
         } else if op.uncertain {
@@ -296,13 +310,7 @@ impl Panel<'_, '_> {
                 ))
                 .child(self.control(
                     &format!("check-{index}"),
-                    if op.uncertain && key.starts_with("provider:") {
-                        "Check State"
-                    } else if op.uncertain {
-                        "Refresh"
-                    } else {
-                        "Retry"
-                    },
+                    if op.uncertain { "Refresh" } else { "Retry" },
                     action,
                     state.pending || (!op.uncertain && models && !state.can_save),
                     false,
@@ -412,23 +420,6 @@ impl Panel<'_, '_> {
                 );
             }
             let key = format!("provider:{}", provider.id);
-            if self.state.provider_management
-                && provider.status == "unknown"
-                && !self
-                    .state
-                    .operations
-                    .get(&key)
-                    .is_some_and(|op| op.uncertain)
-            {
-                item = item.child(self.control(
-                    &format!("provider-check-{index}"),
-                    "Check State",
-                    self.action("refresh"),
-                    self.state.loading || self.state.pending,
-                    false,
-                    Some(index),
-                ));
-            }
             group = group.child(item).children(self.account_confirmation(
                 "provider-logout",
                 &provider.id,
@@ -580,15 +571,12 @@ impl Panel<'_, '_> {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(state.title()),
             );
-        if !state.error.is_empty() || !state.capability_error().is_empty() {
-            let label = if state.error.is_empty() && state.page == "models" {
-                "Refresh"
-            } else {
-                "Retry"
-            };
+        if !state.error.is_empty()
+            || (state.page != "models" && !state.capability_error().is_empty())
+        {
             heading = heading.child(self.control(
                 "refresh",
-                label,
+                "Retry",
                 self.action("refresh"),
                 state.pending || state.loading,
                 false,

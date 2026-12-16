@@ -101,6 +101,15 @@ try {
       await driver.run('key ctrl-,');
       await driver.expect('id:settings-dialog');
 
+      stage = 'unknown provider status needs no manual check';
+      await driver.expect('id:settings-provider-name-2', {
+        label: 'Synthetic OAuth',
+      });
+      await driver.expect(
+        'role:button label:"Check State" within=settings-dialog',
+        null,
+      );
+
       stage = 'key cancellation and masked input';
       await press(driver, await providerAction(driver, 'Sample AI', 'key'));
       await enterSynthetic(driver, keyValue);
@@ -165,9 +174,13 @@ try {
       });
       await driver.expect('id:settings-provider-input', null);
       await press(driver, 'id:settings-provider-option-1');
-      await driver.expect('role:alert within=settings-dialog');
-      await press(driver, 'id:settings-check-2');
+      await driver.expect('id:settings-provider-option-1', null);
+      await driver.expect('id:settings-provider-2', {
+        label: 'Sign In',
+        disabled: null,
+      });
       await driver.expect('role:alert within=settings-dialog', null);
+      await driver.expect('id:settings-check-2', null);
 
       stage = 'synthetic OAuth browser, input, select and completion';
       await openOAuth(driver);
