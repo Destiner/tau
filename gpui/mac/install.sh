@@ -1,17 +1,29 @@
 #!/bin/bash
-# First install only. Never replace an app, a Pi installation or a user profile.
+# Never replace an app, a Pi installation or a user profile.
 set -euo pipefail
 umask 077
 
 fail() { printf 'Tau GPUI: %s\n' "$1" >&2; exit 1; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 require_fresh() {
-  absent "$app" && absent "$tools" && absent "$profile" ||
-    fail 'Existing app, tools or profile. Nothing will be replaced. See gpui/mac/README.md.'
+  if [ "$app_only" = 1 ]; then
+    absent "$app" || fail 'Existing app. Nothing will be replaced. See gpui/mac/README.md.'
+    for dir in "$tools" "$profile"; do
+      [ -d "$dir" ] && [ -O "$dir" ] && [ ! -L "$dir" ] && [ "$(cd "$dir" && pwd -P)" = "$dir" ] ||
+        fail 'Missing or unsafe trial installation.'
+    done
+    [ -f "$profile/runtime.json" ] && [ ! -L "$profile/runtime.json" ] && [ -f "$tools/$cli" ] ||
+      fail 'Missing trial setup or tools.'
+  else
+    absent "$app" && absent "$tools" && absent "$profile" ||
+      fail 'Existing app, tools or profile. Nothing will be replaced. See gpui/mac/README.md.'
+  fi
 }
 
+app_only=0
+if [ "$#" -eq 1 ] && [ "$1" = --app-only ]; then app_only=1; shift; fi
 [ "$#" -eq 0 ] && [ "$(/usr/bin/uname -s)" = Darwin ] && [ "$(/usr/bin/uname -m)" = arm64 ] ||
-  fail 'Run without arguments on an Apple Silicon Mac.'
+  fail 'Run install.sh [--app-only] on an Apple Silicon Mac.'
 version=$(/usr/bin/sw_vers -productVersion)
 [ "${version%%.*}" -ge 15 ] || fail 'macOS 15 or later required.'
 [ "$EUID" -ne 0 ] || fail 'Run as your regular user, not with sudo.'
@@ -30,6 +42,7 @@ support="$home/Library/Application Support"
 app="$home/Applications/Tau GPUI.app"
 profile="$support/Tau GPUI"
 tools="$support/Tau GPUI Tools"
+cli=node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
 require_fresh
 command -v rustup >/dev/null && command -v cargo >/dev/null || fail 'Install Rust with rustup first.'
 /usr/bin/xcodebuild -version >/dev/null && /usr/bin/xcrun --find metal >/dev/null && /usr/bin/xcrun --find metallib >/dev/null ||
@@ -51,7 +64,6 @@ printf '%s\n' 'Preparing private Pi 1.10.0 and Bun 1.3.14…'
 )
 modules="$stage/tools/node_modules"
 bin="$modules/@oven/bun-darwin-aarch64/bin"
-cli=node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js
 [ -x "$bin/bun" ] && [ -f "$stage/tools/$cli" ] || fail 'Incomplete npm installation.'
 export PATH="$bin:$PATH" MACOSX_DEPLOYMENT_TARGET=15.0
 /usr/bin/env -i HOME="$stage" PATH="$PATH" "$bin/bun" --no-env-file install --frozen-lockfile
@@ -59,15 +71,23 @@ printf '%s\n' 'Building Tau GPUI. The first release build can take several minut
 (cd gpui && cargo build --locked --release --features candidate --target-dir target)
 bash gpui/mac/package.sh "$stage/Tau GPUI.app"
 "$bin/bun" --no-env-file gpui/mac/smoke.ts "$stage/Tau GPUI.app" "$stage/tools/$cli"
+"$bin/bun" --no-env-file gpui/mac/smoke.ts "$stage/Tau GPUI.app" "$stage/tools/$cli" --shared
 
 # Claim each destination with mkdir; ditto or mv alone could merge into another app.
 require_fresh
-/bin/mkdir "$tools"
-/usr/bin/ditto "$modules" "$tools/node_modules"
+if [ "$app_only" = 0 ]; then
+  /bin/mkdir "$tools"
+  /usr/bin/ditto "$modules" "$tools/node_modules"
+fi
 /bin/mkdir "$app"
 /usr/bin/ditto "$stage/Tau GPUI.app" "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
-absent "$profile" || fail 'Profile appeared during installation. Setup stopped.'
-"$app/Contents/MacOS/TauGPUI" --setup "$node" "$tools/$cli"
-printf '%s\n' 'Installed ~/Applications/Tau GPUI.app. Next, run:' \
-  '"$HOME/Applications/Tau GPUI.app/Contents/MacOS/TauGPUI" --login'
+if [ "$app_only" = 0 ]; then
+  absent "$profile" || fail 'Profile appeared during installation. Setup stopped.'
+  "$app/Contents/MacOS/TauGPUI" --setup "$node" "$tools/$cli"
+fi
+printf '%s\n' 'Installed ~/Applications/Tau GPUI.app. Existing Pi is opt-in.' \
+  'To reuse your Pi sign-in and enable global MCP servers, run:' \
+  '"$HOME/Applications/Tau GPUI.app/Contents/MacOS/TauGPUI" --use-existing-pi' \
+  'Shared Pi can refresh credentials and run your configured commands.' \
+  'For separate sign-in instead, use --login in private mode.'
