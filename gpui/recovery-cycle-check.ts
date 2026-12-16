@@ -169,6 +169,8 @@ async function main(): Promise<void> {
             await expect('id:feedback-dialog', {
               label: 'Session Host Stopped',
             });
+            // The dialog appears while the old host is still being cleaned up.
+            await expect('id:restart-host', { disabled: null });
             await run('click id:restart-host');
             await expect('id:feedback-dialog', null);
             await expect('role:button label:"Workspace overview"');
