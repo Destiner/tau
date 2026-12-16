@@ -1,0 +1,45 @@
+name: Tau GPUI · Apple Silicon
+
+on:
+  push:
+    branches: [spike/gpui-kit-1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/spike/gpui-kit-1'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify Apple Silicon and Rust toolchain
+        working-directory: gpui
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            gpui/target/release
+          key: gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpui/rust-toolchain.toml', 'gpui/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpui/rust-toolchain.toml', 'gpui/Cargo.lock') }}-
+      - name: Build and test the native shell
+        working-directory: gpui
+        run: |
+          cargo build --locked --release
+          cargo test --locked --release
