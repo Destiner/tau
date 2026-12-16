@@ -1,6 +1,6 @@
 # Vue → GPUI desktop parity
 
-The baseline is the current [Vue app](../src/App.vue), not the previous GPUI branch. This is a source inventory of **55 product and shared components** plus **10 development fixtures**. It is not a claim that every state has been exercised. GPUI Kit 1.0.0 is still an isolated development app; Tauri remains the product.
+The baseline is the current [Vue app](../src/App.vue), not the previous GPUI branch. This is a source inventory of **55 product and shared components** plus **10 development fixtures**. It is not a claim that every state has been exercised. The GPUI Kit 1.0.0 window is available as a development preview and a separate [Apple Silicon trial](mac/README.md). Tauri remains the product.
 
 ## Evidence
 
@@ -24,6 +24,12 @@ The Settings reference is `main` at `1d6347e` (#99), newer than the Vue files in
 
 - **Window, Pi** · [Focus after navigation](focus-check.ts), [long streamed text](long-stream-check.ts), [repeated shutdown and recovery](recovery-cycle-check.ts), [failed quit and explicit exit](quit-failure-check.ts) and [idle eviction](eviction-check.ts). A complete message label does not establish visibility of every paragraph. The historical intermittent timeouts remain unexplained.
 - **Logic** · [Settings close and drain](settings-check.ts), [attachment recovery capacity](attachment-drafts-check.ts) and [worker reuse](format-check.ts). A [gated Chromium test](../tests/e2e/pi-scenario-delayed-hydration.e2e.ts) exercises the shared controller when settled history arrives during a newer reply. This is browser evidence, not a GPUI window test.
+
+### M6 verification boundary
+
+The [Mac candidate](mac/README.md) is not the Linux fixture. It uses the same controller and Rust backend with a distinct bundle ID, profile and installation. The [first packaged Apple Silicon run](https://github.com/Destiner/tau/actions/runs/49685453558) checked a relocated, ad-hoc signed release with 119 shell tests, a controller restart with a real Pi and loopback provider, and a window edit followed by AppKit termination and a saved draft. It did not run the later first-install script or busy-quit and native-death probes. Check the [branch workflow](../.github/workflows/gpui-mac.yml) for those gates.
+
+The normal app uses your own sign-in via external Pi and permits built-in tools on a trusted trial checkout. Automated smoke checks disable tools and never authenticate a real provider. The matrix below retains its Linux evidence labels. Neither the Mac probes nor simulated Apple shortcuts verify a physical keyboard, trackpad, accessibility, performance or a full day of use.
 
 ## Control geometry and interaction checks
 

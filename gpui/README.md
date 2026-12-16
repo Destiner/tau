@@ -8,7 +8,11 @@
 
 Same development seed, 1100 × 740. These are earlier real Linux captures, not a pixel-diff test or evidence for later additions. The current Vue app is authoritative. See the [desktop parity matrix](PARITY.md) for the inventory, evidence levels and remaining gaps. [Milestone 4](https://tau-gpui-816bb86c44.pages.dev/#workflows) exercises isolated project, settings, attachment and file-viewer workflows on Linux. [Milestone 5](https://tau-gpui-816bb86c44.pages.dev/#soak) covers longer sessions, [updated Settings](https://tau-gpui-816bb86c44.pages.dev/#settings-update) and a [new release comparison](bench/MILESTONE-5.md). Tauri remains the product.
 
-## Run from the repository root
+## Apple Silicon trial
+
+For local work with your own provider, follow the **[Tau GPUI.app install, login and rollback guide](mac/README.md)**. The opt-in candidate has a separate identity, uses a dedicated Pi agent directory and lists only separate checkouts in its projects folder. Built-in tools run with your user permissions. No automatic project instructions, discovered extensions, SSH, attachments or file previews in this trial.
+
+## Run the synthetic preview from the repository root
 
 ```sh
 bun install
@@ -159,4 +163,4 @@ On host failure, cancellation starts immediately off the UI thread. [Backend tea
 - [ ] Resolve adoption gaps: arbitrary project/import and trust workflows, production attachments, authentication, genuine MCP/package management, updates/reporting and macOS integration.
 - [x] Run the [isolated Linux soak](bench/MILESTONE-5.md), fault injection, eviction, cold restarts and sustained scrolling checks.
 - [ ] Repeat extended use on a packaged Mac build and investigate unresolved intermittent failures.
-- [ ] Produce an independently installable macOS candidate with isolated storage and rollback. Keep Tauri runnable throughout.
+- [x] Provide a [separately installable Mac candidate](mac/README.md) with private storage and rollback. Keep Tauri runnable throughout.
