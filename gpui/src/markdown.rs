@@ -10,10 +10,13 @@ use gpui_kit::{
 use crate::{
     Tau, checklist, code, diagram,
     theme::{MONO, Theme},
-    ui::paragraph,
 };
 
+mod literal;
+mod selection;
 mod table;
+pub use literal::{literal, styled as styled_literal};
+use selection::Selection;
 
 fn has_image(text: &str) -> bool {
     text.contains("![") && (text.contains("](") || text.contains("][") || text.contains("]:"))
@@ -256,37 +259,17 @@ pub fn thinking_text(
         .into_any_element()
 }
 
-pub fn fragment(id: &str, text: &str, user: bool, theme: Theme) -> AnyElement {
-    marked_text(id, text, theme, user, &[]).into_any_element()
-}
-
-// Checklist labels keep loose paragraphs inside their marker's text column.
-// Callers still provide the original source for their accessibility label.
-pub fn list_fragment(
-    id: &str,
-    text: &str,
-    display: Option<&str>,
-    user: bool,
-    theme: Theme,
-) -> AnyElement {
-    if !needs_markdown(text) {
-        return div()
-            .id(format!("list-prose:{id}"))
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .children(text.split_inclusive("\n\n").enumerate().map(|(i, part)| {
-                paragraph(i, part, theme, std::iter::empty())
-                    .when(part.ends_with("\n\n"), |element| element.mb(px(3.64 - 9.)))
-            }))
-            .into_any_element();
-    }
-    markdown_view(id, display.unwrap_or(text), user, theme, 3.64).into_any_element()
-}
-
 fn markdown_view(id: &str, text: &str, user: bool, theme: Theme, gap: f32) -> TextView {
-    TextView::markdown(format!("markdown:{id}"), text.to_owned())
-        .markdown_raw_html(false)
+    style_markdown(
+        TextView::markdown(format!("markdown:{id}"), text.to_owned()),
+        user,
+        theme,
+        gap,
+    )
+}
+
+fn style_markdown(view: TextView, user: bool, theme: Theme, gap: f32) -> TextView {
+    view.markdown_raw_html(false)
         .selectable(true)
         .selection_format(SelectionFormat::Plain)
         // Nested and streamed fallback code should not acquire a language header.
@@ -307,34 +290,82 @@ pub fn marked_text(
     user: bool,
     marks: &[Mark],
 ) -> impl IntoElement + use<> {
-    if !needs_markdown(text) {
-        let mut offset = 0;
-        return div()
-            .id(format!("prose:{id}"))
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .max_w_full()
-            .children(text.split_inclusive("\n\n").enumerate().map(|(i, part)| {
-                let start = offset;
-                offset += part.len();
-                let left = marks.partition_point(|(range, _)| range.end <= start);
-                let spans = marks[left..]
-                    .iter()
-                    .take_while(|(range, _)| range.start < offset)
-                    .map(|(range, style)| {
-                        (
-                            range.start.saturating_sub(start)..range.end.min(offset) - start,
-                            *style,
-                        )
-                    });
-                paragraph(i, part, theme, spans)
-            }))
-            .into_any_element();
+    prose(id, text, theme, user, marks, 9., |id, source, _| {
+        TextView::markdown(id, source)
+    })
+}
+
+// A blank line between independent inline paragraphs belongs on the
+// clipboard. Keep nested blocks, definitions and multiline syntax intact.
+fn inline_paragraphs(text: &str) -> bool {
+    text.contains("\n\n")
+        && !text.contains("]:")
+        && !text.contains("$$")
+        && !structured(text)
+        && text.split("\n\n").all(|part| {
+            !part.is_empty()
+                && !part.starts_with(char::is_whitespace)
+                && !part.contains(['\n', '\r'])
+        })
+}
+
+fn prose(
+    id: &str,
+    text: &str,
+    theme: Theme,
+    user: bool,
+    marks: &[Mark],
+    gap: f32,
+    mut view: impl FnMut(String, String, bool) -> TextView,
+) -> AnyElement {
+    let rich = needs_markdown(text);
+    if rich && !inline_paragraphs(text) {
+        let view = view(format!("markdown:{id}"), text.to_owned(), false);
+        return marked_block(
+            style_markdown(view, user, theme, gap).into_any_element(),
+            theme,
+            marks,
+        );
     }
 
-    let view = markdown_view(id, text, user, theme, 9.);
-    marked_block(view.into_any_element(), theme, marks)
+    let mut offset = 0;
+    let column = div()
+        .id(format!("prose:{id}"))
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .max_w_full()
+        .gap(px(gap))
+        // Paragraph spacing is layout, not a clipped, selectable blank line.
+        // Bound the number of views; the last retains any remaining text.
+        .children(text.splitn(256, "\n\n").enumerate().map(|(i, part)| {
+            let key = format!("{id}:paragraph:{i}");
+            if rich {
+                let paragraph = view(format!("markdown:{key}"), part.to_owned(), i > 0);
+                return style_markdown(paragraph, user, theme, gap).into_any_element();
+            }
+            let start = offset;
+            let end = start + part.len();
+            offset = end + 2;
+            let left = marks.partition_point(|(range, _)| range.end <= start);
+            let spans = marks[left..]
+                .iter()
+                .take_while(|(range, _)| range.start < end)
+                .map(|(range, style)| {
+                    (
+                        range.start.saturating_sub(start)..range.end.min(end) - start,
+                        *style,
+                    )
+                });
+            let paragraph = view(key.clone(), literal::fenced(part), i > 0);
+            literal::styled(key, paragraph, theme, spans.collect()).into_any_element()
+        }))
+        .into_any_element();
+    if rich {
+        marked_block(column, theme, marks)
+    } else {
+        column
+    }
 }
 
 pub fn marked_block(view: AnyElement, theme: Theme, marks: &[Mark]) -> AnyElement {
@@ -411,14 +442,32 @@ impl Tau {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut body = div().w_full().min_w_0().flex().flex_col();
+        let mut selection = Selection::default();
         for (i, block) in blocks.iter().enumerate() {
             let key = format!("{id}:block:{i}");
             let mut inset = true;
             let child = match block {
                 Block::Heading { text, .. } | Block::Markdown { text } => {
-                    fragment(&key, text, user, theme)
+                    prose(&key, text, theme, user, &[], 9., |id, source, paragraph| {
+                        selection.view(id, source, paragraph, window, cx)
+                    })
                 }
-                Block::List { rows } => checklist::list(&key, rows, user, theme),
+                Block::List { rows } => checklist::list(&key, rows, theme, |index, row| {
+                    let text = row
+                        .display
+                        .as_deref()
+                        .filter(|_| needs_markdown(&row.text))
+                        .unwrap_or(&row.text);
+                    prose(
+                        &format!("{key}:label:{index}"),
+                        text,
+                        theme,
+                        user,
+                        &[],
+                        3.64,
+                        |id, source, paragraph| selection.view(id, source, paragraph, window, cx),
+                    )
+                }),
                 Block::Table { text, rows, align } => {
                     inset = false;
                     div()
@@ -427,7 +476,9 @@ impl Tau {
                         .max_w_full()
                         .child(
                             table::render(&key, rows, align, user, theme, window, cx)
-                                .unwrap_or_else(|| fragment(&key, text, user, theme)),
+                                .unwrap_or_else(|| {
+                                    marked_text(&key, text, theme, user, &[]).into_any_element()
+                                }),
                         )
                         .into_any_element()
                 }
@@ -445,7 +496,14 @@ impl Tau {
                         drawing
                     } else {
                         inset = user;
-                        code::fence(&key, text, language, highlights, user, theme)
+                        let view = selection.view(
+                            format!("code:{key}"),
+                            literal::fenced(text),
+                            false,
+                            window,
+                            cx,
+                        );
+                        code::fence(&key, text, language, highlights, user, theme, view)
                     }
                 }
             };
@@ -465,7 +523,7 @@ impl Tau {
                     .child(child),
             );
         }
-        body.into_any_element()
+        selection.bind(body).into_any_element()
     }
 }
 
@@ -483,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_messages_keep_the_exact_paragraph_copy_path() {
+    fn ordinary_messages_use_literal_paragraphs() {
         for text in [
             "First line\nnext\n\nSecond paragraph.",
             "a_b_c.rs\n\n42.1",
@@ -492,6 +550,20 @@ mod tests {
             "![alt](https://example.org/image)",
         ] {
             assert!(!needs_markdown(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn independent_inline_paragraphs_do_not_split_block_syntax() {
+        assert!(inline_paragraphs("First\n\nThe **last** paragraph."));
+        for text in [
+            "First\n\n[ref]: https://example.org",
+            "List\n\n- a\n\n- b",
+            "~~~\n\ncode\n\n~~~",
+            "    code\n\n    continued",
+            "$$\n\nformula\n\n$$",
+        ] {
+            assert!(!inline_paragraphs(text), "{text}");
         }
     }
 

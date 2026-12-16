@@ -2,10 +2,7 @@ use std::{cell::Cell, sync::Arc, time::Duration};
 
 use gpui_kit::{
     ClipboardItem, Context, Div, FontWeight, ListState, Pixels, Role, Task, TestSupportExt, Window,
-    base::{Button, SelectableText},
-    div, list,
-    prelude::*,
-    px, rgb, rgba,
+    base::Button, div, list, prelude::*, px, rgb, rgba,
 };
 
 use crate::{
@@ -96,10 +93,7 @@ fn activity_details(
                         .line_height(px(14.5))
                         .when(failed, |d| d.text_color(rgb(theme.danger)))
                         .child(detail_label(label, theme))
-                        .child(
-                            SelectableText::new(label, text.clone())
-                                .selection_color(rgba(theme.selection).into()),
-                        ),
+                        .child(crate::markdown::literal(label, text, theme)),
                 );
             }
         }

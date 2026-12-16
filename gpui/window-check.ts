@@ -13,6 +13,7 @@ import checkMac from './mac-check';
 import checkMarkdown from './markdown-check';
 import checkOptions from './options-check';
 import checkPolish from './polish-check';
+import checkSelection from './selection-check';
 import checkTables from './table-check';
 import checkWorkflows from './workflow-check';
 
@@ -714,5 +715,6 @@ await checkPolish(withWindow);
 await checkOptions(withWindow);
 await checkMac(withWindow);
 await checkMarkdown(withWindow);
+await checkSelection(withWindow);
 await checkTables(withWindow);
 await checkExtensionSuccess(withWindow);

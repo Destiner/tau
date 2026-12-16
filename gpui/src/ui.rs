@@ -1,41 +1,9 @@
 use gpui_kit::{
-    Context, Render, Role, TestSupportExt, Window, WindowControlArea, base::SelectableText, div,
-    prelude::*, px, relative, rgb, rgba,
+    Context, Render, Role, TestSupportExt, Window, WindowControlArea, div, prelude::*, px,
+    relative, rgb,
 };
 
 use crate::{Tau, spinner::Spinner, theme::Theme};
-
-const PROSE_LINE: f32 = 21.;
-const PARAGRAPH_GAP: f32 = 9.;
-
-pub fn paragraph(
-    index: usize,
-    text: &str,
-    theme: Theme,
-    marks: impl Iterator<Item = crate::markdown::Mark>,
-) -> gpui_kit::Div {
-    // Kit adds one newline between selected runs. Retain the other for copy,
-    // clipping the blank line so its hitbox can't overlap the next paragraph.
-    let separated = text.ends_with("\n\n");
-    let content = if separated {
-        &text[..text.len() - 1]
-    } else {
-        text
-    };
-    let run = SelectableText::new(("paragraph", index), content.to_owned())
-        .highlights(marks.filter_map(|(mut range, style)| {
-            range.end = range.end.min(content.len());
-            (!range.is_empty()).then_some((range, style))
-        }))
-        .selection_color(rgba(theme.selection).into());
-    if separated {
-        div()
-            .overflow_hidden()
-            .child(div().mb(px(PARAGRAPH_GAP - PROSE_LINE)).child(run))
-    } else {
-        div().child(run)
-    }
-}
 
 impl Render for Tau {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

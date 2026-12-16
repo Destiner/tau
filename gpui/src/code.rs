@@ -2,8 +2,7 @@ use std::{ops::Range, time::Duration};
 
 use gpui_kit::{
     AnyElement, App, ClipboardItem, FocusHandle, FontStyle, FontWeight, HighlightStyle, RenderOnce,
-    Subscription, Task, TestSupportExt, Window, base::SelectableText, div, prelude::*, px, rgb,
-    rgba,
+    Subscription, Task, TestSupportExt, Window, base::text::TextView, div, prelude::*, px, rgb,
 };
 
 use crate::theme::{CHECK, MONO, Theme};
@@ -65,6 +64,7 @@ fn clipboard_text(text: &str) -> String {
 
 struct Fence {
     id: String,
+    view: TextView,
     text: String,
     language: String,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -93,9 +93,11 @@ pub fn fence(
     highlights: &[Span],
     user: bool,
     theme: Theme,
+    view: TextView,
 ) -> AnyElement {
     let dark = rgb(theme.canvas).r < 0.5;
     Fence {
+        view,
         id: id.to_owned(),
         text: text.to_owned(),
         language: language.to_owned(),
@@ -130,9 +132,12 @@ impl RenderOnce for Fence {
         let focus = state.read(cx).focus.clone();
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
         let plain = clipboard_text(&self.text);
-        let code = SelectableText::new(format!("code-text-{}", self.id), self.text)
-            .highlights(self.highlights)
-            .selection_color(rgba(theme.selection).into());
+        let code = crate::markdown::styled_literal(
+            format!("code-text-{}", self.id),
+            self.view,
+            theme,
+            self.highlights,
+        );
         let copy = theme
             .button("copy-code", "Copy Code")
             .track_focus(&focus)

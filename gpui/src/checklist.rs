@@ -14,7 +14,12 @@ pub struct Row {
     pub marker: String,
 }
 
-pub fn list(id: &str, rows: &[Row], user: bool, theme: Theme) -> AnyElement {
+pub fn list(
+    id: &str,
+    rows: &[Row],
+    theme: Theme,
+    mut label: impl FnMut(usize, &Row) -> AnyElement,
+) -> AnyElement {
     let dark = rgb(theme.canvas).r < 0.5;
     let (border, fill, check) = if dark {
         (0x636366, 0x3a3a3c, 0xd9d9dc)
@@ -101,13 +106,7 @@ pub fn list(id: &str, rows: &[Row], user: bool, theme: Theme) -> AnyElement {
                         .test_support()
                         .flex_1()
                         .min_w_0()
-                        .child(crate::markdown::list_fragment(
-                            &format!("{id}-label-{index}"),
-                            &row.text,
-                            row.display.as_deref(),
-                            user,
-                            theme,
-                        )),
+                        .child(label(index, row)),
                 )
         }))
         .into_any_element()
