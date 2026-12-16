@@ -83,6 +83,7 @@ interface SettingsView {
   token: string;
   page: SettingsPage;
   native: boolean;
+  sharedPi: boolean;
   loading: boolean;
   pending: boolean;
   error: string;
@@ -174,6 +175,10 @@ function createSettingsController(
     resourcesChanged?: () => void;
   } = {},
 ): ReturnType<typeof createSettings> {
+  const sharedPi =
+    native &&
+    process.env.TAU_GPUI_RUNTIME === 'candidate' &&
+    process.env.TAU_GPUI_SHARED_PI === '1';
   const sandbox = createSandboxSettings();
   const store = useAgentSettings(events, service ?? sandbox.service);
   const open = ref(false);
@@ -233,7 +238,7 @@ function createSettingsController(
       (pending.value && !saving.value) ||
       checking.value,
   );
-  const locked = computed(() => blocked.value || duplicates.value);
+  const locked = computed(() => sharedPi || blocked.value || duplicates.value);
   const stop = watch(
     store.snapshot,
     (snapshot) => {
@@ -287,6 +292,7 @@ function createSettingsController(
       token: token.value,
       page: page.value,
       native,
+      sharedPi,
       loading: store.loading.value,
       pending: pending.value,
       error:
@@ -397,7 +403,7 @@ function createSettingsController(
             manageServers && item.auth === 'oauth' && item.status === 'stored',
         };
       }),
-      packages: (snapshot?.packages ?? []).flatMap((item) => {
+      packages: (sharedPi ? [] : (snapshot?.packages ?? [])).flatMap((item) => {
         const key = 'package:' + item.id;
         const op = store.operations[key];
         const request = retries.get(key);
@@ -505,6 +511,13 @@ function createSettingsController(
       return;
     }
     if (!open.value || action.token !== token.value) return;
+    if (
+      sharedPi &&
+      ['model-toggle', 'model-up', 'model-down', 'models-save'].includes(
+        action.verb,
+      )
+    )
+      return;
     const id = action.id ?? '';
     if (confirmation.value && action.verb !== 'close') {
       if (action.verb === 'cancel' || action.verb === 'escape') {

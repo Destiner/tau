@@ -204,6 +204,131 @@ async function nativeChecks(): Promise<void> {
   controller.dispose();
 }
 
+async function sharedPiChecks(): Promise<void> {
+  const previousRuntime = process.env.TAU_GPUI_RUNTIME;
+  const previousShared = process.env.TAU_GPUI_SHARED_PI;
+  try {
+    for (const [native, runtime, marker, shared] of [
+      [true, 'candidate', '1', true],
+      [true, 'candidate', '', false],
+      [true, 'isolated', '1', false],
+      [true, '', '1', false],
+      [true, 'candidate', 'true', false],
+      [false, 'candidate', '1', false],
+    ] as const) {
+      process.env.TAU_GPUI_RUNTIME = runtime;
+      process.env.TAU_GPUI_SHARED_PI = marker;
+      const sandbox = createSandboxSettings();
+      const writes: string[] = [];
+      let scopeSaves = 0;
+      const controller = createSettingsController(
+        native,
+        () => 'fixture-target',
+        {
+          ...sandbox.service,
+          async request(owner, request) {
+            if (request.kind !== 'read') writes.push(request.kind);
+            return sandbox.service.request(owner, request);
+          },
+        },
+        {
+          scopeSaved: () => {
+            scopeSaves++;
+          },
+        },
+      );
+      try {
+        await action(controller, 'open');
+        assert.equal(controller.view.value.sharedPi, shared);
+        assert.equal(controller.view.value.modelsLocked, shared);
+        const before = controller.view.value.shortlist.map(({ id }) => id);
+        await action(controller, 'page', { page: 'models' });
+        await action(controller, 'models-tab', { value: 'available' });
+        await action(controller, 'provider-filter', { value: 'sample' });
+        await action(controller, 'search', { value: 'Model 03' });
+        assert.deepEqual(
+          controller.view.value.models.map(({ id }) => id),
+          ['sample/model-2'],
+        );
+        if (!shared) {
+          await action(controller, 'model-toggle', { id: 'sample/model-2' });
+          assert.deepEqual(writes, ['setModels']);
+          assert.equal(scopeSaves, 1);
+          assert.equal(controller.view.value.dirty, false);
+          continue;
+        }
+        assert.equal(controller.view.value.canSave, false);
+        assert.equal(controller.view.value.sandboxControls, false);
+        assert.equal(controller.view.value.canUpdateAll, false);
+        assert.deepEqual(controller.view.value.packages, []);
+        assert(
+          controller.view.value.providers.every(
+            (p) => !p.canLogin && !p.canLogout,
+          ),
+        );
+        assert(
+          controller.view.value.servers.every(
+            (s) => !s.canToggle && !s.canLogin && !s.canLogout,
+          ),
+        );
+        assert(
+          controller.view.value.shortlist.every(
+            (m) => !m.canMoveUp && !m.canMoveDown,
+          ),
+        );
+        for (const verb of [
+          'model-toggle',
+          'model-up',
+          'model-down',
+          'models-save',
+        ] as const)
+          await action(controller, verb, { id: 'sample/model-2' });
+        for (const verb of ['model-toggle', 'model-up', 'model-down'] as const)
+          await action(controller, verb, { id: before[0] ?? '' });
+        for (const verb of [
+          'provider-login',
+          'provider-logout',
+          'mcp-toggle',
+          'mcp-login',
+          'mcp-logout',
+          'extension-toggle',
+          'package-update',
+          'package-remove',
+          'package-update-all',
+          'retry',
+          'confirm',
+        ] as const)
+          await action(controller, verb, {
+            id: 'sample',
+            value: 'review',
+            enabled: false,
+          });
+        await action(controller, 'mcp-toggle', { id: 'tools', enabled: false });
+        await action(controller, 'refresh');
+        await action(controller, 'models-tab', { value: 'shortlist' });
+        assert.equal(controller.view.value.modelsTab, 'shortlist');
+        assert.deepEqual(
+          controller.view.value.shortlist.map(({ id }) => id),
+          before,
+        );
+        assert.equal(controller.view.value.dirty, false);
+        assert.equal(controller.view.value.confirmation, null);
+        assert.deepEqual(writes, []);
+        assert.equal(scopeSaves, 0);
+        await action(controller, 'close');
+        assert.equal(controller.view.value.open, false);
+      } finally {
+        await controller.dispose();
+      }
+    }
+  } finally {
+    if (previousRuntime === undefined) delete process.env.TAU_GPUI_RUNTIME;
+    else process.env.TAU_GPUI_RUNTIME = previousRuntime;
+    if (previousShared === undefined) delete process.env.TAU_GPUI_SHARED_PI;
+    else process.env.TAU_GPUI_SHARED_PI = previousShared;
+  }
+}
+
 async function lifecycleChecks(): Promise<void> {
   const sandbox = createSandboxSettings();
   let release!: (reply: SettingsReply) => void;
@@ -497,6 +622,7 @@ async function drainChecks(): Promise<void> {
   }
 }
 
+await sharedPiChecks();
 await drainChecks();
 await providerChecks();
 await packageRetryChecks();

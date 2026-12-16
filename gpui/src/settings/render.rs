@@ -311,7 +311,11 @@ impl Panel<'_, '_> {
                     .mx(px(10.))
                     .mb(px(12.))
                     .text_color(rgb(theme.muted))
-                    .child("To manage sign-in, quit Tau GPUI and run TauGPUI --login in Terminal."),
+                    .child(if self.state.shared_pi {
+                        "Manage provider sign-in in your existing Pi, then reopen Tau GPUI."
+                    } else {
+                        "To manage sign-in, quit Tau GPUI and run TauGPUI --login in Terminal."
+                    }),
             );
         }
         for (index, provider) in providers.iter().enumerate() {
@@ -579,7 +583,23 @@ impl Panel<'_, '_> {
                 theme,
             ));
         }
+        if state.shared_pi && state.page == "mcps" {
+            body = body.child(message(
+                "settings-mcp-read-only",
+                "Manage global servers in Pi. Saved accounts don’t confirm a live connection.",
+                false,
+                theme,
+            ));
+        }
         if state.page == "models" {
+            if state.shared_pi {
+                body = body.child(message(
+                    "settings-models-read-only",
+                    "Models are read-only here. Manage your shortlist in your existing Pi.",
+                    false,
+                    theme,
+                ));
+            }
             if state.duplicates {
                 body = body.child(message(
                     "settings-duplicates",
@@ -693,6 +713,10 @@ impl Panel<'_, '_> {
             "mcps" => (
                 self.servers(list),
                 state.servers.is_empty().then_some("No MCP servers."),
+            ),
+            "packages" if state.shared_pi => (
+                list,
+                Some("Packages are not loaded or supported in this mode."),
             ),
             "packages" => (
                 self.packages(list),

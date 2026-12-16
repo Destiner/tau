@@ -11,6 +11,7 @@ pub struct SettingsView {
     pub token: String,
     pub page: String,
     pub native: bool,
+    pub shared_pi: bool,
     pub loading: bool,
     pub pending: bool,
     pub error: String,
