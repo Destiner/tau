@@ -25,6 +25,12 @@ const stages = new Set([
   'prompt',
   'reply',
   'complete',
+  'frame',
+  'project',
+  'focused',
+  'edited',
+  'drained',
+  'timeout',
   'candidate-choice',
   'candidate-ready',
   'candidate-edited',
@@ -56,8 +62,12 @@ async function snapshot(directory: string): Promise<string> {
 }
 
 async function smoke(): Promise<void> {
-  const [app, pi] = process.argv.slice(2);
-  assert(process.argv.length === 4 && app && pi, 'Invalid arguments');
+  const [app, pi, option] = process.argv.slice(2);
+  const window = option === '--window';
+  assert(
+    process.argv.length === (window ? 5 : 4) && app && pi,
+    'Invalid arguments',
+  );
   assert(isAbsolute(app) && isAbsolute(pi), 'Absolute arguments required');
   assert(pi.endsWith('/dist/bundle/cli.js'), 'Direct Pi bundle required');
   const bun = (
@@ -197,6 +207,13 @@ async function smoke(): Promise<void> {
     assert(address && typeof address !== 'string', 'Missing loopback listener');
     // No caller environment, credentials, display sockets, or production profiles.
     const env: NodeJS.ProcessEnv = {
+      ...(window && process.platform === 'linux'
+        ? {
+            DISPLAY: process.env.DISPLAY,
+            XAUTHORITY: process.env.XAUTHORITY,
+            MESA_SHADER_CACHE_DIR: temporary,
+          }
+        : {}),
       PATH: '/usr/bin:/bin',
       HOME: home,
       USERPROFILE: home,
@@ -206,6 +223,11 @@ async function smoke(): Promise<void> {
       XDG_CONFIG_HOME: config,
       XDG_DATA_HOME: data,
       XDG_CACHE_HOME: cache,
+      TAU_GPUI_RUNTIME: 'isolated',
+      TAU_GPUI_TEST_ROOT: poisoned,
+      TAU_GPUI_SCENARIO: poison,
+      TAU_PI_PATH: join(poisoned, 'no-pi'),
+      PI_CODING_AGENT_SESSION_DIR: data,
       PI_CODING_AGENT_DIR: agent,
       PI_OFFLINE: '1',
       PI_TELEMETRY: '0',
@@ -215,7 +237,12 @@ async function smoke(): Promise<void> {
     await new Promise<void>((accept, reject) => {
       const child = spawn(
         join(app, 'Contents', 'MacOS', 'TauGPUI'),
-        ['--self-test', node, pi, String(address.port)],
+        [
+          window ? '--window-test' : '--self-test',
+          node,
+          pi,
+          String(address.port),
+        ],
         {
           cwd,
           env,
@@ -234,8 +261,6 @@ async function smoke(): Promise<void> {
             const stage = pending.startsWith('candidate: ')
               ? pending.slice(11).trim()
               : '';
-            if (!dropping && /^state(?: \d+){14}$/.test(stage))
-              console.log(stage);
             if (!dropping && stages.has(stage) && !seen.has(stage)) {
               seen.add(stage);
               console.log(`candidate: ${stage}`);
@@ -252,14 +277,42 @@ async function smoke(): Promise<void> {
       });
       child.once('error', () => reject(new Error('Candidate launch failed')));
       child.once('close', (code, signal) => {
-        if (code === 0 && signal === null) accept();
+        const steps = window
+          ? ['frame', 'project', 'focused', 'edited', 'drained']
+          : ['complete'];
+        if (code === 0 && signal === null && steps.every((s) => seen.has(s)))
+          accept();
         else reject(new Error('Candidate self-test failed'));
       });
     });
-    assert(
-      !modelFailed && requests === 1 && replied === 1,
-      'Candidate model check failed',
-    );
+    if (window) {
+      assert(!requests, 'Unexpected model call');
+      const profiles = (await readdir(temporary)).filter((name) =>
+        name.startsWith('Tau GPUI smoke '),
+      );
+      assert(profiles.length === 1, 'Expected one disposable window profile');
+      const journal = JSON.parse(
+        await readFile(
+          join(temporary, profiles[0]!, 'workspace/tau/gpui-drafts.json'),
+          'utf8',
+        ),
+      ) as {
+        records: { draft: string; failed: string[]; uncertain: string[] }[];
+      };
+      const record = journal.records[0];
+      assert(
+        journal.records.length === 1 &&
+          record?.draft === 'Candidate window draft' &&
+          !record.failed.length &&
+          !record.uncertain.length,
+        'Expected a saved draft',
+      );
+    } else {
+      assert(
+        !modelFailed && requests === 1 && replied === 1,
+        'Candidate model check failed',
+      );
+    }
     assert(
       (await snapshot(poisoned)) === before,
       'Poisoned profile was modified',

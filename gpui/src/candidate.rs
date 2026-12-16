@@ -71,13 +71,24 @@ pub(crate) fn startup() -> Result<bool> {
     }
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [flag, node, entry, port] if flag == "--self-test" => {
+        [flag, node, entry, port] if flag == "--self-test" || flag == "--window-test" => {
             let port = port
                 .to_str()
                 .and_then(|s| s.parse::<u16>().ok())
                 .filter(|p| *p > 1023)
                 .context("Invalid test endpoint")?;
-            check(node.as_ref(), entry.as_ref(), port)?;
+            let temporary = fixture(node.as_ref(), entry.as_ref(), port)?;
+            if flag == "--window-test" {
+                // The parent checks the journal after AppKit exits, then removes its private TMPDIR.
+                let _ = temporary.keep();
+                crate::candidate_window::enable();
+                return Ok(true);
+            }
+            eprintln!("candidate: runtime");
+            crate::candidate_check::run()?;
+            eprintln!("candidate: cleanup");
+            temporary.close()?;
+            eprintln!("candidate: complete");
         }
         [flag, node, entry] if flag == "--setup" => {
             Candidate::configure(&root()?, node.as_ref(), entry.as_ref())
@@ -98,9 +109,9 @@ pub(crate) fn startup() -> Result<bool> {
     Ok(false)
 }
 
-// No display, installed profile or credentials. Only this invocation can
+// No installed profile or credentials. Only test invocations can
 // supply a loopback model, and it always creates its own disposable profile.
-fn check(node: &Path, entry: &Path, port: u16) -> Result<()> {
+fn fixture(node: &Path, entry: &Path, port: u16) -> Result<tempfile::TempDir> {
     use serde_json::json;
     eprintln!("candidate: setup");
     let temporary = tempfile::Builder::new()
@@ -129,10 +140,5 @@ fn check(node: &Path, entry: &Path, port: u16) -> Result<()> {
     )?;
     eprintln!("candidate: activate");
     Candidate::activate(&root, true).map_err(anyhow::Error::msg)?;
-    eprintln!("candidate: runtime");
-    crate::candidate_check::run()?;
-    eprintln!("candidate: cleanup");
-    temporary.close()?;
-    eprintln!("candidate: complete");
-    Ok(())
+    Ok(temporary)
 }

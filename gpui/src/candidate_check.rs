@@ -153,23 +153,6 @@ fn wait(
     while Instant::now() < deadline {
         match frames.try_recv() {
             Ok(view) => {
-                eprintln!(
-                    "candidate: state {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
-                    view.ack,
-                    view.projects.len(),
-                    view.messages.len(),
-                    view.models.len(),
-                    view.ready as u8,
-                    view.loading as u8,
-                    view.can_draft as u8,
-                    view.can_send as u8,
-                    view.streaming as u8,
-                    view.disconnected as u8,
-                    view.feedback_state.incident.is_some() as u8,
-                    view.workspace.error.is_empty() as u8,
-                    view.workspace.mode.is_empty() as u8,
-                    view.draft.is_empty() as u8
-                );
                 ensure!(host.checkpoint(&view), stage);
                 ensure!(!view.disconnected, stage);
                 if view.ack >= host.sent && accept(&view) {

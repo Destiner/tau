@@ -6,6 +6,8 @@ mod bridge;
 mod candidate;
 #[cfg(feature = "candidate")]
 mod candidate_check;
+#[cfg(feature = "candidate")]
+mod candidate_window;
 mod checklist;
 mod code;
 mod composer;
@@ -17,6 +19,8 @@ mod feedback;
 mod files;
 mod find;
 mod header;
+#[cfg(all(feature = "candidate", target_os = "macos"))]
+mod mac_quit;
 mod markdown;
 mod menu;
 mod picker;
@@ -217,7 +221,11 @@ impl Tau {
             attachments_ui: attachments::AttachmentsUi::new(window, cx),
             files_ui: files::FilesUi::new(window, cx),
         };
+        #[cfg(all(feature = "candidate", target_os = "macos"))]
+        mac_quit::observe(window, cx);
         this.launch(window, cx);
+        #[cfg(feature = "candidate")]
+        candidate_window::attach(window, cx);
         this
     }
 
@@ -301,7 +309,7 @@ impl Tau {
     fn shutdown_host(&mut self, quit: bool, cx: &mut Context<Self>) {
         let Some(mut host) = self.host.take() else {
             if quit && !matches!(self.host_phase, HostPhase::Stopping | HostPhase::Quitting) {
-                cx.quit();
+                exit_app(cx);
             }
             return;
         };
@@ -328,7 +336,9 @@ impl Tau {
             let clean = shutdown.await;
             let _ = this.update(cx, |this, cx| {
                 if quit && clean {
-                    cx.quit();
+                    #[cfg(feature = "candidate")]
+                    candidate_window::drained();
+                    exit_app(cx);
                     return;
                 }
                 this.host_phase = if clean {
@@ -654,6 +664,12 @@ impl Tau {
     }
 }
 
+fn exit_app(cx: &App) {
+    #[cfg(all(feature = "candidate", target_os = "macos"))]
+    mac_quit::approve();
+    cx.quit();
+}
+
 fn main() {
     #[cfg(feature = "candidate")]
     match candidate::startup() {
@@ -664,13 +680,18 @@ fn main() {
             std::process::exit(1);
         }
     }
+    #[cfg(all(feature = "candidate", target_os = "macos"))]
+    if mac_quit::install().is_err() {
+        eprintln!("Cannot install the macOS quit handler.");
+        std::process::exit(1);
+    }
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         app_menu::install(cx);
         if theme::fonts(cx).is_err() {
             eprintln!("Could not load Tau's bundled typeface.");
         }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.on_window_closed(|cx, _| exit_app(cx)).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -697,7 +718,7 @@ fn main() {
         cx.spawn(async move |cx| {
             if opening.await.is_err() {
                 eprintln!("Could not open the Tau window.");
-                cx.update(|cx| cx.quit());
+                cx.update(|cx| exit_app(cx));
             }
         })
         .detach();

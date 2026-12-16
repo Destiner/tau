@@ -63,3 +63,4 @@ jobs:
           mv "$RUNNER_TEMP/Tau GPUI.app" "$app"
           codesign --verify --deep --strict "$app"
           bun --no-env-file gpui/mac/smoke.ts "$app" "$entry"
+          bun --no-env-file gpui/mac/smoke.ts "$app" "$entry" --window
