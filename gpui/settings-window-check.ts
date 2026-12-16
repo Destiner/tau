@@ -128,7 +128,7 @@ async function main(): Promise<void> {
       await expect('id:settings-provider-0', null);
       await expect('id:settings-provider-key-1', {
         label: 'Use API Key',
-        disabled: true,
+        disabled: null,
       });
       await expect('id:settings-provider-1', { label: 'Sign In' });
       const [nav] = await run('find id:settings-page-providers');
@@ -138,6 +138,9 @@ async function main(): Promise<void> {
       const signOut = 'id:settings-provider-0 label:"Sign Out"';
       await expect(signOut, { focused: true });
       await expect('id:settings-provider-heading-1', null);
+      await expect('id:settings-provider-heading-2', {
+        label: 'Other Providers',
+      });
       await expect('id:settings-provider-key-0', null);
       await press(driver, signOut);
       await expect('id:settings-account-confirmation role:group', {

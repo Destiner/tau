@@ -286,10 +286,14 @@ async function finish(ordered: boolean): Promise<void> {
   formatter.dispose();
   let drafts: Draft[] = [];
   try {
+    // A login dispatch can be waiting for input. Close its owner before
+    // waiting on that dispatch, while the private reply lane is still open.
+    const closingLogin = session.view.value.settings.providerForm !== null;
+    if (closingLogin) await session.drainSettings();
     // Dispatch may enqueue a second registry write after its first reply.
     while (localWork.size) await Promise.all(localWork);
     // Keep the bridge open through helper close and any read-only reconciliation.
-    if (ordered) await session.drainSettings();
+    if (ordered && !closingLogin) await session.drainSettings();
     // Freeze incoming Pi events before the final snapshot. A turn still in
     // flight is uncertain; never let a late delivery change just one store.
     checkpointing = true;

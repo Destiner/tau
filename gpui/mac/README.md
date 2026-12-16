@@ -26,7 +26,7 @@ The [installer](install.sh) builds and verifies an ad-hoc signed app at `~/Appli
 
 ## Use
 
-Quit Tau, then open **Tau GPUI** from `~/Applications`. Your existing Tau projects and sessions are available; no separate checkout list or profile selection is needed. Account management and project trust changes still use normal Pi or Tau. Projects keep their usual Pi trust status.
+Quit Tau, then open **Tau GPUI** from `~/Applications`. Your existing Tau projects and sessions are available; no separate checkout list or profile selection is needed. In **Settings → Providers**, you can sign in, use an API key, sign out or remove a saved key where supported by Pi. Choose **Open Browser** for browser authorization. Pi manages credentials for the local account, including when viewing an SSH project. MCP sign-in and project trust changes still use Pi or Tau.
 
 Tau reads `~/Library/Application Support/tau/projects.json`. Local session metadata stays in each project’s `.tau.json` under Pi’s sessions directory, alongside the JSONL transcripts. Remote records stay in `projects.json`. No import, export or sync step is involved.
 

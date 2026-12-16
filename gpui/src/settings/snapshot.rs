@@ -25,6 +25,8 @@ pub struct SettingsView {
     pub confirmation: Option<Confirmation>,
     pub operations: HashMap<String, Operation>,
     pub can_update_all: bool,
+    pub provider_management: bool,
+    pub provider_form: Option<ProviderForm>,
     pub providers: Vec<Provider>,
     pub models: Vec<Model>,
     pub shortlist: Vec<Model>,
@@ -35,11 +37,27 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn quit_pending(&self) -> bool {
-        self.pending || self.operations.values().any(|operation| operation.pending)
+        // An interactive login cannot finish behind the Quit guard. Explicit
+        // confirmation cancels it during ordered Settings teardown.
+        let waiting = self.provider_form.as_ref().filter(|form| {
+            !form.busy
+                && matches!(
+                    form.kind.as_str(),
+                    "input" | "browser" | "message" | "select" | "working"
+                )
+        });
+        (self.pending && waiting.is_none())
+            || self.operations.iter().any(|(key, operation)| {
+                operation.pending
+                    && !waiting.is_some_and(|form| {
+                        key.strip_prefix("provider:") == Some(form.provider.as_str())
+                    })
+            })
     }
 
     pub fn quit_at_risk(&self) -> bool {
         self.dirty
+            || self.provider_form.is_some()
             || self.quit_pending()
             || !self.error.is_empty()
             || self
@@ -120,11 +138,31 @@ pub struct Operation {
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct ProviderForm {
+    pub provider: String,
+    pub token: String,
+    pub kind: String,
+    pub label: String,
+    pub browser: bool,
+    pub options: Vec<String>,
+    pub busy: bool,
+    pub error: String,
+}
+
+impl ProviderForm {
+    pub(super) fn input(&self) -> bool {
+        matches!(self.kind.as_str(), "key" | "input")
+    }
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Provider {
     pub id: String,
     pub name: String,
     pub configured: bool,
     pub offers_api_key: bool,
+    pub can_use_api_key: bool,
     pub login_label: String,
     pub status: String,
     pub can_login: bool,

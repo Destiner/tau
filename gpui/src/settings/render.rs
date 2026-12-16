@@ -17,6 +17,7 @@ use crate::{
 
 mod confirmation;
 mod packages;
+mod provider;
 
 struct Panel<'a, 'cx> {
     app: &'a mut Tau,
@@ -112,6 +113,7 @@ impl Panel<'_, '_> {
     ) -> Button {
         let stable = match action.verb {
             "provider-login" | "provider-logout" => format!("provider:{}", action.id),
+            "provider-key" => format!("provider-key:{}", action.id),
             "model-toggle" | "model-up" | "model-down" => format!("{}:{}", action.verb, action.id),
             "package-remove" | "package-update" => format!(
                 "{}:{}",
@@ -120,7 +122,8 @@ impl Panel<'_, '_> {
             ),
             _ => id.to_owned(),
         };
-        let inactive = self.state.confirmation.is_some()
+        let inactive = (self.state.confirmation.is_some()
+            || (self.state.provider_form.is_some() && action.form_token.is_empty()))
             && !matches!(action.verb, "confirm" | "cancel" | "close");
         let disabled = disabled || self.awaiting_ack();
         let tab = matches!(id, "models-shortlist" | "models-available");
@@ -209,8 +212,8 @@ impl Panel<'_, '_> {
         };
         button
             .disabled(disabled || inactive)
-            .on_click(self.cx.listener(move |this, _, _, cx| {
-                this.settings_send(action.clone(), cx);
+            .on_click(self.cx.listener(move |this, _, window, cx| {
+                this.settings_click(action.clone(), window, cx);
             }))
     }
 
@@ -293,7 +296,13 @@ impl Panel<'_, '_> {
                 ))
                 .child(self.control(
                     &format!("check-{index}"),
-                    if op.uncertain { "Refresh" } else { "Retry" },
+                    if op.uncertain && key.starts_with("provider:") {
+                        "Check State"
+                    } else if op.uncertain {
+                        "Refresh"
+                    } else {
+                        "Retry"
+                    },
                     action,
                     state.pending || (!op.uncertain && models && !state.can_save),
                     false,
@@ -305,7 +314,7 @@ impl Panel<'_, '_> {
     fn providers(&mut self, mut list: Div) -> Div {
         let theme = self.theme;
         let providers = &self.state.providers;
-        if self.state.native {
+        if !self.state.provider_management {
             list = list.child(
                 div()
                     .mx(px(10.))
@@ -359,7 +368,7 @@ impl Panel<'_, '_> {
                         .font_weight(FontWeight::MEDIUM)
                         .child(provider.name.clone()),
                 );
-            if self.state.native {
+            {
                 let status = match provider.status.as_str() {
                     "oauth" => "Account",
                     "apiKey" => "API key",
@@ -369,23 +378,23 @@ impl Panel<'_, '_> {
                 };
                 item = item.child(div().text_color(rgb(theme.muted)).child(status));
             }
-            // Show Pi's advertised method, but never accept a key in this shell.
-            if !self.state.native && provider.offers_api_key {
-                item = item.child(theme.action(
-                    SharedString::from(format!("settings-provider-key-{index}")),
+            if self.state.provider_management && provider.offers_api_key {
+                item = item.child(self.control(
+                    &format!("provider-key-{index}"),
                     "Use API Key",
-                    Tone::Secondary,
-                    Size::Sm,
-                    true,
+                    self.action("provider-key").item(&provider.id),
+                    !provider.can_use_api_key,
+                    false,
+                    Some(index),
                 ));
             }
             let logout = matches!(provider.status.as_str(), "oauth" | "apiKey");
             let label = match provider.status.as_str() {
-                "apiKey" => "Remove API Key",
+                "apiKey" => "Remove",
                 "oauth" => "Sign Out",
                 _ => &provider.login_label,
             };
-            if !self.state.native && !label.is_empty() {
+            if self.state.provider_management && !label.is_empty() {
                 item = item.child(
                     self.control(
                         &format!("provider-{index}"),
@@ -402,12 +411,40 @@ impl Panel<'_, '_> {
                     ),
                 );
             }
-            list = list.child(
-                group
-                    .child(item)
-                    .children(self.account_confirmation("provider-logout", &provider.id, index))
-                    .children(self.operation(&format!("provider:{}", provider.id), index)),
-            );
+            let key = format!("provider:{}", provider.id);
+            if self.state.provider_management
+                && provider.status == "unknown"
+                && !self
+                    .state
+                    .operations
+                    .get(&key)
+                    .is_some_and(|op| op.uncertain)
+            {
+                item = item.child(self.control(
+                    &format!("provider-check-{index}"),
+                    "Check State",
+                    self.action("refresh"),
+                    self.state.loading || self.state.pending,
+                    false,
+                    Some(index),
+                ));
+            }
+            group = group.child(item).children(self.account_confirmation(
+                "provider-logout",
+                &provider.id,
+                index,
+            ));
+            if let Some(form) = self
+                .state
+                .provider_form
+                .as_ref()
+                .filter(|form| form.provider == provider.id)
+            {
+                group = group.child(self.provider_form(form, index));
+            } else {
+                group = group.children(self.operation(&key, index));
+            }
+            list = list.child(group);
         }
         list
     }
@@ -547,7 +584,7 @@ impl Panel<'_, '_> {
                 false,
                 None,
             ));
-        } else if state.loading || state.pending {
+        } else if state.loading || (state.pending && state.provider_form.is_none()) {
             heading = heading.child(if state.loading {
                 message("settings-loading", "Loading settings…", false, theme)
             } else {
@@ -838,6 +875,17 @@ impl Panel<'_, '_> {
         if state.confirmation.is_some() {
             ui.stops
                 .retain(|stop| matches!(stop.id.as_str(), "confirm" | "cancel"));
+        } else if state.provider_form.is_some() {
+            ui.stops.retain(|stop| {
+                matches!(
+                    stop.id.as_str(),
+                    "provider-input"
+                        | "provider-submit"
+                        | "provider-cancel"
+                        | "provider-browser"
+                        | "close"
+                ) || stop.id.starts_with("provider-option-")
+            });
         } else if self.app.view.ack >= ui.sent
             && let Some(key) = ui.provider_focus.take()
             && state.page == "providers"

@@ -32,7 +32,7 @@ async function sandboxChecks(): Promise<void> {
   assert.equal(controller.view.value.shortlist.length, 2);
   assert.deepEqual(
     controller.view.value.providers.map(({ id }) => id),
-    ['external', 'sample'],
+    ['external', 'sample', 'synthetic-oauth'],
   );
   const oldToken = controller.view.value.token;
   const before = controller.view.value.shortlist.map((item) => item.id);
@@ -87,6 +87,7 @@ async function sandboxChecks(): Promise<void> {
   assert.deepEqual(order(), original);
   await action(controller, 'refresh');
   assert.deepEqual(order(), original);
+  await action(controller, 'page', { page: 'providers' });
   await action(controller, 'provider-login', { id: 'sample' });
   assert.equal(
     controller.view.value.providers.find((item) => item.id === 'sample')
@@ -195,9 +196,12 @@ async function isolatedChecks(): Promise<void> {
   assert.equal(controller.view.value.sandboxControls, false);
   assert(
     controller.view.value.providers.every(
-      (item) => !item.canLogin && !item.canLogout,
+      (item) => !item.canLogin && !item.canLogout && !item.canUseApiKey,
     ),
   );
+  assert.equal(controller.view.value.providerManagement, false);
+  await action(controller, 'provider-key', { id: 'sample' });
+  assert.equal(controller.view.value.providerForm, null);
   await action(controller, 'provider-login', { id: 'sample' });
   await action(controller, 'mcp-toggle', { id: 'tools', enabled: false });
   await action(controller, 'extension-toggle', {
@@ -243,18 +247,17 @@ async function appChecks(): Promise<void> {
     assert.equal(controller.view.value.modelsLocked, false);
     assert(controller.view.value.packages.length > 0);
     assert.equal(controller.view.value.canUpdateAll, true);
-    assert(
-      controller.view.value.providers.every((p) => !p.canLogin && !p.canLogout),
+    assert(controller.view.value.providerManagement);
+    const sample = controller.view.value.providers.find(
+      (p) => p.id === 'sample',
     );
+    assert(sample?.canLogin && sample.canUseApiKey && !sample.canLogout);
+    await action(controller, 'provider-login', { id: 'external' });
+    await action(controller, 'provider-logout', { id: 'sample' });
     assert(
       controller.view.value.servers.every((s) => !s.canLogin && !s.canLogout),
     );
-    for (const verb of [
-      'provider-login',
-      'provider-logout',
-      'mcp-login',
-      'mcp-logout',
-    ] as const) {
+    for (const verb of ['mcp-login', 'mcp-logout'] as const) {
       await action(controller, verb, { id: 'sample' });
       await action(controller, verb, { id: 'tools' });
     }

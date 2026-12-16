@@ -329,6 +329,7 @@ impl Tau {
         self.menu = None;
         self.picker = None;
         self.sidebar_ui.stop_resize();
+        self.settings_ui.drop_provider_input();
         self.view = View::default();
         let shutdown = cx.background_spawn(async move {
             let result = host.finish();

@@ -22,6 +22,12 @@ function settingsFixture(): SettingsSnapshot {
         ],
       },
       {
+        id: 'synthetic-oauth',
+        name: 'Synthetic OAuth',
+        status: 'none',
+        methods: [{ id: 'account', label: 'Sign In', kind: 'oauth' }],
+      },
+      {
         id: 'external',
         name: 'Environment AI',
         status: 'external',
@@ -116,7 +122,7 @@ function settingsFixture(): SettingsSnapshot {
   };
 }
 
-/** In-memory only: never starts helpers, opens URLs, or accepts credentials. */
+/** In-memory only: synthetic inputs are discarded; no helpers or browser are opened. */
 function createSandboxSettings(): {
   service: SettingsService;
   failRead(): void;
@@ -127,7 +133,59 @@ function createSandboxSettings(): {
   let failRead = false;
   let failWrite = false;
   const closed = new Set<string>();
+  type Operation = {
+    owner: string;
+    step: 'input' | 'select' | 'working' | 'done' | 'cancelled';
+    opened: boolean;
+    polled: boolean;
+  };
+  const operations = new Map<string, Operation>();
+  let sequence = 0;
   const copy = (): SettingsSnapshot => structuredClone(snapshot);
+  const operationFor = (owner: string, id: string): Operation | undefined => {
+    const operation = operations.get(id);
+    return !closed.has(owner) && operation?.owner === owner
+      ? operation
+      : undefined;
+  };
+  const cancelled = (): SettingsAuthState => ({
+    state: 'error',
+    error: { code: 'cancelled' },
+  });
+  const authState = (operation: Operation): SettingsAuthState => {
+    switch (operation.step) {
+      case 'input':
+        return {
+          state: 'waiting',
+          interaction: {
+            id: 'synthetic-code',
+            kind: 'input',
+            label: 'Enter the synthetic authorization code',
+            secret: true,
+            url: 'https://example.invalid/synthetic-auth',
+          },
+        };
+      case 'select':
+        return {
+          state: 'waiting',
+          interaction: {
+            id: 'synthetic-choice',
+            kind: 'select',
+            label: 'Complete synthetic sign in',
+            options: [
+              { value: 'continue', label: 'Continue' },
+              { value: 'cancel', label: 'Cancel sign in' },
+            ],
+          },
+        };
+      case 'working':
+        return { state: 'working' };
+      case 'done':
+        return { state: 'done', snapshot: copy() };
+      case 'cancelled':
+        return cancelled();
+    }
+  };
   const service: SettingsService = {
     async request(owner, request): Promise<SettingsReply> {
       if (closed.has(owner))
@@ -153,18 +211,33 @@ function createSandboxSettings(): {
           snapshot.enabledModels = [...request.models];
           break;
         case 'providerLogin': {
-          if (request.value !== undefined)
-            return { kind: 'error', error: { code: 'unsupported' } };
           const provider = snapshot.providers.find(
             (item) => item.id === request.provider,
           );
-          if (
-            !provider?.methods.some(
-              (method) =>
-                method.id === request.method && method.kind === 'oauth',
-            )
-          )
+          const method = provider?.methods.find(
+            (item) => item.id === request.method,
+          );
+          if (!provider || !method)
             return { kind: 'error', error: { code: 'unsupported' } };
+          if (method.kind === 'apiKey') {
+            if (!request.value?.trim())
+              return { kind: 'error', error: { code: 'failed' } };
+            provider.status = 'apiKey';
+            break;
+          }
+          if (request.value !== undefined)
+            return { kind: 'error', error: { code: 'unsupported' } };
+          if (provider.id === 'synthetic-oauth') {
+            const operationId = `synthetic-auth-${++sequence}`;
+            const operation: Operation = {
+              owner,
+              step: 'input',
+              opened: false,
+              polled: false,
+            };
+            operations.set(operationId, operation);
+            return { kind: 'auth', operationId, auth: authState(operation) };
+          }
           provider.status = 'oauth';
           break;
         }
@@ -216,17 +289,51 @@ function createSandboxSettings(): {
       snapshot.revision = String(Number(snapshot.revision) + 1);
       return { kind: 'snapshot', snapshot: copy() };
     },
-    async poll(): Promise<SettingsAuthState> {
-      return { state: 'error', error: { code: 'unsupported' } };
+    async poll(owner, operationId): Promise<SettingsAuthState> {
+      const operation = operationFor(owner, operationId);
+      if (!operation) return cancelled();
+      if (operation.step === 'working') {
+        if (!operation.polled) operation.polled = true;
+        else {
+          const provider = snapshot.providers.find(
+            (item) => item.id === 'synthetic-oauth',
+          );
+          if (provider) provider.status = 'oauth';
+          snapshot.revision = String(Number(snapshot.revision) + 1);
+          operation.step = 'done';
+        }
+      }
+      return authState(operation);
     },
-    async reply() {
-      /* No synthetic credential exchange. */
+    async reply(owner, operationId, promptId, value) {
+      const operation = operationFor(owner, operationId);
+      if (!operation) throw new Error('Synthetic authorization unavailable');
+      if (operation.step === 'input' && promptId === 'synthetic-code') {
+        if (!operation.opened || !value.trim())
+          throw new Error('Synthetic authorization incomplete');
+        operation.step = 'select';
+      } else if (
+        operation.step === 'select' &&
+        promptId === 'synthetic-choice' &&
+        (value === 'continue' || value === 'cancel')
+      ) {
+        operation.step = value === 'continue' ? 'working' : 'cancelled';
+      } else throw new Error('Synthetic authorization unavailable');
     },
-    async cancel() {
-      /* No external operations. */
+    async openAuth(owner, operationId, promptId) {
+      const operation = operationFor(owner, operationId);
+      if (operation?.step !== 'input' || promptId !== 'synthetic-code')
+        throw new Error('Synthetic authorization unavailable');
+      operation.opened = true;
+    },
+    async cancel(owner, operationId) {
+      const operation = operationFor(owner, operationId);
+      if (operation) operations.delete(operationId);
     },
     async close(owner) {
       closed.add(owner);
+      for (const [id, operation] of operations)
+        if (operation.owner === owner) operations.delete(id);
     },
   };
   return {

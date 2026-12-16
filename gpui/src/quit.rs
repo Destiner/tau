@@ -308,6 +308,8 @@ impl Tau {
             "Tau could not confirm the last save. Quitting may discard unsaved work."
         } else if pending {
             "An operation is still pending. Wait for it to finish before quitting."
+        } else if self.view.settings.provider_form.is_some() {
+            "Quitting will cancel sign-in. A change already sent to Pi may still finish."
         } else if self.view.settings.quit_at_risk() {
             "Settings have unsaved changes or unresolved failures. Quitting may discard changes. Cancel to review them."
         } else if self.quit_ui.request.operation_pending {

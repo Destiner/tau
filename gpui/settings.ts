@@ -19,6 +19,7 @@ import {
   type PackageRow,
   type SourceAction,
 } from './settings/packages';
+import { createProviderForms, type ProviderForm } from './settings/providers';
 import { createSandboxSettings } from './settings/sandbox';
 
 type SettingsPage = 'providers' | 'models' | 'mcps' | 'packages';
@@ -39,6 +40,10 @@ type SettingsVerb =
   | 'refresh'
   | 'confirm'
   | 'cancel'
+  | 'provider-key'
+  | 'provider-submit'
+  | 'provider-browser'
+  | 'provider-cancel'
   | 'provider-login'
   | 'provider-logout'
   | 'mcp-toggle'
@@ -55,6 +60,7 @@ type SettingsAction = {
   target: string;
   verb: SettingsVerb;
   token?: string;
+  formToken?: string;
   id?: string;
   value?: string;
   page?: SettingsPage;
@@ -101,6 +107,8 @@ interface SettingsView {
     packages: string;
   };
   confirmation: Confirmation | null;
+  providerManagement: boolean;
+  providerForm: ProviderForm | null;
   operations: Record<string, OperationView>;
   providers: {
     id: string;
@@ -108,6 +116,7 @@ interface SettingsView {
     status: string;
     configured: boolean;
     offersApiKey: boolean;
+    canUseApiKey: boolean;
     loginLabel: string;
     canLogin: boolean;
     canLogout: boolean;
@@ -177,6 +186,7 @@ function createSettingsController(
   const app = native && process.env.TAU_GPUI_RUNTIME === 'app';
   const sandbox = createSandboxSettings();
   const store = useAgentSettings(events, service ?? sandbox.service);
+  const providers = createProviderForms(store);
   const open = ref(false);
   const token = ref('');
   const page = ref<SettingsPage>('providers');
@@ -189,7 +199,8 @@ function createSettingsController(
         ? modelQuery.value
         : '',
   );
-  const retries = new Map<string, SettingsMutation>();
+  // No API key or interactive answer can be retained for Retry.
+  const retries = new Map<string, SettingsMutation & { value?: never }>();
   let sources: SettingsPackage[] = [];
   const updating = ref(false);
   const providerFilter = ref('');
@@ -280,7 +291,7 @@ function createSettingsController(
           !locked.value && index >= 0 && index + 1 < draft.value.length,
       };
     };
-    const manageProviders = !native && available('providers');
+    const manageProviders = available('providers') && !providers.form.value;
     const manageServers = available('mcp');
     const managePackages = available('packages');
     return {
@@ -317,6 +328,8 @@ function createSettingsController(
           : '',
       },
       confirmation: confirmation.value,
+      providerManagement: !native || app,
+      providerForm: providers.form.value,
       operations: Object.fromEntries(
         Object.entries(store.operations).map(([key, value]) => [
           key,
@@ -326,15 +339,17 @@ function createSettingsController(
       providers: (snapshot?.providers ?? [])
         .map((item) => {
           const oauth = item.methods.find((method) => method.kind === 'oauth');
+          const offersApiKey =
+            item.status !== 'oauth' &&
+            item.status !== 'apiKey' &&
+            item.methods.some((method) => method.kind === 'apiKey');
           return {
             id: item.id,
             name: item.name,
             status: item.status,
             configured: item.status !== 'none' && item.status !== 'unknown',
-            offersApiKey:
-              item.status !== 'oauth' &&
-              item.status !== 'apiKey' &&
-              item.methods.some((method) => method.kind === 'apiKey'),
+            offersApiKey,
+            canUseApiKey: manageProviders && offersApiKey,
             loginLabel: item.status === 'external' ? '' : (oauth?.label ?? ''),
             canLogin:
               manageProviders &&
@@ -427,6 +442,7 @@ function createSettingsController(
     open.value = false;
     token.value = '';
     confirmation.value = null;
+    providers.clear();
     retries.clear();
     sources = [];
     updating.value = false;
@@ -476,13 +492,13 @@ function createSettingsController(
     draftTarget.value = snapshot.targetId;
     failed.value = dirty.value;
   }
-  async function mutate(key: string, request: SettingsMutation): Promise<void> {
+  async function mutate(
+    key: string,
+    request: Exclude<SettingsMutation, { kind: 'providerLogin' }>,
+  ): Promise<void> {
     if (
       (native && !app) ||
-      (native &&
-        ['providerLogin', 'providerLogout', 'mcpLogin', 'mcpLogout'].includes(
-          request.kind,
-        )) ||
+      (native && ['mcpLogin', 'mcpLogout'].includes(request.kind)) ||
       pending.value ||
       store.loading.value ||
       store.error.value
@@ -548,6 +564,15 @@ function createSettingsController(
       }
       // Revalidate IDs and capability flags after the confirmation, never trust its earlier row.
       await perform(choice.kind, choice.id, undefined, undefined, true);
+      return;
+    }
+    if (
+      providers.form.value &&
+      action.verb !== 'close' &&
+      action.verb !== 'fixture-write-failure'
+    ) {
+      if (action.verb === 'escape') return;
+      await providers.dispatch(action);
       return;
     }
     switch (action.verb) {
@@ -661,6 +686,7 @@ function createSettingsController(
     if ((native && !app) || pending.value) return;
     const snapshot = store.snapshot.value;
     if (!snapshot) return;
+    if (verb.startsWith('provider-') && page.value !== 'providers') return;
     const provider = view.value.providers.find((item) => item.id === id);
     const server = view.value.servers.find((item) => item.id === id);
 
@@ -679,17 +705,20 @@ function createSettingsController(
       return;
     }
     switch (verb) {
+      case 'provider-key':
       case 'provider-login': {
-        if (!provider?.canLogin) return;
+        const key = verb === 'provider-key';
+        if (!(key ? provider?.canUseApiKey : provider?.canLogin)) return;
         const method = snapshot.providers
           .find((item) => item.id === id)
-          ?.methods.find((item) => item.kind === 'oauth');
-        if (method)
-          await mutate(`provider:${id}`, {
-            kind: 'providerLogin',
-            provider: id,
-            method: method.id,
-          });
+          ?.methods.find((item) => item.kind === (key ? 'apiKey' : 'oauth'));
+        if (!method) return;
+        retries.set('provider:' + id, {
+          kind: 'providerLogin',
+          provider: id,
+          method: method.id,
+        });
+        await providers.start(id, method);
         return;
       }
       case 'provider-logout':
@@ -822,9 +851,17 @@ function createSettingsController(
           request.enabled,
         );
         break;
-      case 'providerLogin':
-        await perform('provider-login', request.provider);
+      case 'providerLogin': {
+        const method = store.snapshot.value?.providers
+          .find((item) => item.id === request.provider)
+          ?.methods.find((item) => item.id === request.method);
+        if (method)
+          await perform(
+            method.kind === 'apiKey' ? 'provider-key' : 'provider-login',
+            request.provider,
+          );
         break;
+      }
       case 'providerLogout':
         await perform('provider-logout', request.provider);
         break;
@@ -842,6 +879,7 @@ function createSettingsController(
   function dispose(): Promise<void> {
     disposed = true;
     stop();
+    providers.stop();
     return finishClose();
   }
   return { view, dispatch, dispose };
