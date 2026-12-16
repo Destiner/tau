@@ -3,7 +3,8 @@ set -eEuo pipefail
 
 # Keep tool failures content-free, including paths in codesign diagnostics.
 exec 3>&2
-trap 'printf "%s\n" "GPUI packaging failed" >&3' ERR
+stage=preflight
+trap 'printf "GPUI packaging failed: %s\n" "$stage" >&3' ERR
 
 package() {
   [ "$#" -eq 1 ]
@@ -37,6 +38,7 @@ package() {
   [ -f "$bun" ] && [ -x "$bun" ]
   [ "$(/usr/bin/lipo -archs "$native")" = arm64 ]
   [ "$(/usr/bin/lipo -archs "$bun")" = arm64 ]
+  stage=architectures
   # A newer deployment target would contradict the bundle's macOS 15.0 floor.
   local executable minimum
   for executable in "$native" "$bun"; do
@@ -50,9 +52,11 @@ package() {
       exit !(part[1] < 15 || (part[1] == 15 && part[2] == 0));
     }'
   done
+  stage=bun
   /usr/bin/codesign --verify --strict "$bun"
   [ "$(/usr/bin/env -i "$bun" --no-env-file --version)" = 1.3.14 ]
 
+  stage=bundle
   # mkdir is exclusive: neither an existing bundle nor a dangling link is replaced.
   /bin/mkdir "$destination"
   local contents resources bundled_bun
@@ -72,8 +76,16 @@ package() {
   /bin/cp "$repository/LICENSE" "$resources/Notices/LICENSE"
   /bin/cp "$repository/gpui/assets/product-fonts/OFL.txt" "$resources/Notices/Inter-OFL.txt"
   /bin/cp "$repository/gpui/assets/product-icons/LICENSE" "$resources/Notices/Product-icons-LICENSE"
+  stage=notices
+  local modules="$repository/node_modules"
+  /bin/cp "$modules/@pierre/highlights/LICENSE.md" "$resources/Notices/Highlights-LICENSE.md"
+  /bin/cp "$modules/@pierre/highlights/NOTICE.md" "$resources/Notices/Highlights-NOTICE.md"
+  /bin/cp "$modules/marked/LICENSE" "$resources/Notices/Marked-LICENSE"
+  /bin/cp "$modules/pele/LICENSE" "$resources/Notices/Pele-LICENSE"
+  /bin/cp "$modules/vue/LICENSE" "$resources/Notices/Vue-LICENSE"
   /usr/bin/plutil -lint "$contents/Info.plist"
 
+  stage=signing
   # No --deep while signing: only the outer bundle/main executable is re-signed.
   /usr/bin/codesign --force --sign - --timestamp=none "$destination"
   /usr/bin/codesign --verify --strict "$contents/MacOS/TauGPUI"
@@ -81,6 +93,7 @@ package() {
   /usr/bin/codesign --verify --deep --strict "$destination"
   /usr/bin/cmp -s "$bun" "$bundled_bun"
   [ "$(/usr/bin/env -i "$bundled_bun" --no-env-file --version)" = 1.3.14 ]
+  stage=formatter
   /usr/bin/env -i PATH=/usr/bin:/bin "$bundled_bun" --no-env-file \
     "$repository/gpui/mac/bundle-check.ts" "$resources"
 }
