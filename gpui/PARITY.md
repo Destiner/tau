@@ -1,6 +1,6 @@
 # Vue → GPUI desktop parity
 
-The baseline is the current [Vue app](../src/App.vue), not the previous GPUI branch. This is a source inventory of **55 product and shared components** plus **10 development fixtures**. It is not a claim that every state has been exercised. The GPUI Kit 1.0.0 window is available as a development preview and a separate [Apple Silicon trial](mac/README.md). Tauri remains the product.
+The baseline is the current [Vue app](../src/App.vue), not the previous GPUI branch. This is a source inventory of **55 product and shared components** plus **10 development fixtures**. It is not a claim that every state has been exercised. The GPUI Kit 1.0.0 window is available as a development preview and a separate [Apple Silicon app](mac/README.md). Tauri remains the product.
 
 ## Evidence
 
@@ -27,9 +27,11 @@ The Settings reference is `main` at `1d6347e` (#99), newer than the Vue files in
 
 ### M6 verification boundary
 
-The [Mac candidate](mac/README.md) is not the Linux fixture. It uses the same controller and Rust backend with a distinct bundle ID, profile and installation. The [first packaged Apple Silicon run](https://github.com/Destiner/tau/actions/runs/49685453558) checked a relocated, ad-hoc signed release with 119 shell tests, a controller restart with a real Pi and loopback provider, and a window edit followed by AppKit termination and a saved draft. It did not run the later first-install script or busy-quit and native-death probes. Check the [branch workflow](../.github/workflows/gpui-mac.yml) for those gates.
+The [Mac app](mac/README.md) is not the Linux fixture. It is separately installed but uses installed Pi and production Tau projects, sessions and metadata at normal paths, with Tau's normal trust, credentials, settings writes and SSH. There is no private login, opt-in profile selection, bespoke Pi SDK or data migration. Existing work and settings are real. Never run both apps together or open the same Pi session elsewhere; there is no cross-app writer coordination. Only text recovery and sidebar width use `~/Library/Application Support/tau/gpui`; drafts are not exchanged with Vue. Account sign-in uses normal Pi. Attachments and file previews are not yet enabled in the Mac app.
 
-The Mac trial permits built-in tools on a trusted trial checkout. The optional [existing Pi mode](mac/README.md#use-existing-pi) uses the pinned SDK with global MCP and file-backed accounts, not the CLI's startup migrations. It keeps trial sessions separate; shared Settings are read-only but credential refresh can affect normal Pi. Its automated probe uses synthetic provider and MCP authentication, a direct loopback MCP tool and one fixture read. The other smoke checks disable tools. None uses real provider credentials. The matrix below retains its Linux evidence labels. Neither the Mac probes nor simulated Apple shortcuts verify a physical keyboard, trackpad, accessibility, performance or a full day of use.
+**Historical evidence:** the [first packaged Apple Silicon run](https://github.com/Destiner/tau/actions/runs/49685453558) checked the earlier private-profile app: a relocated, ad-hoc signed release with 119 shell tests, a controller restart with real Pi and a loopback provider, and a window edit followed by AppKit termination and a saved draft. It did not run the later first-install script or busy-quit and native-death probes, and does not validate the current shared-production-data behavior.
+
+The revised [branch workflow](../.github/workflows/gpui-mac.yml) compiles a test-only probe with a disposable `HOME` and normal Tau metadata layout, genuine Pi with a loopback provider, a Mac window probe, and Launch Services startup of the installed bundle. These checks must use disposable fixtures, never real profiles, accounts or external services; see the workflow for results by revision. The matrix below retains its isolated Linux evidence labels and restrictions, not Mac capability claims. Neither Mac probes nor simulated Apple shortcuts establish physical keyboard/IME, trackpad, accessibility, performance, full parity or a full day of use.
 
 ## Control geometry and interaction checks
 

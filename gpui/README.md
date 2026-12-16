@@ -8,9 +8,9 @@
 
 Same development seed, 1100 × 740. These are earlier real Linux captures, not a pixel-diff test or evidence for later additions. The current Vue app is authoritative. See the [desktop parity matrix](PARITY.md) for the inventory, evidence levels and remaining gaps. [Milestone 4](https://tau-gpui-816bb86c44.pages.dev/#workflows) exercises isolated project, settings, attachment and file-viewer workflows on Linux. [Milestone 5](https://tau-gpui-816bb86c44.pages.dev/#soak) covers longer sessions, [updated Settings](https://tau-gpui-816bb86c44.pages.dev/#settings-update) and a [new release comparison](bench/MILESTONE-5.md). Tauri remains the product.
 
-## Apple Silicon trial
+## Apple Silicon app
 
-For local work with your own provider, follow the **[Tau GPUI.app install, Pi profile and rollback guide](mac/README.md)**. The candidate defaults to a private Pi profile. `--use-existing-pi` reuses supported provider credentials, preferences and global MCP servers, which can run commands and refresh shared credentials. Its projects, sessions and drafts stay separate from regular Tau. Built-in tools run with your user permissions. No automatic project instructions, discovered extensions, SSH, attachments or file previews in this trial.
+Follow the **[Tau GPUI.app install and use guide](mac/README.md)**. This separate app uses installed Pi and production Tau projects, sessions and metadata at normal paths, including normal trust, credentials, settings writes and SSH. Existing work and settings are real; there is no private login, profile selection or migration. Never run it alongside Tau or open the same Pi session elsewhere: there is no cross-app writer coordination. GPUI text recovery and sidebar width alone use `~/Library/Application Support/tau/gpui`; Vue and GPUI do not exchange drafts. Use normal Pi for account sign-in. Attachments and file previews are not yet enabled on Mac. Tauri remains unchanged; full parity is not claimed.
 
 ## Run the synthetic preview from the repository root
 
@@ -62,7 +62,9 @@ The [extension fixture](extension-success-check.ts) exercises 14 exact answers, 
 
 [Projection checks](projection-check.ts) cover display metadata, stale commands, rename ownership, superseded incidents and dialog identity. [Workflow checks](workflow-check.ts) include interrupted typing, rejected prompt answers, loading vs empty vs recovery states, compaction, history search and automatic retry. The window suite also exercises same-batch typing after Enter, tool disclosure, project switching, modal focus, resizing and busy quit. [Menu and dialog checks](polish-check.ts) and [option checks](options-check.ts) cover keyboard traps, target selection, editable text menus, rename limits, mixed-height slash lists, selector confirmation and palette dimensions. These are selected workflows, not exhaustive coverage of the [browser suite](../tests/e2e).
 
-## Real local Pi
+## Isolated Linux Pi fixture
+
+This section and the reliability checks below describe disposable Linux development fixtures, not the Mac app's production services.
 
 With Node, Bun, and Pi 1.10.0 installed, point `TAU_PI_PATH` at Pi's **bundled JavaScript entry point**, not a wrapper. Use a display and run the following from the repository root:
 
@@ -135,7 +137,7 @@ The M4 window, features, history, Pi, reliability and loopback SSH suites passed
 
 ## Architecture and limits
 
-- [The Rust backend](../src-tauri/src/lib.rs) defaults to the `tauri-app` feature. The GPUI binary links the same package without that feature, so its dependency graph needs no Tauri, webview, or historical GPUI patches. The [alternate entry point](../src-tauri/src/runtime.rs) requires an isolated local profile even in optimized builds. Tauri keeps its existing profile selection and diagnostics.
+- [The Rust backend](../src-tauri/src/lib.rs) defaults to `tauri-app`. The Mac GPUI app links it with `--no-default-features --features gpui-app`, sharing production services without Tauri APIs or a webview. Only the `--no-default-features` fixture runtime uses `cfg(tau_isolated)` and requires an isolated profile, including optimized builds. The GPUI crate's desktop feature is `app`; its Bun controller receives `TAU_GPUI_RUNTIME=app`, not inherited mode flags. Tauri keeps its existing behavior.
 - [session.ts](session.ts) calls [useTau](../src/composables/useTau/index.ts). The controller still owns RPCs, generations, queues, workflow replacement and recovery. In real mode [host.ts](host.ts) installs a [native transport](../src/lib/native-transport.ts); only fixtures use the mocked Tauri registry and browser globals. In Tauri the same calls default to the existing invoke and event APIs.
 - [bridge.rs](src/bridge.rs) multiplexes actions, render frames, native commands, replies and Pi events over Bun's stdio. [Workers](src/backend.rs) serialize calls per runtime off the UI thread. Only display updates may be coalesced. Transcript updates reuse unchanged prefixes within the same target, and the reader applies every delta before replacing pending display frames.
 - The [formatter](format.ts) delegates block parsing and language highlighting to one [Bun worker](render-worker.ts). It uses Marked, the Vue highlighter and Pele with [shared diagram limits](../src/lib/diagram-options.ts), not browser HTML. Session changes reuse the worker, reset target-specific caches and reject obsolete results. At most 128 distinct candidate texts (131,072 UTF-16 code units each) and an 8 MiB layout budget are considered per view. Work exceeding five seconds falls back rather than blocking the controller.
@@ -163,4 +165,4 @@ On host failure, cancellation starts immediately off the UI thread. [Backend tea
 - [ ] Resolve adoption gaps: arbitrary project/import and trust workflows, production attachments, authentication, genuine MCP/package management, updates/reporting and macOS integration.
 - [x] Run the [isolated Linux soak](bench/MILESTONE-5.md), fault injection, eviction, cold restarts and sustained scrolling checks.
 - [ ] Repeat extended use on a packaged Mac build and investigate unresolved intermittent failures.
-- [x] Provide a [separately installable Mac candidate](mac/README.md) with private storage and rollback. Keep Tauri runnable throughout.
+- [x] Provide a [separately installable Mac app](mac/README.md). It now shares production Tau data and installed Pi; only native text recovery and sidebar width are separate. Keep Tauri runnable, but never run both apps together.
