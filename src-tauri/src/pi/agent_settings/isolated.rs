@@ -202,7 +202,12 @@ pub(super) fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> 
     #[cfg(unix)]
     if let Some(candidate) = crate::runtime::candidate::current() {
         candidate.check().map_err(|_| unsupported())?;
-        return prepare_candidate_command(candidate.root(), candidate.node(), candidate.entry());
+        let (mut command, cwd) =
+            prepare_candidate_command(candidate.root(), candidate.node(), candidate.entry())?;
+        candidate
+            .inherit_lease(&mut command)
+            .map_err(|_| unsupported())?;
+        return Ok((command, cwd));
     }
     let root = absolute("TAU_GPUI_TEST_ROOT")?;
     let agent = root.join("agent");

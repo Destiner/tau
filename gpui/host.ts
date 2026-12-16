@@ -90,6 +90,12 @@ const native: NativeTransport = {
 
 const candidate = process.env.TAU_GPUI_RUNTIME === 'candidate';
 const isolated = process.env.TAU_GPUI_RUNTIME === 'isolated';
+if (candidate) {
+  const parent = Number(process.env.TAU_GPUI_NATIVE_PARENT);
+  setInterval(() => {
+    if (process.ppid !== parent) process.exit(1);
+  }, 1000).unref();
+}
 const connected = candidate || isolated;
 const session = createSession(process.argv[2], connected ? native : undefined);
 const ack = ref(0);

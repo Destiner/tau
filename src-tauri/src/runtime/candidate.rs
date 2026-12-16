@@ -172,6 +172,24 @@ impl Candidate {
         pi::agent_settings::validate_candidate_config(&self.root.join("agent"))
     }
 
+    // A frozen child can survive an abrupt AppKit exit. Preserve the lock
+    // across exec so that a second instance cannot race an orphaned writer.
+    pub(crate) fn inherit_lease(&self, command: &mut Command) -> Result<(), String> {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let lease = self.lease.try_clone().map_err(|_| INVALID)?;
+        // Only change the descriptor in this child. No process-wide window
+        // with CLOEXEC unset, nor any allocation or locking after fork.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(lease.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(())
+    }
+
     pub fn environment(&self, command: &mut Command) -> Result<(), String> {
         let home = self.root.join("home");
         let path = env::join_paths([
@@ -196,8 +214,9 @@ impl Candidate {
             .env("PI_OFFLINE", "1")
             .env("PI_TELEMETRY", "0")
             .env("OTEL_SDK_DISABLED", "true")
-            .env("TAU_GPUI_RUNTIME", "candidate");
-        Ok(())
+            .env("TAU_GPUI_RUNTIME", "candidate")
+            .env("TAU_GPUI_NATIVE_PARENT", std::process::id().to_string());
+        self.inherit_lease(command)
     }
 
     pub(crate) fn pi_command(&self) -> Result<Command, String> {
@@ -304,5 +323,41 @@ impl Runtime {
             loopback: None,
             _lease: candidate.lease.try_clone().map_err(|_| INVALID)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn an_unreaped_worker_keeps_the_profile_exclusive_after_exec() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let candidate = Candidate {
+            lease: candidate_workspace::prepare(&root).unwrap(),
+            root: root.clone(),
+            tools: Installation {
+                node: "/bin/sh".into(),
+                entry: "/unused".into(),
+            },
+            smoke: true,
+        };
+        let mut command = Command::new("/bin/sh");
+        candidate.environment(&mut command).unwrap();
+        let mut worker = command
+            .args(["-c", "read answer"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(command);
+        drop(candidate);
+        let blocked = candidate_workspace::prepare(&root).is_err();
+        drop(worker.stdin.take());
+        worker.wait().unwrap();
+        assert!(blocked);
+        assert!(candidate_workspace::prepare(&root).is_ok());
     }
 }
