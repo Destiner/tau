@@ -175,7 +175,11 @@ impl Tau {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let highlighted = self.sidebar_ui.resizing
+            || (self.sidebar_ui.resize_focus.is_focused(window)
+                && window.last_input_was_keyboard());
         let button = Button::new("sidebar-resize")
+            .group("sidebar-resize")
             .role(Role::Splitter)
             .accessibility_label("Resize Sidebar")
             .aria_orientation(gpui_kit::Orientation::Vertical)
@@ -188,8 +192,19 @@ impl Tau {
             .right(px(-4.))
             .w(px(9.))
             .cursor(CursorStyle::ResizeLeftRight)
-            .hover(|s| s.bg(rgb(theme.muted).opacity(0.12)))
-            .focus_visible(move |s| s.bg(rgb(theme.muted).opacity(0.12)))
+            .child(
+                div()
+                    .id("sidebar-resize-highlight")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(4.))
+                    .w(px(1.))
+                    .bg(rgb(theme.muted).opacity(0.4))
+                    .opacity(if highlighted { 1. } else { 0. })
+                    .group_hover("sidebar-resize", |s| s.opacity(1.)),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.modifiers.control
                     || event.keystroke.modifiers.platform

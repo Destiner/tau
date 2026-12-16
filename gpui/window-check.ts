@@ -510,10 +510,26 @@ await withWindow('', async ({ run, expect, until }) => {
     async () => (await run('find role:button label:Inbox'))[0]?.bounds.y === 36,
     'Moved atlas below Inbox',
   );
+  await run('move id:sidebar-resize');
+  const handle = (await run('find id:sidebar-resize'))[0]!.bounds;
+  const highlight = async (): Promise<Element> =>
+    (await run('find id:sidebar-resize-highlight'))[0]!;
+  const line = await highlight();
+  assert.equal(handle.width, 9);
+  assert(line.visible);
+  assert.deepEqual(line.bounds, {
+    x: handle.x + 4,
+    y: handle.y,
+    width: 1,
+    height: handle.height,
+  });
   await run('drag id:sidebar-resize 380 320 steps=8 duration=200');
   assert.equal((await run('find id:composer'))[0]!.bounds.x, 386);
+  await run('move id:composer');
+  assert.equal((await highlight()).visible, false);
   await run('key left');
   assert.equal((await run('find id:composer'))[0]!.bounds.x, 376);
+  assert((await highlight()).visible);
   await run('click id:sidebar-resize count=2');
   assert.equal((await run('find id:composer'))[0]!.bounds.x, 266);
   await expect('id:composer', { value: 'Local draft' });
