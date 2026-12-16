@@ -1,5 +1,6 @@
 // Hosted Mac only. Open the exact new bundle through Launch Services, never by name.
 import AppKit
+import Darwin
 
 func require(_ condition: Bool, _ stage: String) {
     if !condition {
@@ -47,12 +48,20 @@ for _ in 0..<2 {
     let children = Process()
     children.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
     children.arguments = ["-P", String(app.processIdentifier), "bun"]
-    children.standardOutput = FileHandle.nullDevice
+    let pipe = Pipe()
+    children.standardOutput = pipe
     children.standardError = FileHandle.nullDevice
     do { try children.run() } catch { require(false, "controller check") }
-    children.waitUntilExit()
-    require(children.terminationStatus == 0, "controller")
+    if !wait({ !children.isRunning }) {
+        children.terminate()
+        require(false, "controller check timeout")
+    }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    let pids = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { pid_t($0) }
+    require(children.terminationStatus == 0 && pids.count == 1 && pids[0] > 1, "controller")
     _ = app.terminate()
     require(wait { app.isTerminated && NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty }, "termination")
+    // Observation only. Never signal a process discovered by enumeration.
+    require(wait { Darwin.kill(pids[0], 0) == -1 && errno == ESRCH }, "controller exit")
     print("Launch Services: active window, controller and quit passed")
 }

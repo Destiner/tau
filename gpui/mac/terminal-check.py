@@ -4,6 +4,7 @@ import fcntl
 import os
 import pty
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -23,7 +24,8 @@ def check():
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 120, 0, 0))
     child = subprocess.Popen([exe, '--login'], stdin=slave, stdout=slave, stderr=slave,
-                             cwd=profile / 'home', env={'TERM': 'xterm-256color'})
+                             cwd=profile / 'home', start_new_session=True,
+                             env={'TERM': 'xterm-256color'})
     os.close(slave)
     try:
         tail = b''
@@ -50,8 +52,11 @@ def check():
     finally:
         os.close(master)
         if child.poll() is None:
-            child.kill()
-            child.wait()
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait(timeout=3)
 
 
 try:

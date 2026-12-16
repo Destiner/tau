@@ -41,14 +41,14 @@ jobs:
           key: gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpui/rust-toolchain.toml', 'gpui/Cargo.lock') }}-${{ steps.tools.outputs.xcode }}-${{ github.sha }}
           restore-keys: |
             gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpui/rust-toolchain.toml', 'gpui/Cargo.lock') }}-${{ steps.tools.outputs.xcode }}-
-            gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpui/rust-toolchain.toml', 'gpui/Cargo.lock') }}-
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Build, package, verify and install in a fresh account
+      - name: Build, package, verify and install on the fresh hosted runner
         run: bash gpui/mac/install.sh
       - name: Verify refusal to replace, terminal and normal Launch Services startup
+        timeout-minutes: 5
         env:
           TAU_MAC_HOST: ${{ runner.environment }}
         run: |
