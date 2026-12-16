@@ -41,7 +41,7 @@ Quit Tau, then open **Tau GPUI** from `~/Applications`. Your existing Tau projec
 
 Tau reads `~/Library/Application Support/tau/projects.json`. Local session metadata stays in each project’s `.tau.json` under Pi’s sessions directory, alongside the JSONL transcripts. Remote records stay in `projects.json`. No import, export or sync step is involved.
 
-Use **⌘N** for a new session, **⌘P** to switch sessions, **⌘K** for commands, **⌘,** for Settings and **⌘.** to stop. Attachments and file previews are not yet enabled in the Mac app. Linux fixture coverage does not establish Mac parity or performance.
+To open a project, use **File → Open Local Project…** (**⌘O**) or **File → Open Remote Project…** (**⌥⌘O**). Use **⌘N** for a new session, **⌘P** to switch sessions, **⌘K** for commands, **⌘,** for Settings and **⌘.** to stop. Attachments and file previews are not yet enabled in the Mac app. Linux fixture coverage does not establish Mac parity or performance.
 
 Only text recovery and sidebar width live in `~/Library/Application Support/tau/gpui`. Drafts are not transferred between Vue and GPUI. Save important unsent work before switching apps. After a crash, check history and recovered text before resending; uncertain work is not automatically replayed.
 

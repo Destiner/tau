@@ -55,18 +55,7 @@ impl Render for Tau {
                 .child(
                     div()
                         .h(px(30.))
-                        .flex()
-                        .items_center()
-                        .pr(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .window_control_area(WindowControlArea::Drag),
-                        )
-                        .child(self.open_project_button(theme, window, cx))
-                        .child(self.settings_button(theme, true, window, cx))
-                        .child(self.commands_button(theme, window, cx)),
+                        .window_control_area(WindowControlArea::Drag),
                 )
                 .child(
                     div()

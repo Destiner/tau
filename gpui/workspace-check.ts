@@ -80,7 +80,7 @@ await withIsolatedPi(
         await run('key escape');
       // App Settings does not require a selected session or editable model.
       await expect('id:composer', null);
-      await run('click id:settings');
+      await run('key secondary-,');
       await expect('id:settings-page-models');
       await run('key escape');
       await expect('id:settings-dialog', null);

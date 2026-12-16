@@ -16,7 +16,7 @@ M4 checks cover [2,000-row archive navigation](archive-check.ts), Settings [canc
 
 ### Settings follow-up
 
-The Settings reference is `main` at `1d6347e` (#99), newer than the Vue files in this checkout and the M4 gallery. [Gear triggers](commands.ts) use shortcut hints and restore focus from the sidebar and first-run toolbar. [Native checks](settings-window-check.ts) cover the compact navigation, guarded backdrop dismissal, provider grouping and source confirmations. The [row helper](../src/lib/agent-settings/package-rows.ts) is the same one used by Vue. At 430 × 650, the dialog measured 398 × 580 in both shells. The GPUI check bypassed the 640px window minimum on the test window only; it does not change the supported minimum. Only the disposable Pi model scope is writable outside the in-memory fixture.
+The Settings reference is `main` at `1d6347e` (#99), newer than the Vue files in this checkout and the M4 gallery. The [sidebar gear](commands.ts) shows its shortcut and restores focus. The empty workspace has no toolbar; Settings, Open Project and the command palette still work by shortcut. [Native checks](settings-window-check.ts) cover the compact navigation, guarded backdrop dismissal, provider grouping and source confirmations. The [row helper](../src/lib/agent-settings/package-rows.ts) is the same one used by Vue. At 430 × 650, the dialog measured 398 × 580 in both shells. The GPUI check bypassed the 640px window minimum on the test window only; it does not change the supported minimum. Only the disposable Pi model scope is writable outside the in-memory fixture.
 
 ### M5 verification boundary
 

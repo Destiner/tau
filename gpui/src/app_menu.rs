@@ -25,6 +25,8 @@ gpui_kit::actions!(
     tau_app_menu,
     [
         NewSession,
+        OpenLocalProject,
+        OpenRemoteProject,
         Settings,
         Quit,
         CloseWindow,
@@ -43,6 +45,8 @@ pub fn install(cx: &mut App) {
     }
     cx.bind_keys([
         KeyBinding::new("cmd-n", NewSession, None),
+        KeyBinding::new("cmd-o", OpenLocalProject, None),
+        KeyBinding::new("cmd-alt-o", OpenRemoteProject, None),
         KeyBinding::new("cmd-,", Settings, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
@@ -61,26 +65,34 @@ struct Availability {
     navigating: bool,
     has_project: bool,
     projects_disabled: bool,
+    workspace_blocked: bool,
+    remote_enabled: bool,
     extension_prompt: bool,
 }
 
 impl Availability {
-    fn new_session(self) -> bool {
+    fn available(self) -> bool {
         self.active
             && !self.blocked
             && self.connected
             && !self.navigating
-            && self.has_project
             && !self.projects_disabled
     }
 
+    fn new_session(self) -> bool {
+        self.available() && self.has_project
+    }
+
+    fn open_project(self) -> bool {
+        self.available() && !self.workspace_blocked
+    }
+
+    fn open_remote(self) -> bool {
+        self.open_project() && self.remote_enabled
+    }
+
     fn settings(self) -> bool {
-        self.active
-            && !self.blocked
-            && self.connected
-            && !self.navigating
-            && !self.projects_disabled
-            && !self.extension_prompt
+        self.available() && !self.extension_prompt
     }
 }
 
@@ -98,6 +110,10 @@ fn menus(state: Availability, fullscreen: bool) -> Vec<Menu> {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Session", NewSession).disabled(!state.new_session()),
+            MenuItem::action("Open Local Project…", OpenLocalProject)
+                .disabled(!state.open_project()),
+            MenuItem::action("Open Remote Project…", OpenRemoteProject)
+                .disabled(!state.open_remote()),
             MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow).disabled(!state.active),
         ]),
@@ -152,6 +168,8 @@ impl Tau {
                     .iter()
                     .any(|project| project.id == self.view.project),
             projects_disabled: self.view.projects_disabled,
+            workspace_blocked: self.workspace_entry_blocked(),
+            remote_enabled: self.view.remote.enabled,
             extension_prompt: self.view.prompt.is_some(),
         }
     }
@@ -167,6 +185,16 @@ impl Tau {
             ));
         }
         root.on_action(cx.listener(Self::app_menu_new_session))
+            .on_action(cx.listener(|this, _: &OpenLocalProject, window, cx| {
+                if this.app_menu_availability(window, cx).open_project() {
+                    this.open_workspace(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenRemoteProject, window, cx| {
+                if this.app_menu_availability(window, cx).open_remote() {
+                    this.open_remote(window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::app_menu_settings))
             .on_action(cx.listener(Self::app_menu_quit))
             .on_action(cx.listener(Self::app_menu_close))
@@ -250,6 +278,8 @@ mod tests {
             navigating: false,
             has_project: true,
             projects_disabled: false,
+            workspace_blocked: false,
+            remote_enabled: true,
             extension_prompt: false,
         }
     }
@@ -281,6 +311,8 @@ mod tests {
             },
         ] {
             assert!(!state.new_session());
+            assert!(!state.open_project());
+            assert!(!state.open_remote());
             assert!(!state.settings());
         }
         assert!(
@@ -339,6 +371,32 @@ mod tests {
         );
         assert!(ready().new_session());
         assert!(ready().settings());
+    }
+
+    #[test]
+    fn file_menu_can_open_the_first_project() {
+        let empty = Availability {
+            has_project: false,
+            ..ready()
+        };
+        let file = &menus(empty, false)[1];
+        assert!(file.items[0].is_disabled());
+        assert!(matches!(&file.items[1], MenuItem::Action { action, .. }
+            if action.as_any().is::<OpenLocalProject>() && !file.items[1].is_disabled()));
+        assert!(matches!(&file.items[2], MenuItem::Action { action, .. }
+            if action.as_any().is::<OpenRemoteProject>() && !file.items[2].is_disabled()));
+        let local = Availability {
+            remote_enabled: false,
+            ..empty
+        };
+        assert!(local.open_project());
+        assert!(!local.open_remote());
+        let busy = Availability {
+            workspace_blocked: true,
+            ..empty
+        };
+        assert!(!busy.open_project());
+        assert!(!busy.open_remote());
     }
 
     #[test]

@@ -142,7 +142,7 @@ export default async function checkWorkflows(
     await expect('id:workspace-dialog');
     await run('key escape');
     await expect('id:workspace-dialog', null);
-    await run('click id:commands');
+    await run('key secondary-k');
     await expect('id:search', { focused: true });
     await expect('role:button label:"Quit Tau"');
     await expect('role:button label:"Show Archived Sessions"', null);

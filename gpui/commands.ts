@@ -3,10 +3,7 @@ import assert from 'node:assert/strict';
 import checkCommands from './command-check';
 import { withDriver, type Driver } from './driver';
 
-async function checkSettingsTrigger(
-  { run, expect }: Driver,
-  firstRun: boolean,
-): Promise<void> {
+async function checkSettingsTrigger({ run, expect }: Driver): Promise<void> {
   await expect('id:settings role:button', { label: 'Settings' });
   await run('move id:settings');
   await expect('id:tooltip', { label: 'Settings' });
@@ -19,14 +16,9 @@ async function checkSettingsTrigger(
   const [gear] = await run('find id:settings');
   const [tip] = await run('find id:tooltip');
   assert(gear && tip);
-  assert.equal(gear.bounds.width, firstRun ? 24 : 28);
+  assert.equal(gear.bounds.width, 28);
   assert.equal(gear.bounds.width, gear.bounds.height);
-  assert.equal(
-    firstRun
-      ? tip.bounds.y - gear.bounds.y - gear.bounds.height
-      : gear.bounds.y - tip.bounds.y - tip.bounds.height,
-    6,
-  );
+  assert.equal(gear.bounds.y - tip.bounds.y - tip.bounds.height, 6);
   await run('click id:settings');
   await expect('id:settings-dialog role:dialog');
   await expect('id:settings-page-providers', { focused: true });
@@ -50,22 +42,29 @@ await checkCommands(async (scenario, check) => {
     if (!scenario) {
       const [composer] = await driver.run('find id:composer');
       assert(composer);
-      await checkSettingsTrigger(driver, false);
+      await checkSettingsTrigger(driver);
       await driver.expect('id:composer', { value: composer.value });
     }
   });
   if (!scenario) {
     await withDriver(
       { ...env, TAU_GPUI_SCENARIO: 'empty-workspace' },
-      async (driver) => {
-        await driver.expect('id:empty-workspace');
-        await driver.expect('id:workspace-dialog');
-        await driver.expect('id:settings', { disabled: true });
-        await driver.run('key escape');
-        await driver.expect('id:workspace-dialog', null);
-        await driver.expect('id:composer', null);
-        await checkSettingsTrigger(driver, true);
-        await driver.expect('id:workspace-dialog', null);
+      async ({ expect, run }) => {
+        await expect('id:empty-workspace');
+        await expect('id:workspace-dialog');
+        for (const id of ['open-project', 'settings', 'commands']) {
+          await expect(`id:${id}`, null);
+        }
+        await run('key escape');
+        await expect('id:workspace-dialog', null);
+        await expect('id:composer', null);
+        await expect('role:button', null);
+        await run('key secondary-,');
+        await expect('id:settings-page-providers', { focused: true });
+        await run('key escape');
+        await expect('id:settings-dialog', null);
+        await run('key secondary-o');
+        await expect('id:workspace-dialog');
       },
     );
   }

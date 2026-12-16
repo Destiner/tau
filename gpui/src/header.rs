@@ -344,7 +344,7 @@ impl Tau {
             .child(self.commands_button(theme, window, cx))
     }
 
-    pub fn commands_button(
+    fn commands_button(
         &self,
         theme: Theme,
         window: &mut Window,

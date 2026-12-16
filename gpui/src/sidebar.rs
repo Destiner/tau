@@ -617,13 +617,7 @@ impl Tau {
             })
     }
 
-    pub fn settings_button(
-        &self,
-        theme: Theme,
-        first_run: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Button {
+    fn settings_button(&self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) -> Button {
         let focus = self.settings_ui.trigger.clone();
         let disabled = !self.settings_available();
         let hint = Hint::new("Settings").shortcut("⌘,", "Ctrl+,");
@@ -632,32 +626,20 @@ impl Tau {
                 Button::new("settings")
                     .accessibility_label("Settings")
                     .disabled(disabled)
-                    .size(px(if first_run { 24. } else { 28. }))
+                    .size(px(28.))
                     .flex_shrink_0()
                     .rounded(px(4.))
-                    .opacity(if disabled {
-                        0.45
-                    } else if first_run {
-                        1.
-                    } else {
-                        0.65
-                    })
-                    .hover(move |s| {
-                        if first_run {
-                            s.opacity(1.).bg(rgba(theme.hover))
-                        } else {
-                            s.opacity(1.)
-                        }
-                    })
+                    .opacity(if disabled { 0.45 } else { 0.65 })
+                    .hover(|s| s.opacity(1.))
                     .focus_visible(move |s| s.opacity(1.).shadow(vec![theme.focus_ring()]))
                     .child(theme.control_icon(
                         include_bytes!("../assets/product-icons/gear.svg"),
-                        if first_run { 12. } else { 16. },
+                        16.,
                         theme.muted,
                     )),
                 "settings",
                 focus.clone(),
-                if first_run { hint.below() } else { hint },
+                hint,
                 window,
                 cx,
             )
@@ -668,7 +650,7 @@ impl Tau {
             }))
     }
 
-    pub fn open_project_button(
+    fn open_project_button(
         &self,
         theme: Theme,
         window: &mut Window,
@@ -1068,7 +1050,7 @@ impl Tau {
                                 this.dispatch(Action::ShowArchive { show: !archived }, cx)
                             })),
                     )
-                    .child(self.settings_button(theme, false, window, cx)),
+                    .child(self.settings_button(theme, window, cx)),
             )
     }
 }
