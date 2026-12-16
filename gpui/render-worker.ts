@@ -61,16 +61,23 @@ parentPort?.on(
     }
     try {
       let sealed: { end: number; count: number } | undefined;
-      const blocks = blocksFor(text, (end, count) => {
-        sealed = { end, count };
-      });
+      let table: { end: number; count: number } | undefined;
+      const blocks = blocksFor(
+        text,
+        (end, count) => {
+          sealed = { end, count };
+        },
+        (end, count) => {
+          table = { end, count };
+        },
+      );
       let remaining = budget;
       for (const block of blocks ?? []) {
         if (block.kind === 'code' && remaining > 0)
           remaining -= await decorate(block, remaining);
       }
       const bytes = blocks ? Buffer.byteLength(JSON.stringify(blocks)) : 0;
-      parentPort!.postMessage({ blocks, bytes, sealed });
+      parentPort!.postMessage({ blocks, bytes, sealed, table });
     } catch {
       parentPort!.postMessage({ bytes: 0 });
     }

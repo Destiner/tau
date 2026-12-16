@@ -168,6 +168,7 @@ function hasBlocks(source: string): boolean {
 function blocksFor(
   source: string,
   sealed?: (end: number, count: number) => void,
+  tableSpan?: (end: number, count: number) => void,
 ): Block[] | undefined {
   if (!hasBlocks(source)) return undefined;
   try {
@@ -289,6 +290,12 @@ function blocksFor(
       if (block) {
         flush(position);
         blocks.push(block);
+        // A table is not sealed at EOF. Keep its original source boundary
+        // before any line ending so the next delta can finish the row.
+        if (block.kind === 'table') {
+          const boundary = token.raw.endsWith('\n') ? end - 1 : end;
+          tableSpan?.(offsets?.[boundary] ?? boundary, blocks.length);
+        }
         // Seal the lexer's exact raw span: a single trailing newline belongs
         // to the fence, while a separate blank-line token stays in the suffix.
         // Reference resolution can still change with appended definitions.

@@ -7,6 +7,42 @@ interface Layout {
   blocks?: Block[];
   bytes: number;
   sealed?: { end: number; count: number };
+  table?: { end: number; count: number };
+}
+
+interface TableFrame {
+  id: string;
+  text: string;
+  layout: Layout;
+}
+
+function withTail(blocks: Block[], suffix: string): Block[] {
+  const tail = suffix.replace(/^(?:[ \t]*(?:\r\n?|\n))+/, '');
+  return tail ? [...blocks, { kind: 'markdown', text: tail }] : blocks;
+}
+
+function tablePreview(
+  text: string,
+  { blocks, table, sealed }: Layout,
+): Block[] | undefined {
+  if (!blocks || !table) return;
+  if (
+    sealed &&
+    sealed.count > table.count &&
+    (text[sealed.end - 1] === '\n' || text[sealed.end] === '\n')
+  )
+    return withTail(blocks.slice(0, sealed.count), text.slice(sealed.end));
+
+  // Kit's fallback stretches the table to the full column. While a row
+  // grows, keep the previous cells until the worker measures the new ones.
+  // A blank line or a following block puts the tail outside the table.
+  const suffix = text.slice(table.end);
+  if (
+    blocks.length === table.count &&
+    !/^(?:\r\n|\n|\r(?!\n))[ \t]*[\r\n]/.test(suffix)
+  )
+    return blocks;
+  return withTail(blocks.slice(0, table.count), suffix);
 }
 
 // Keep parsing and grammar / diagram layout off the controller's RPC loop.
@@ -17,11 +53,13 @@ export default class Formatter {
     timer: ReturnType<typeof setTimeout>;
     text: string;
     stale?: boolean;
+    table?: TableFrame;
   };
   private resetCache = false;
   private target?: string;
   private prefix?: { text: string; blocks: Block[]; bytes: number };
   private active = new Map<string, Layout | undefined>();
+  private tables = new Map<string, TableFrame>();
   private readonly refresh: () => void;
 
   constructor(refresh: () => void) {
@@ -34,11 +72,13 @@ export default class Formatter {
       // Let the one in-flight job finish, but never apply it to another target.
       if (this.job) this.job.stale = true;
       this.active.clear();
+      this.tables.clear();
       this.prefix = undefined;
       this.resetCache = true;
       this.target = target;
     }
     const current = new Map<string, Layout | undefined>();
+    const tables = new Map<string, TableFrame>();
     let remaining = 8 * 1024 * 1024;
     for (let i = messages.length - 1; i >= 0 && current.size < 128; --i) {
       const message = messages[i]!;
@@ -46,35 +86,47 @@ export default class Formatter {
       const text = message.details.display ?? message.text;
       if (!this.active.has(text) && !hasBlocks(text)) continue;
       const result = this.active.get(text);
-      if (result?.blocks) {
-        if (result.bytes <= remaining) {
-          remaining -= result.bytes;
-          message.details.blocks = result.blocks;
-        } else {
+      current.set(text, result);
+      if (result) {
+        if (result.bytes > remaining) {
           current.set(text, { bytes: 0 });
           continue;
         }
+        if (result.blocks) {
+          remaining -= result.bytes;
+          message.details.blocks = result.blocks;
+          if (result.table && message.kind === 'assistant')
+            tables.set(message.id, { id: message.id, text, layout: result });
+        }
+        continue;
       }
-      current.set(text, result);
-      if (i === messages.length - 1 && !result && this.prefix) {
-        // During streaming only reuse a verified closed fence, never a stale suffix.
+      const prior = message.kind === 'assistant' && this.tables.get(message.id);
+      if (
+        prior &&
+        prior.layout.bytes <= remaining &&
+        text.startsWith(prior.text)
+      ) {
+        prior.text = text;
+        tables.set(message.id, prior);
+        message.details.blocks = tablePreview(text, prior.layout);
+        remaining -= prior.layout.bytes;
+      } else if (i === messages.length - 1 && this.prefix) {
         const prefix = this.prefix;
         if (
           prefix.bytes <= remaining &&
           text.startsWith(prefix.text) &&
           (prefix.text.endsWith('\n') || text[prefix.text.length] === '\n')
         ) {
-          const tail = text
-            .slice(prefix.text.length)
-            .replace(/^(?:\r?\n)+/, '');
-          message.details.blocks = tail
-            ? [...prefix.blocks, { kind: 'markdown', text: tail }]
-            : prefix.blocks;
+          message.details.blocks = withTail(
+            prefix.blocks,
+            text.slice(prefix.text.length),
+          );
           remaining -= prefix.bytes;
         }
       }
     }
     this.active = current;
+    this.tables = tables;
     this.pump();
   }
 
@@ -82,6 +134,11 @@ export default class Formatter {
     if (this.job) return;
     for (const [text, result] of this.active) {
       if (result) continue;
+      this.job = {
+        text,
+        table: [...this.tables.values()].find((frame) => frame.text === text),
+        timer: setTimeout(() => this.finish(), 5000),
+      };
       try {
         if (!this.worker) {
           const worker = new Worker(
@@ -100,11 +157,9 @@ export default class Formatter {
           });
           this.worker = worker;
         }
-        this.job = { text, timer: setTimeout(() => this.finish(), 5000) };
         this.worker.postMessage({ text, reset: this.resetCache });
         this.resetCache = false;
       } catch {
-        this.active.set(text, { bytes: 0 });
         this.finish();
       }
       return;
@@ -133,6 +188,23 @@ export default class Formatter {
           this.refresh();
           return;
         }
+        // A failed or unsupported parse must release any provisional rows.
+        if (job.table) {
+          this.refresh();
+          return;
+        }
+      } else if (
+        !job.stale &&
+        layout?.blocks &&
+        layout.table &&
+        job.table &&
+        this.tables.get(job.table.id) === job.table
+      ) {
+        // A burst overtook the worker. Advance only the same append-only
+        // preview, never cache a partial result as the exact new document.
+        job.table.layout = layout;
+        this.refresh();
+        return;
       }
     }
     // Skip redundant display frames when ordinary Markdown needs no layout.
@@ -143,6 +215,7 @@ export default class Formatter {
     clearTimeout(this.job?.timer);
     this.job = undefined;
     this.active.clear();
+    this.tables.clear();
     this.prefix = undefined;
     void this.worker?.terminate();
     this.worker = undefined;

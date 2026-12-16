@@ -287,6 +287,121 @@ await withScreen(async (screen) => {
 });
 
 await withScreen(async (screen) => {
+  const heading = '## Results\n\n';
+  const first = '| Name | Count |\n| --- | ---: |\n| Alpha | 123 |';
+  const second = '| Key | Value |\n| --- | --- |\n| A | 1 |';
+  const show = (text: string): MessageView =>
+    screen.show([message('reply', text)])[0]!;
+  const initial = heading + first;
+  show(initial);
+  await screen.refreshed(0);
+  const before = blocks(screen.frame[0]!);
+  assert.equal(before[1]?.kind, 'table');
+  freeze(before);
+
+  // Inspect each synchronous projection, not just the worker's settled frame.
+  const growing = initial + '\n| Be';
+  const count = screen.refreshes;
+  const pending = show(growing);
+  assert.equal(pending.text, growing);
+  assert.strictEqual(blocks(pending)[1], before[1]);
+  const complete = growing + 'ta | 456 |\n\n';
+  assert.strictEqual(blocks(show(complete))[1], before[1]);
+  // A second delta overtook the worker. It should make progress without
+  // replacing the latest text, then catch up to the finished cells.
+  await screen.refreshed(count);
+  assert.equal(screen.frame[0]!.text, complete);
+  const partial = blocks(screen.frame[0]!)[1]!;
+  assert(partial.kind === 'table');
+  assert.deepEqual(partial.rows.at(-1), ['Be', '']);
+
+  await screen.refreshed(count + 1);
+  const table = blocks(screen.frame[0]!)[1]!;
+  assert(table.kind === 'table');
+  assert.deepEqual(table.rows.at(-1), ['Beta', '456']);
+  const tail = 'Details below';
+  assert.deepEqual(blocks(show(complete + tail)), [
+    before[0],
+    table,
+    { kind: 'markdown', text: tail },
+  ]);
+  await screen.refreshed();
+  const both = complete + tail + '\n\n' + second + '\n\n';
+  assert.equal(blocks(show(both))[1]?.kind, 'table');
+  await screen.refreshed();
+  const pair = blocks(screen.frame[0]!);
+  assert.deepEqual(
+    pair.map((block) => block.kind),
+    ['heading', 'table', 'markdown', 'table'],
+  );
+  freeze(pair);
+  for (const suffix of ['A', 'A few', 'A few words']) {
+    const next = blocks(show(both + suffix));
+    assert.strictEqual(next[1], pair[1]);
+    assert.strictEqual(next[3], pair[3]);
+    assert.deepEqual(next.at(-1), { kind: 'markdown', text: suffix });
+  }
+  assert.equal(show(heading + 'Replacement').details.blocks, undefined);
+  assert.equal(blocks(pending)[1], before[1]);
+});
+
+await withScreen(async (screen) => {
+  const source =
+    'Intro λ\r\n\r\n| A | B |\r\n| --- | --- |\r\n| One | Two |\r\n';
+  screen.show([message('m', source)]);
+  await screen.refreshed(0);
+  const previous = blocks(screen.frame[0]!);
+  const next = source + '\r\nNew text';
+  const [appended] = screen.show([message('m', next)]);
+  assert.deepEqual(blocks(appended!), [
+    ...previous,
+    { kind: 'markdown', text: 'New text' },
+  ]);
+  const [other] = screen.show([message('different', next + '!')]);
+  assert.equal(other!.details.blocks, undefined);
+  const [switched] = screen.show([message('m', next + '!')], 'session-b');
+  assert.equal(switched!.details.blocks, undefined);
+  await screen.refreshed();
+  assert.notStrictEqual(blocks(screen.frame[0]!)[1], previous[1]);
+});
+
+await withScreen(async (screen) => {
+  const table = '| Name |\n| --- |\n| One |';
+  const source = table + '\n\n```text\nexample\n```';
+  const show = (suffix: string): MessageView =>
+    screen.show([message('mixed', source + suffix)])[0]!;
+  show('');
+  await screen.refreshed(0);
+  const [grid, fence] = blocks(screen.frame[0]!);
+  assert(grid?.kind === 'table' && fence?.kind === 'code');
+  assert.deepEqual(blocks(show('\nMore')), [
+    grid,
+    fence,
+    { kind: 'markdown', text: 'More' },
+  ]);
+  // A rewrite of the closing line must not revive a stale closed fence.
+  await screen.refreshed();
+  assert.equal(show('not closed').details.blocks, undefined);
+});
+
+await withScreen(async (screen) => {
+  const source = '| Name |\n| --- |\n| One |';
+  screen.show([message('m', source)]);
+  await screen.refreshed(0);
+  const unsupported = source + '\n| [link](https://example.invalid) |';
+  assert.equal(
+    blocks(screen.show([message('m', unsupported)])[0]!)[0]?.kind,
+    'table',
+  );
+  await screen.refreshed();
+  assert.equal(
+    screen.frame[0]!.details.blocks,
+    undefined,
+    'Release preview when the complete table needs Kit fallback',
+  );
+});
+
+await withScreen(async (screen) => {
   const abandoned = screen.show([message('disposed', diagram)]);
   screen.dispose();
   screen.dispose();
