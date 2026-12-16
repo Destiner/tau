@@ -2,6 +2,10 @@ mod app_menu;
 mod attachments;
 mod backend;
 mod bridge;
+#[cfg(feature = "candidate")]
+mod candidate;
+#[cfg(feature = "candidate")]
+mod candidate_check;
 mod checklist;
 mod code;
 mod composer;
@@ -651,6 +655,15 @@ impl Tau {
 }
 
 fn main() {
+    #[cfg(feature = "candidate")]
+    match candidate::startup() {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => {
+            eprintln!("Tau GPUI: {error}");
+            std::process::exit(1);
+        }
+    }
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         app_menu::install(cx);
@@ -666,7 +679,14 @@ fn main() {
             ))),
             window_min_size: Some(size(px(640.), px(420.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Tau".into()),
+                title: Some(
+                    if cfg!(feature = "candidate") {
+                        "Tau GPUI"
+                    } else {
+                        "Tau"
+                    }
+                    .into(),
+                ),
                 appears_transparent: cfg!(target_os = "macos"),
                 traffic_light_position: Some(point(px(12.), px(8.))),
             }),

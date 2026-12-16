@@ -5,6 +5,22 @@ use gpui_kit::{
 
 use crate::{Tau, bridge::Action};
 
+const APP_NAME: &str = if cfg!(feature = "candidate") {
+    "Tau GPUI"
+} else {
+    "Tau"
+};
+const HIDE_LABEL: &str = if cfg!(feature = "candidate") {
+    "Hide Tau GPUI"
+} else {
+    "Hide Tau"
+};
+const QUIT_LABEL: &str = if cfg!(feature = "candidate") {
+    "Quit Tau GPUI"
+} else {
+    "Quit Tau"
+};
+
 gpui_kit::actions!(
     tau_app_menu,
     [
@@ -70,15 +86,15 @@ impl Availability {
 
 fn menus(state: Availability, fullscreen: bool) -> Vec<Menu> {
     vec![
-        Menu::new("Tau").items([
+        Menu::new(APP_NAME).items([
             MenuItem::action("Settings…", Settings).disabled(!state.settings()),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Hide Tau", Hide).disabled(!state.active),
+            MenuItem::action(HIDE_LABEL, Hide).disabled(!state.active),
             MenuItem::action("Hide Others", HideOthers).disabled(!state.active),
             MenuItem::separator(),
-            MenuItem::action("Quit Tau", Quit).disabled(!state.active),
+            MenuItem::action(QUIT_LABEL, Quit).disabled(!state.active),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Session", NewSession).disabled(!state.new_session()),
@@ -239,6 +255,16 @@ mod tests {
     }
 
     #[test]
+    fn identity_matches_the_build() {
+        let expected = if cfg!(feature = "candidate") {
+            ("Tau GPUI", "Hide Tau GPUI", "Quit Tau GPUI")
+        } else {
+            ("Tau", "Hide Tau", "Quit Tau")
+        };
+        assert_eq!((APP_NAME, HIDE_LABEL, QUIT_LABEL), expected);
+    }
+
+    #[test]
     fn stale_or_modal_delivery_is_inert() {
         for state in [
             Availability {
@@ -323,7 +349,17 @@ mod tests {
                 .iter()
                 .map(|menu| menu.name.as_ref())
                 .collect::<Vec<_>>(),
-            ["Tau", "File", "Edit", "View", "Window"]
+            [
+                if cfg!(feature = "candidate") {
+                    "Tau GPUI"
+                } else {
+                    "Tau"
+                },
+                "File",
+                "Edit",
+                "View",
+                "Window",
+            ]
         );
         assert!(menus[0].items.iter().any(|item| matches!(item,
             MenuItem::Action { action, .. } if action.as_any().is::<Quit>())));

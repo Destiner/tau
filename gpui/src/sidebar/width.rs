@@ -15,20 +15,30 @@ pub(super) fn load() -> f32 {
     let Ok(_guard) = ACCESS.lock() else {
         return DEFAULT;
     };
-    directory_from_env()
+    directory()
         .and_then(|path| read_width(&path).ok().flatten())
         .unwrap_or(DEFAULT)
 }
 
 pub(super) fn save(width: f32) {
     let Ok(_guard) = ACCESS.lock() else { return };
-    if let Some(path) = directory_from_env() {
+    if let Some(path) = directory() {
         let _ = write_width(&path, width);
     }
 }
 
 fn normalize(width: f32) -> Option<f32> {
     width.is_finite().then(|| width.clamp(MIN, MAX).round())
+}
+
+fn directory() -> Option<PathBuf> {
+    // Activation precedes Tau::new and holds the profile lease even before the
+    // host's Runtime exists. Inherited test variables must not redirect it.
+    #[cfg(feature = "candidate")]
+    if let Some(candidate) = tau_lib::Candidate::current() {
+        return directory_in_root(candidate.root());
+    }
+    directory_from_env()
 }
 
 fn directory_from_env() -> Option<PathBuf> {
@@ -45,7 +55,11 @@ fn directory_from_env() -> Option<PathBuf> {
     {
         return None;
     }
-    let root_meta = check_directory(&root).ok()?;
+    directory_in_root(&root)
+}
+
+fn directory_in_root(root: &Path) -> Option<PathBuf> {
+    let root_meta = check_directory(root).ok()?;
     let workspace = root.join("workspace");
     // The workspace itself is created by the runtime; its data directory is private.
     let workspace_meta = fs::symlink_metadata(&workspace).ok()?;
@@ -253,6 +267,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn dedicated_root_uses_private_workspace_storage() {
+        let d = Directory::new();
+        let workspace = d.0.join("workspace");
+        fs::DirBuilder::new()
+            .mode(0o755)
+            .create(&workspace)
+            .unwrap();
+        let data = workspace.join("tau");
+        fs::DirBuilder::new().mode(0o700).create(&data).unwrap();
+        assert_eq!(directory_in_root(&d.0), Some(data.clone()));
+        write_width(&data, 320.0).unwrap();
+        assert_eq!(read_width(&data).unwrap(), Some(320.0));
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(directory_in_root(&d.0), None);
+    }
+
+    #[test]
+    fn dedicated_root_rejects_redirected_workspace() {
+        let d = Directory::new();
+        let other = Directory::new();
+        symlink(&other.0, d.0.join("workspace")).unwrap();
+        assert_eq!(directory_in_root(&d.0), None);
     }
 
     #[test]

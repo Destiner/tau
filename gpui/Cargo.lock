@@ -7909,11 +7909,13 @@ dependencies = [
  "base64 0.22.1",
  "gpui-kit",
  "image",
+ "libc",
  "resvg",
  "roxmltree",
  "serde",
  "serde_json",
  "tau",
+ "tempfile",
 ]
 
 [[package]]

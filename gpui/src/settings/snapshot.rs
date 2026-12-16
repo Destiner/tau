@@ -65,7 +65,7 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn action(&self, target: &str, verb: &'static str) -> SettingsAction {
+    pub(crate) fn action(&self, target: &str, verb: &'static str) -> SettingsAction {
         SettingsAction {
             target: target.to_owned(),
             token: self.token.clone(),

@@ -1,6 +1,6 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -410,13 +410,25 @@ pub struct Host {
 impl Host {
     pub fn start() -> Result<(Self, Receiver<View>)> {
         let (commands, rx) = bounded::<Input>(256);
-        let mut command = Command::new("bun");
+        #[cfg(feature = "candidate")]
+        let mut command = crate::candidate::controller()?;
+        #[cfg(not(feature = "candidate"))]
+        let mut command = {
+            let mut command = std::process::Command::new("bun");
+            command.current_dir(env!("CARGO_MANIFEST_DIR")).args([
+                "--no-env-file",
+                "--no-install",
+                "host.ts",
+            ]);
+            command
+        };
         command
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["--no-env-file", "--no-install", "host.ts"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(feature = "candidate")]
+        let backend = Some(Backend::new(commands.clone())?);
+        #[cfg(not(feature = "candidate"))]
         let backend = match std::env::var_os("TAU_GPUI_RUNTIME") {
             None => {
                 if let Ok(scenario) = std::env::var("TAU_GPUI_SCENARIO") {
