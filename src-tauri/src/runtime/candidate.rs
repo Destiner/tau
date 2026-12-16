@@ -1,5 +1,8 @@
 //! Real Pi, but never the production Tau profile. The application selects one
 //! fixed installation and holds one lease across controller restarts.
+mod shared_pi;
+
+use self::shared_pi::SharedPi;
 use super::{candidate_scope, candidate_workspace, Runtime};
 use crate::{pi, profile, storage};
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,8 @@ static ACTIVE: OnceLock<Candidate> = OnceLock::new();
 struct Installation {
     node: PathBuf,
     entry: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<SharedPi>,
 }
 
 pub struct Candidate {
@@ -63,6 +68,32 @@ fn regular(path: &Path, private: bool) -> Result<Vec<u8>, String> {
 }
 
 impl Installation {
+    fn sdk(&self) -> Result<PathBuf, String> {
+        Ok(self
+            .entry
+            .parent()
+            .and_then(Path::parent)
+            .ok_or(SETUP)?
+            .join("index.js"))
+    }
+
+    fn load(root: &Path) -> Result<Self, String> {
+        serde_json::from_slice(&regular(&root.join("runtime.json"), true)?)
+            .map_err(|_| SETUP.into())
+    }
+
+    fn save(&self, root: &Path, lease: &fs::File) -> Result<(), String> {
+        let mut pending = tempfile::NamedTempFile::new_in(root).map_err(|_| INVALID)?;
+        pending
+            .write_all(&serde_json::to_vec(self).map_err(|_| INVALID)?)
+            .map_err(|_| INVALID)?;
+        pending.as_file().sync_all().map_err(|_| INVALID)?;
+        pending
+            .persist(root.join("runtime.json"))
+            .map_err(|_| INVALID)?;
+        lease.sync_all().map_err(|_| INVALID.into())
+    }
+
     fn check(&self, root: &Path) -> Result<(), String> {
         for path in [&self.node, &self.entry] {
             if !path.is_absolute()
@@ -88,6 +119,13 @@ impl Installation {
         {
             return Err(SETUP.into());
         }
+        if let Some(shared) = &self.shared {
+            shared.check(root)?;
+            let sdk = self.sdk()?;
+            if !sdk.is_file() || sdk.canonicalize().map_err(|_| SETUP)? != sdk {
+                return Err(SETUP.into());
+            }
+        }
         Ok(())
     }
 }
@@ -107,14 +145,46 @@ impl Candidate {
         &self.tools.entry
     }
 
+    pub fn shared_pi(&self) -> bool {
+        self.tools.shared.is_some()
+    }
+
+    pub(crate) fn agent(&self) -> PathBuf {
+        self.tools
+            .shared
+            .as_ref()
+            .map_or_else(|| self.root.join("agent"), |s| s.agent.clone())
+    }
+
+    // Selection is explicit and possible only while the candidate is closed.
+    // Switching back never opens (or needs to repair) the shared directory.
+    pub fn select_pi(root: &Path, agent: Option<&Path>) -> Result<(), String> {
+        let lease = candidate_workspace::prepare(root)?;
+        let mut tools = Installation::load(root)?;
+        tools.shared = agent.map(|path| SharedPi::select(root, path)).transpose()?;
+        if tools.shared.is_some() {
+            tools.check(root)?;
+        }
+        tools.save(root, &lease)
+    }
+
     pub fn configure(root: &Path, node: &Path, entry: &Path) -> Result<(), String> {
-        let _lease = candidate_workspace::prepare(root)?;
+        let lease = candidate_workspace::prepare(root)?;
         if !node.is_absolute() || !entry.is_absolute() {
             return Err(SETUP.into());
         }
         let tools = Installation {
             node: node.canonicalize().map_err(|_| SETUP)?,
             entry: entry.canonicalize().map_err(|_| SETUP)?,
+            shared: if root
+                .join("runtime.json")
+                .try_exists()
+                .map_err(|_| INVALID)?
+            {
+                Installation::load(root)?.shared
+            } else {
+                None
+            },
         };
         tools.check(root)?;
         let result = Command::new(&tools.node)
@@ -132,24 +202,12 @@ impl Candidate {
         if !result.success() {
             return Err(SETUP.into());
         }
-        let path = root.join("runtime.json");
-        if path.try_exists().map_err(|_| INVALID)? {
-            regular(&path, true)?;
-        }
-        let mut pending = tempfile::NamedTempFile::new_in(root).map_err(|_| INVALID)?;
-        pending
-            .write_all(&serde_json::to_vec(&tools).map_err(|_| INVALID)?)
-            .map_err(|_| INVALID)?;
-        pending.as_file().sync_all().map_err(|_| INVALID)?;
-        pending.persist(path).map_err(|_| INVALID)?;
-        _lease.sync_all().map_err(|_| INVALID.to_owned())
+        tools.save(root, &lease)
     }
 
     pub fn activate(root: &Path, smoke: bool) -> Result<&'static Self, String> {
         let lease = candidate_workspace::prepare(root)?;
-        let tools: Installation =
-            serde_json::from_slice(&regular(&root.join("runtime.json"), true)?)
-                .map_err(|_| SETUP)?;
+        let tools = Installation::load(root)?;
         let profile = Self {
             root: root.into(),
             tools,
@@ -169,7 +227,10 @@ impl Candidate {
         }
         candidate_workspace::check(&self.root)?;
         self.tools.check(&self.root)?;
-        pi::agent_settings::validate_candidate_config(&self.root.join("agent"))
+        if !self.shared_pi() {
+            pi::agent_settings::validate_candidate_config(&self.root.join("agent"))?;
+        }
+        Ok(())
     }
 
     // A frozen child can survive an abrupt AppKit exit. Preserve the lock
@@ -223,6 +284,19 @@ impl Candidate {
         self.check()?;
         let mut command = Command::new(self.node());
         self.environment(&mut command)?;
+        if let Some(shared) = &self.tools.shared {
+            // Reuse Pi's credential stores without running CLI startup migrations.
+            // The controller and metadata reader keep their private HOME.
+            let home = shared_pi::home(&self.root)?;
+            let script = crate::pi_helper::provision_shared_pi(profile::current()?.data_dir())?;
+            command
+                .env("PI_CODING_AGENT_DIR", &shared.agent)
+                .env("HOME", home)
+                .env("USERPROFILE", home)
+                .arg(script)
+                .arg(self.tools.sdk()?);
+            return Ok(command);
+        }
         command
             .arg(self.entry())
             .arg("--agent-dir")
@@ -250,6 +324,9 @@ impl Candidate {
     }
 
     pub fn login(&self) -> Result<(), String> {
+        if self.shared_pi() {
+            return Err("Manage sign-in in your usual Pi, not Tau GPUI.".into());
+        }
         let mut command = self.pi_command()?;
         let status = command
             .current_dir(self.root.join("home"))
@@ -272,7 +349,7 @@ impl Candidate {
             "send_pi" => {
                 if matches!(
                     args["request"]["type"].as_str(),
-                    Some("switch_session" | "new_session" | "fork")
+                    Some("switch_session" | "new_session" | "fork" | "clone")
                 ) {
                     return Err("Open sessions through the Tau GPUI sidebar.".into());
                 }
@@ -342,6 +419,7 @@ mod tests {
             tools: Installation {
                 node: "/bin/sh".into(),
                 entry: "/unused".into(),
+                shared: None,
             },
             smoke: true,
         };

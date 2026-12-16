@@ -12,6 +12,8 @@ mod invoke;
 #[cfg(not(feature = "tauri-app"))]
 pub(crate) use invoke::invoke;
 
+#[cfg(all(unix, not(feature = "tauri-app")))]
+pub(crate) use registry::open_isolated_file;
 pub use registry::pi_agent_dir;
 #[cfg(feature = "tauri-app")]
 pub(crate) use registry::remote_project;

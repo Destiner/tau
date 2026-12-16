@@ -53,6 +53,12 @@ impl AgentSettingsState {
                 ) {
                     return Err(unsupported());
                 }
+                #[cfg(unix)]
+                if crate::Candidate::current().is_some_and(crate::Candidate::shared_pi)
+                    && !matches!(request, SettingsRequest::Read {})
+                {
+                    return Err(unsupported());
+                }
                 let op = begin_request(self, pi, owner, settings, &request)?;
                 let _cancel = CancelOnDrop(op.clone());
                 op.wait();
@@ -202,8 +208,15 @@ pub(super) fn prepare_command() -> SettingsResult<(Command, tempfile::TempDir)> 
     #[cfg(unix)]
     if let Some(candidate) = crate::runtime::candidate::current() {
         candidate.check().map_err(|_| unsupported())?;
-        let (mut command, cwd) =
-            prepare_candidate_command(candidate.root(), candidate.node(), candidate.entry())?;
+        let (mut command, cwd) = prepare_candidate_command(
+            candidate.root(),
+            candidate.node(),
+            candidate.entry(),
+            &candidate.agent(),
+        )?;
+        if candidate.shared_pi() {
+            command.arg("--shared-read");
+        }
         candidate
             .inherit_lease(&mut command)
             .map_err(|_| unsupported())?;
@@ -266,8 +279,8 @@ fn prepare_candidate_command(
     root: &Path,
     node: &Path,
     entry: &Path,
+    agent: &Path,
 ) -> SettingsResult<(Command, tempfile::TempDir)> {
-    let agent = root.join("agent");
     let tmp = root.join("tmp");
     let home = root.join("home");
     if !root.is_absolute()
@@ -276,7 +289,7 @@ fn prepare_candidate_command(
             .map_err(|_| unsupported())?
             .data_dir()
             != root.join("workspace/tau")
-        || [&agent, &tmp, &home]
+        || [agent, &tmp, &home]
             .iter()
             .any(|path| !path.is_dir() || !physical(path))
         || !node.is_absolute()
@@ -297,14 +310,14 @@ fn prepare_candidate_command(
         .map_err(|_| SettingsError::failed())?;
     // env_clear also drops helper_command's profile variable: restore it explicitly.
     // Arguments, working directory, pipes and process-group setup remain intact.
-    let mut command = helper_command(cwd.path(), node, entry, &agent)?;
+    let mut command = helper_command(cwd.path(), node, entry, agent)?;
     command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("TMPDIR", &tmp)
-        .env("PI_CODING_AGENT_DIR", &agent)
+        .env("PI_CODING_AGENT_DIR", agent)
         .env("PI_OFFLINE", "1")
         .env("PI_TELEMETRY", "0")
         .env("TAU_GPUI_RUNTIME", "candidate")

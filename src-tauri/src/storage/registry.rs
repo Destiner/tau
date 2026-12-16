@@ -101,7 +101,7 @@ pub(super) fn load_project_registry() -> Result<ProjectRegistry, String> {
 pub fn pi_agent_dir() -> Result<PathBuf, String> {
     #[cfg(all(unix, not(feature = "tauri-app")))]
     if let Some(candidate) = crate::Candidate::current() {
-        return Ok(candidate.root().join("agent"));
+        return Ok(candidate.agent());
     }
     if !crate::host_process::SUPPORTED {
         return Ok(profile::current()?.data_dir().join("pi"));
@@ -185,7 +185,7 @@ pub(crate) fn validate_isolated_path(root: &Path, path: &Path) -> Result<(), Str
 /// Existing files must not alias another profile through a hardlink. Open every
 /// component without following links and inspect the descriptor, not a prior stat.
 #[cfg(not(feature = "tauri-app"))]
-pub(super) fn open_isolated_file(path: &Path) -> Result<Option<fs::File>, String> {
+pub(crate) fn open_isolated_file(path: &Path) -> Result<Option<fs::File>, String> {
     open_isolated_entry(path, false, false)
 }
 
