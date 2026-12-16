@@ -14,6 +14,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
+import sharedFixture from './shared-smoke';
+
 const poison = 'tau-candidate-poison-do-not-load';
 const stages = new Set([
   'setup',
@@ -21,6 +23,8 @@ const stages = new Set([
   'activate',
   'runtime',
   'settings',
+  'candidate-shared-settings',
+  'shared-profile-preserved',
   'candidate-shortlist-saved',
   'candidate-shortlist-restored',
   'candidate-shortlist-closed',
@@ -71,21 +75,24 @@ async function snapshot(directory: string): Promise<string> {
 
 async function smoke(): Promise<void> {
   const [app, pi, option] = process.argv.slice(2);
+  const shared = option === '--shared';
   const crash = option === '--crash';
   const busy = option === '--busy';
   const window = crash || busy || option === '--window';
-  const mode = crash
-    ? '--crash-test'
-    : busy
-      ? '--busy-test'
-      : window
-        ? '--window-test'
-        : '--self-test';
+  const mode = shared
+    ? '--shared-test'
+    : crash
+      ? '--crash-test'
+      : busy
+        ? '--busy-test'
+        : window
+          ? '--window-test'
+          : '--self-test';
   let canRemove = true;
   let release: (() => void) | undefined;
   let children: number[] = [];
   assert(
-    process.argv.length === (window ? 5 : 4) && app && pi,
+    process.argv.length === (window || shared ? 5 : 4) && app && pi,
     'Invalid arguments',
   );
   assert(isAbsolute(app) && isAbsolute(pi), 'Absolute arguments required');
@@ -112,7 +119,12 @@ async function smoke(): Promise<void> {
   let requests = 0;
   let replied = 0;
   let modelFailed = false;
+  const fixture = shared ? sharedFixture(poison) : undefined;
   const server = createServer((request, response) => {
+    if (fixture) {
+      fixture.handle(request, response);
+      return;
+    }
     void (async (): Promise<void> => {
       requests++;
       assert.equal(requests, 1, 'Model replay rejected');
@@ -249,6 +261,7 @@ async function smoke(): Promise<void> {
       XDG_CACHE_HOME: cache,
       TAU_GPUI_RUNTIME: 'isolated',
       TAU_GPUI_LOOPBACK: '1',
+      TAU_GPUI_SHARED_PI: '1',
       TAU_GPUI_ATTACHMENT_PROBE: '1',
       TAU_GPUI_TEST_ROOT: poisoned,
       TAU_GPUI_SCENARIO: poison,
@@ -345,11 +358,14 @@ async function smoke(): Promise<void> {
         const steps = window
           ? ['frame', 'project', 'focused', 'edited', 'drained']
           : [
-              'candidate-shortlist-saved',
+              shared
+                ? 'candidate-shared-settings'
+                : 'candidate-shortlist-saved',
               'candidate-restored',
               'candidate-shortlist-restored',
               'complete',
             ];
+        if (shared) steps.push('shared-profile-preserved');
         if (busy)
           steps.push('sent', 'streaming', 'confirming', 'cancelled', 'idle');
         if (code === 0 && signal === null && steps.every((s) => seen.has(s)))
@@ -400,6 +416,8 @@ async function smoke(): Promise<void> {
           !record.uncertain.length,
         'Expected a saved draft',
       );
+    } else if (fixture) {
+      fixture.verify();
     } else {
       assert(
         !modelFailed && requests === 1 && replied === 1,

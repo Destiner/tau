@@ -16,7 +16,7 @@ const REPLY: &str = "candidate reply";
 const DRAFT: &str = "candidate saved draft";
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run(shared: bool) -> Result<()> {
     let (mut host, frames) = Host::start().map_err(|_| anyhow!("candidate-start"))?;
     let mut view = wait(&mut host, &frames, "candidate-choice", |view| {
         view.ready && view.workspace.mode == "choose" && !view.workspace.busy
@@ -80,6 +80,11 @@ pub(crate) fn run() -> Result<()> {
         }),
         "candidate-shortlist-initial"
     );
+    if shared {
+        ensure!(shared_settings(&view), "candidate-shared-settings");
+    }
+    let initial_settings = view.settings.clone();
+    let initial_draft = view.draft.clone();
     let active_model = view.model.clone();
     send(
         &mut host,
@@ -91,26 +96,35 @@ pub(crate) fn run() -> Result<()> {
         &view,
         "candidate-shortlist-add",
     )?;
-    view = wait(&mut host, &frames, "candidate-shortlist-saved", |view| {
-        view.settings.open
-            && !view.settings.loading
-            && !view.settings.pending
-            && !view.settings.dirty
-            && shortlist(view)
-    })?;
-    ensure!(
-        view.settings.error.is_empty()
-            && view.settings.capability_errors.models.is_empty()
-            && view
-                .settings
-                .operations
-                .get("models")
-                .is_some_and(|operation| {
-                    !operation.pending && !operation.uncertain && operation.error.is_empty()
-                })
-            && view.model == active_model,
-        "candidate-shortlist-saved"
-    );
+    if shared {
+        view = wait(&mut host, &frames, "candidate-shared-settings", |view| {
+            shared_settings(view)
+                && same_models(&view.settings, &initial_settings)
+                && view.draft == initial_draft
+                && view.model == active_model
+        })?;
+    } else {
+        view = wait(&mut host, &frames, "candidate-shortlist-saved", |view| {
+            view.settings.open
+                && !view.settings.loading
+                && !view.settings.pending
+                && !view.settings.dirty
+                && shortlist(view)
+        })?;
+        ensure!(
+            view.settings.error.is_empty()
+                && view.settings.capability_errors.models.is_empty()
+                && view
+                    .settings
+                    .operations
+                    .get("models")
+                    .is_some_and(|operation| {
+                        !operation.pending && !operation.uncertain && operation.error.is_empty()
+                    })
+                && view.model == active_model,
+            "candidate-shortlist-saved"
+        );
+    }
     send(
         &mut host,
         Action::Settings(view.settings.action(&view.target, "escape")),
@@ -132,11 +146,11 @@ pub(crate) fn run() -> Result<()> {
     };
     send(&mut host, action, &view, "candidate-submit")?;
     view = wait(&mut host, &frames, "candidate-reply", |view| {
-        live(view) && history(view) && view.draft.is_empty()
+        live(view) && history(view, shared) && view.draft.is_empty()
     })?;
     edit(&mut host, &view, DRAFT, "candidate-draft")?;
     wait(&mut host, &frames, "candidate-saved", |view| {
-        live(view) && history(view) && view.draft == DRAFT
+        live(view) && history(view, shared) && view.draft == DRAFT
     })?;
     finish(&mut host, "candidate-finish")?;
     drop(host);
@@ -144,7 +158,7 @@ pub(crate) fn run() -> Result<()> {
 
     let (mut host, frames) = Host::start().map_err(|_| anyhow!("candidate-restart"))?;
     let mut view = wait(&mut host, &frames, "candidate-restored", |view| {
-        live(view) && history(view) && view.draft == DRAFT
+        live(view) && history(view, shared) && view.draft == DRAFT
     })?;
     ensure!(
         view.projects.len() == 1 && view.projects[0].name == "Sample",
@@ -164,8 +178,11 @@ pub(crate) fn run() -> Result<()> {
             && (!view.settings.version.is_empty() || !view.settings.error.is_empty())
     })?;
     ensure!(
-        shortlist(&view)
-            && !view.settings.dirty
+        (if shared {
+            shared_settings(&view) && same_models(&view.settings, &initial_settings)
+        } else {
+            shortlist(&view)
+        }) && !view.settings.dirty
             && view.settings.error.is_empty()
             && view.settings.capability_errors.models.is_empty()
             && view.model == active_model,
@@ -178,11 +195,79 @@ pub(crate) fn run() -> Result<()> {
         "candidate-shortlist-reclose",
     )?;
     wait(&mut host, &frames, "candidate-shortlist-closed", |view| {
-        live(view) && !view.settings.open && history(view) && view.draft == DRAFT
+        live(view) && !view.settings.open && history(view, shared) && view.draft == DRAFT
     })?;
     finish(&mut host, "candidate-refinish")?;
     drop(host);
     Ok(())
+}
+
+fn shared_settings(view: &View) -> bool {
+    view.settings.open
+        && view.settings.native
+        && view.settings.shared_pi
+        && view.settings.models_locked
+        && !view.settings.loading
+        && !view.settings.pending
+        && !view.settings.dirty
+        && !view.settings.can_save
+        && view.settings.error.is_empty()
+        && view.settings.capability_errors.models.is_empty()
+        && view.settings.capability_errors.mcps.is_empty()
+        && !view.settings.operations.contains_key("models")
+        && view
+            .settings
+            .models
+            .iter()
+            .chain(&view.settings.shortlist)
+            .all(|model| !model.can_move_up && !model.can_move_down)
+        && matches!(
+            view.settings.shortlist.as_slice(),
+            [model] if model.id == "tau-replay/tau-live" && model.known && model.selected
+        )
+        && view.settings.capability_errors.providers.is_empty()
+        && view.settings.providers.iter().any(|provider| {
+            provider.id == "tau-replay"
+                && provider.configured
+                && provider.status == "apiKey"
+                && !provider.can_login
+                && !provider.can_logout
+        })
+        && view.settings.servers.len() == 2
+        && view.settings.servers.iter().all(|server| {
+            !server.can_toggle
+                && !server.can_login
+                && !server.can_logout
+                && match server.id.as_str() {
+                    "trial" => {
+                        server.enabled && server.auth == "oauth" && server.status == "stored"
+                    }
+                    "disabled" => !server.enabled,
+                    _ => false,
+                }
+        })
+}
+
+fn same_models(
+    left: &crate::settings::SettingsView,
+    right: &crate::settings::SettingsView,
+) -> bool {
+    left.models.len() == right.models.len()
+        && left.shortlist.len() == right.shortlist.len()
+        && left
+            .models
+            .iter()
+            .chain(&left.shortlist)
+            .zip(right.models.iter().chain(&right.shortlist))
+            .all(|(left, right)| {
+                left.id == right.id
+                    && left.name == right.name
+                    && left.provider == right.provider
+                    && left.selected == right.selected
+                    && left.known == right.known
+                    && left.can_move_up == right.can_move_up
+                    && left.can_move_down == right.can_move_down
+            })
 }
 
 fn shortlist(view: &View) -> bool {
@@ -212,7 +297,18 @@ fn live(view: &View) -> bool {
         && view.prompt.is_none()
 }
 
-fn history(view: &View) -> bool {
+fn history(view: &View, shared: bool) -> bool {
+    if shared {
+        return matches!(
+            view.messages.as_slice(),
+            [user, activity @ .., assistant]
+                if user.kind == "user"
+                    && user.text == PROMPT
+                    && assistant.kind == "assistant"
+                    && assistant.text == REPLY
+                    && activity.iter().all(|message| message.kind == "tool")
+        );
+    }
     matches!(
         view.messages.as_slice(),
         [user, assistant]
