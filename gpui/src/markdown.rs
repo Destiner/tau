@@ -15,12 +15,16 @@ use crate::{
 
 mod table;
 
+fn has_image(text: &str) -> bool {
+    text.contains("![") && (text.contains("](") || text.contains("][") || text.contains("]:"))
+}
+
 // Only a routing hint. Let Kit parse the whole document, including nested
 // blocks, reference definitions and incomplete fences during streaming.
 fn needs_markdown(text: &str) -> bool {
     // Leave image references readable without requesting local or remote
     // assets. Avoid mistaking ordinary Rust macros like vec![1] for images.
-    if text.contains("![") && (text.contains("](") || text.contains("][") || text.contains("]:")) {
+    if has_image(text) {
         return false;
     }
     text.contains('`')
@@ -179,6 +183,77 @@ pub type Mark = (std::ops::Range<usize>, HighlightStyle);
 
 pub fn rich_text(id: &str, text: &str, theme: Theme) -> impl IntoElement {
     marked_text(id, text, theme, false, &[])
+}
+
+// Kit hardcodes the weight of strong spans. Remove only parsed delimiters
+// from the expanded thought, never literal asterisks in code or the source.
+fn thinking_source(text: &str) -> Option<String> {
+    use markdown::{ParseOptions, mdast::Node};
+
+    if !text.contains("**") && !text.contains("__") {
+        return None;
+    }
+    // Match Kit's fallback for markdown-rs parser panics.
+    let root = std::panic::catch_unwind(|| {
+        let mut options = ParseOptions::gfm();
+        options.constructs.html_flow = false;
+        options.constructs.html_text = false;
+        options.constructs.math_flow = true;
+        options.constructs.math_text = true;
+        markdown::to_mdast(text, &options)
+    })
+    .ok()?
+    .ok()?;
+    let mut markers = Vec::new();
+    let mut pending = vec![&root];
+    while let Some(node) = pending.pop() {
+        if let Node::Strong(strong) = node {
+            let pos = strong.position.as_ref()?;
+            markers.extend([pos.start.offset, pos.end.offset - 2]);
+        }
+        if let Some(children) = node.children() {
+            pending.extend(children);
+        }
+    }
+    if markers.is_empty() {
+        return None;
+    }
+    markers.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for start in markers {
+        out.push_str(text.get(from..start)?);
+        from = start + 2;
+    }
+    out.push_str(text.get(from..)?);
+    Some(out)
+}
+
+pub fn thinking_text(
+    id: &str,
+    text: &str,
+    theme: Theme,
+    window: &mut Window,
+    cx: &mut Context<Tau>,
+) -> AnyElement {
+    let cache = window.use_keyed_state(format!("thought:{id}"), cx, |_, _| {
+        (text.to_owned(), thinking_source(text))
+    });
+    if cache.read(cx).0 != text {
+        cache.update(cx, |entry, _| {
+            *entry = (text.to_owned(), thinking_source(text))
+        });
+    }
+    let display = cache.read(cx).1.as_deref().unwrap_or(text);
+    if has_image(display) {
+        return div()
+            .text_size(theme.prose_size)
+            .child(rich_text(id, display, theme))
+            .into_any_element();
+    }
+    markdown_view(id, display, false, theme, 6.)
+        .line_height(px(18.))
+        .into_any_element()
 }
 
 pub fn fragment(id: &str, text: &str, user: bool, theme: Theme) -> AnyElement {
@@ -397,6 +472,15 @@ impl Tau {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_keeps_paragraphs_and_inline_formatting_without_bold() {
+        assert_eq!(
+            thinking_source("**First step**\n\n__Check `**literal**` and *emphasis*__").as_deref(),
+            Some("First step\n\nCheck `**literal**` and *emphasis*")
+        );
+        assert_eq!(thinking_source("```\n**literal**\n```"), None);
+    }
 
     #[test]
     fn ordinary_messages_keep_the_exact_paragraph_copy_path() {

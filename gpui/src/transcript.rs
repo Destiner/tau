@@ -60,7 +60,8 @@ fn activity_details(
     id: &str,
     message: &Message,
     theme: Theme,
-    window: &Window,
+    window: &mut Window,
+    cx: &mut Context<Tau>,
 ) -> impl IntoElement {
     let details = &message.details;
     let mut prose_theme = theme;
@@ -102,6 +103,14 @@ fn activity_details(
                 );
             }
         }
+    } else if message.kind == "thinking" {
+        body = body.child(crate::markdown::thinking_text(
+            id,
+            &message.text,
+            prose_theme,
+            window,
+            cx,
+        ));
     } else {
         if !details.prompt.is_empty() {
             body = body.child(
@@ -122,9 +131,7 @@ fn activity_details(
                 .flex()
                 .flex_col()
                 .gap(px(3.))
-                .when(message.kind == "skill", |d| {
-                    d.child(detail_label("Instructions", theme))
-                })
+                .child(detail_label("Instructions", theme))
                 .child(rich_text(id, &message.text, prose_theme)),
         );
     }
@@ -139,7 +146,7 @@ fn activity_details(
         .pl(px(10.))
         .border_l_1()
         .border_color(theme.border)
-        .when(message.kind == "tool", |d| {
+        .when(matches!(message.kind.as_str(), "tool" | "thinking"), |d| {
             d.max_h(px(520.).min(window.viewport_size().height * 0.65))
                 .overflow_y_scroll()
         })
@@ -309,7 +316,7 @@ fn activity(
             cx.notify();
         }));
     div().flex().flex_col().child(header).when(expanded, |row| {
-        row.child(activity_details(id, message, theme, window))
+        row.child(activity_details(id, message, theme, window, cx))
     })
 }
 
