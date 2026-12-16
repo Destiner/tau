@@ -13,16 +13,27 @@ git clone --depth 1 --branch spike/gpui-kit-1 https://github.com/Destiner/tau.gi
   bash "$HOME/tau-gpui-build/gpui/mac/install.sh"
 ```
 
-For an existing build checkout, stay on `spike/gpui-kit-1` and update with:
+The [installer](install.sh) builds and verifies an ad-hoc signed app at `~/Applications/Tau GPUI.app`. It does not install a private Pi or require login/setup switches. This is not a Developer ID signed or notarized release; do not disable Gatekeeper.
+
+## Update an existing build
+
+1. Finish active work, save important unsent text, and quit Tau GPUI with **⌘Q**. Keep regular Tau closed.
+2. In Finder, move **only** `~/Applications/Tau GPUI.app` to a backup folder. The installer refuses to overwrite it. Leave all profiles, tools, and the build checkout in place.
+3. From Terminal, update the existing checkout and launch the verified app:
 
 ```sh
-git -C "$HOME/tau-gpui-build" pull --ff-only &&
-  bash "$HOME/tau-gpui-build/gpui/mac/install.sh"
+(
+  set -e
+  cd "$HOME/tau-gpui-build"
+  test "$(git branch --show-current)" = spike/gpui-kit-1
+  git pull --ff-only
+  git rev-parse --short HEAD
+  bash gpui/mac/install.sh
+  open "$HOME/Applications/Tau GPUI.app"
+)
 ```
 
-If `~/Applications/Tau GPUI.app` already exists, quit it and manually move **only that app** aside before installing. Leave older `Tau GPUI` profiles, `Tau GPUI Tools` folders and their checkouts alone: they are unused, not migrated or deleted.
-
-The [installer](install.sh) builds and verifies an ad-hoc signed app at `~/Applications/Tau GPUI.app`. It does not install a private Pi or require login/setup switches. This is not a Developer ID signed or notarized release; do not disable Gatekeeper.
+Keep the printed revision for feedback. To roll back, quit the new app, move it aside, then return the previous app to `~/Applications`. This rolls back the executable, not changes to projects, sessions, or Pi settings.
 
 ## Use
 
