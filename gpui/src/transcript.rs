@@ -632,7 +632,8 @@ impl Tau {
                     .child(self.question(prompt, theme, window, cx)),
             );
         }
-        content
+        // The transient divider's 16px margins replace the usual end inset.
+        content.when(!self.view.compacting, |col| col.pb(px(30.)))
     }
 
     pub fn transcript(
@@ -658,7 +659,7 @@ impl Tau {
             let rows = list(state.clone(), move |index, window, cx| {
                 view.update(cx, |this, cx| {
                     let item = if index == this.view.messages.len() {
-                        this.tail(column().pb(px(30.)), theme, window, cx)
+                        this.tail(column(), theme, window, cx)
                     } else {
                         column()
                             .when(index == 0, |col| col.pt(top))
@@ -672,7 +673,7 @@ impl Tau {
                 .find_list_content(div().flex_1().min_h_0().child(rows), state)
                 .id("transcript");
         }
-        let mut content = column().pt(self.transcript_inset()).pb(px(30.));
+        let mut content = column().pt(self.transcript_inset());
         for index in 0..self.view.messages.len() {
             content = content.child(self.message_row(index, theme, window, cx));
         }

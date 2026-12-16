@@ -126,27 +126,45 @@ export default async function checkWorkflows(
     await expect('id:palette', null);
   });
 
-  await withWindow('saved-session-compaction', async ({ run, expect }) => {
-    await expect('id:composer', { focused: true });
-    await run('type Compact this fixture');
-    await run('key enter');
-    await expect('id:compacting');
-    await expect('id:stop', { disabled: true });
-    await run('type Miss the compaction start');
-    await run('key f8');
-    await expect('id:compacting', null);
-    await expect('id:load-history', { label: 'Load Earlier Messages' });
-    await run('key secondary-k');
-    await expect('id:search', { focused: true });
-    await run('type Load Earlier');
-    // Both the transcript divider and its matching command are present.
-    assert.equal(
-      (await run('find role:button label:"Load Earlier Messages"')).length,
-      2,
-    );
-    await run('key escape');
-    await expect('id:composer', { value: 'Miss the compaction start' });
-  });
+  await withWindow(
+    'saved-session-compaction',
+    async ({ run, expect, until }) => {
+      await expect('id:composer', { focused: true });
+      await run('type Compact this fixture');
+      await run('key enter');
+      await expect('id:compacting');
+      await expect('id:stop', { disabled: true });
+      // Make the short fixture scroll so the end inset is measurable.
+      await run('resize 640 420');
+      for (let i = 0; i < 8; i++) await run('key shift-enter');
+      await until(async () => {
+        const [row] = await run('find id:compacting');
+        const [viewport] = await run('find id:transcript-viewport');
+        if (!row || !viewport) return false;
+        const bottom = viewport.bounds.y + viewport.bounds.height;
+        return (
+          row.bounds.height === 54 &&
+          Math.abs(bottom - row.bounds.y - row.bounds.height) <= 1
+        );
+      }, 'compacting divider ends at the viewport edge');
+      await run('key secondary-a');
+      await run('resize 1100 740');
+      await run('type Miss the compaction start');
+      await run('key f8');
+      await expect('id:compacting', null);
+      await expect('id:load-history', { label: 'Load Earlier Messages' });
+      await run('key secondary-k');
+      await expect('id:search', { focused: true });
+      await run('type Load Earlier');
+      // Both the transcript divider and its matching command are present.
+      assert.equal(
+        (await run('find role:button label:"Load Earlier Messages"')).length,
+        2,
+      );
+      await run('key escape');
+      await expect('id:composer', { value: 'Miss the compaction start' });
+    },
+  );
 
   await withWindow('saved-session-history', async ({ run, expect }) => {
     await expect('id:composer', { focused: true });
