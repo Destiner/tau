@@ -391,6 +391,8 @@ impl Tau {
                     "Steering"
                 };
                 let position = bounds.origin + ui.rail.offset() - point(px(0.), px(5.));
+                let mut preview_theme = theme;
+                preview_theme.prose_size = px(11.);
                 row = row.child(
                     deferred(
                         anchored()
@@ -423,7 +425,11 @@ impl Tau {
                                             .text_size(px(10.))
                                             .child(kind),
                                     )
-                                    .child(text.clone()),
+                                    .child(crate::markdown::rich_text(
+                                        &format!("queue:{}:{index}", view.target),
+                                        text,
+                                        preview_theme,
+                                    )),
                             ),
                     )
                     .with_priority(1),
