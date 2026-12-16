@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   mkdir,
@@ -21,6 +21,14 @@ const stages = new Set([
   'activate',
   'runtime',
   'settings',
+  'candidate-shortlist-saved',
+  'candidate-shortlist-restored',
+  'candidate-shortlist-closed',
+  'sent',
+  'streaming',
+  'confirming',
+  'cancelled',
+  'idle',
   'models',
   'prompt',
   'reply',
@@ -63,7 +71,19 @@ async function snapshot(directory: string): Promise<string> {
 
 async function smoke(): Promise<void> {
   const [app, pi, option] = process.argv.slice(2);
-  const window = option === '--window';
+  const crash = option === '--crash';
+  const busy = option === '--busy';
+  const window = crash || busy || option === '--window';
+  const mode = crash
+    ? '--crash-test'
+    : busy
+      ? '--busy-test'
+      : window
+        ? '--window-test'
+        : '--self-test';
+  let canRemove = true;
+  let release: (() => void) | undefined;
+  let children: number[] = [];
   assert(
     process.argv.length === (window ? 5 : 4) && app && pi,
     'Invalid arguments',
@@ -162,6 +182,10 @@ async function smoke(): Promise<void> {
       };
       delta({ role: 'assistant', content: '' });
       delta({ content: 'candidate reply' });
+      if (busy)
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
       delta({}, 'stop');
       response.end('data: [DONE]\n\n');
       replied++;
@@ -224,6 +248,8 @@ async function smoke(): Promise<void> {
       XDG_DATA_HOME: data,
       XDG_CACHE_HOME: cache,
       TAU_GPUI_RUNTIME: 'isolated',
+      TAU_GPUI_LOOPBACK: '1',
+      TAU_GPUI_ATTACHMENT_PROBE: '1',
       TAU_GPUI_TEST_ROOT: poisoned,
       TAU_GPUI_SCENARIO: poison,
       TAU_PI_PATH: join(poisoned, 'no-pi'),
@@ -235,14 +261,10 @@ async function smoke(): Promise<void> {
       LANG: 'en_US.UTF-8',
     };
     await new Promise<void>((accept, reject) => {
+      canRemove = false;
       const child = spawn(
         join(app, 'Contents', 'MacOS', 'TauGPUI'),
-        [
-          window ? '--window-test' : '--self-test',
-          node,
-          pi,
-          String(address.port),
-        ],
+        [mode, node, pi, String(address.port)],
         {
           cwd,
           env,
@@ -251,6 +273,12 @@ async function smoke(): Promise<void> {
           killSignal: 'SIGKILL',
         },
       );
+      const deadline = setTimeout(() => {
+        child.kill('SIGKILL');
+        child.stderr?.destroy();
+        reject(new Error('Candidate did not close'));
+      }, 65_000);
+      let killed = false;
       let pending = '';
       let dropping = false;
       const seen = new Set<string>();
@@ -263,6 +291,31 @@ async function smoke(): Promise<void> {
               : '';
             if (!dropping && stages.has(stage) && !seen.has(stage)) {
               seen.add(stage);
+              if (busy && stage === 'cancelled') release?.();
+              if (crash && stage === 'focused' && child.pid) {
+                try {
+                  children = execFileSync(
+                    '/usr/bin/pgrep',
+                    ['-P', String(child.pid)],
+                    {
+                      encoding: 'utf8',
+                      timeout: 2000,
+                      stdio: ['ignore', 'pipe', 'ignore'],
+                    },
+                  )
+                    .trim()
+                    .split(/\s+/)
+                    .map(Number);
+                  // Only signal the handle we own. Never signal discovered processes.
+                  if (
+                    children.length >= 2 &&
+                    children.every((n) => Number.isInteger(n) && n > 1)
+                  )
+                    killed = child.kill('SIGKILL');
+                } catch {
+                  child.kill('SIGKILL');
+                }
+              }
               console.log(`candidate: ${stage}`);
             }
             pending = '';
@@ -277,16 +330,56 @@ async function smoke(): Promise<void> {
       });
       child.once('error', () => reject(new Error('Candidate launch failed')));
       child.once('close', (code, signal) => {
+        clearTimeout(deadline);
+        if (crash) {
+          if (
+            killed &&
+            signal === 'SIGKILL' &&
+            children.length >= 2 &&
+            seen.has('focused')
+          )
+            accept();
+          else reject(new Error('Abrupt exit not verified'));
+          return;
+        }
         const steps = window
           ? ['frame', 'project', 'focused', 'edited', 'drained']
-          : ['complete'];
+          : [
+              'candidate-shortlist-saved',
+              'candidate-restored',
+              'candidate-shortlist-restored',
+              'complete',
+            ];
+        if (busy)
+          steps.push('sent', 'streaming', 'confirming', 'cancelled', 'idle');
         if (code === 0 && signal === null && steps.every((s) => seen.has(s)))
           accept();
         else reject(new Error('Candidate self-test failed'));
       });
     });
-    if (window) {
-      assert(!requests, 'Unexpected model call');
+    if (crash) {
+      const until = Date.now() + 10_000;
+      while (children.length && Date.now() < until) {
+        children = children.filter((pid) => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch (error) {
+            return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+          }
+        });
+        if (children.length)
+          await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert(!requests && !children.length, 'Direct children did not exit');
+      console.log('candidate: direct children exited after SIGKILL');
+    } else if (window) {
+      if (busy)
+        assert(
+          !modelFailed && requests === 1 && replied === 1,
+          'Busy model check failed',
+        );
+      else assert(!requests, 'Unexpected model call');
       const profiles = (await readdir(temporary)).filter((name) =>
         name.startsWith('Tau GPUI smoke '),
       );
@@ -313,14 +406,16 @@ async function smoke(): Promise<void> {
         'Candidate model check failed',
       );
     }
+    canRemove = true;
     assert(
       (await snapshot(poisoned)) === before,
       'Poisoned profile was modified',
     );
   } finally {
+    release?.();
     server.closeAllConnections();
     await new Promise<void>((accept) => server.close(() => accept()));
-    await rm(root, { recursive: true, force: true });
+    if (canRemove) await rm(root, { recursive: true, force: true });
   }
 }
 

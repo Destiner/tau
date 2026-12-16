@@ -225,7 +225,11 @@ impl Tau {
         mac_quit::observe(window, cx);
         this.launch(window, cx);
         #[cfg(feature = "candidate")]
-        candidate_window::attach(window, cx);
+        {
+            cx.activate(true);
+            window.activate_window();
+            candidate_window::attach(window, cx);
+        }
         this
     }
 

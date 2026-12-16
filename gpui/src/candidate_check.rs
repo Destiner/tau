@@ -71,6 +71,46 @@ pub(crate) fn run() -> Result<()> {
             && !view.settings.sandbox_controls,
         "candidate-settings"
     );
+    ensure!(
+        matches!(
+            view.settings.shortlist.as_slice(),
+            [model] if model.id == "tau-replay/tau-live" && model.selected
+        ) && view.settings.models.iter().any(|model| {
+            model.id == "tau-replay/tau-alternate" && model.known && !model.selected
+        }),
+        "candidate-shortlist-initial"
+    );
+    let active_model = view.model.clone();
+    send(
+        &mut host,
+        Action::Settings(
+            view.settings
+                .action(&view.target, "model-toggle")
+                .item("tau-replay/tau-alternate"),
+        ),
+        &view,
+        "candidate-shortlist-add",
+    )?;
+    view = wait(&mut host, &frames, "candidate-shortlist-saved", |view| {
+        view.settings.open
+            && !view.settings.loading
+            && !view.settings.pending
+            && !view.settings.dirty
+            && shortlist(view)
+    })?;
+    ensure!(
+        view.settings.error.is_empty()
+            && view.settings.capability_errors.models.is_empty()
+            && view
+                .settings
+                .operations
+                .get("models")
+                .is_some_and(|operation| {
+                    !operation.pending && !operation.uncertain && operation.error.is_empty()
+                })
+            && view.model == active_model,
+        "candidate-shortlist-saved"
+    );
     send(
         &mut host,
         Action::Settings(view.settings.action(&view.target, "escape")),
@@ -103,16 +143,57 @@ pub(crate) fn run() -> Result<()> {
     drop(frames);
 
     let (mut host, frames) = Host::start().map_err(|_| anyhow!("candidate-restart"))?;
-    let view = wait(&mut host, &frames, "candidate-restored", |view| {
+    let mut view = wait(&mut host, &frames, "candidate-restored", |view| {
         live(view) && history(view) && view.draft == DRAFT
     })?;
     ensure!(
         view.projects.len() == 1 && view.projects[0].name == "Sample",
         "candidate-restored"
     );
+    send(
+        &mut host,
+        Action::Settings(view.settings.action(&view.target, "open")),
+        &view,
+        "candidate-shortlist-reopen",
+    )?;
+    view = wait(&mut host, &frames, "candidate-shortlist-restored", |view| {
+        view.settings.open
+            && view.settings.native
+            && !view.settings.loading
+            && !view.settings.pending
+            && (!view.settings.version.is_empty() || !view.settings.error.is_empty())
+    })?;
+    ensure!(
+        shortlist(&view)
+            && !view.settings.dirty
+            && view.settings.error.is_empty()
+            && view.settings.capability_errors.models.is_empty()
+            && view.model == active_model,
+        "candidate-shortlist-restored"
+    );
+    send(
+        &mut host,
+        Action::Settings(view.settings.action(&view.target, "escape")),
+        &view,
+        "candidate-shortlist-reclose",
+    )?;
+    wait(&mut host, &frames, "candidate-shortlist-closed", |view| {
+        live(view) && !view.settings.open && history(view) && view.draft == DRAFT
+    })?;
     finish(&mut host, "candidate-refinish")?;
     drop(host);
     Ok(())
+}
+
+fn shortlist(view: &View) -> bool {
+    matches!(
+        view.settings.shortlist.as_slice(),
+        [first, second]
+            if first.id == "tau-replay/tau-live"
+                && second.id == "tau-replay/tau-alternate"
+                && first.selected
+                && second.selected
+    )
 }
 
 fn live(view: &View) -> bool {

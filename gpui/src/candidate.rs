@@ -35,11 +35,17 @@ fn root() -> Result<PathBuf> {
         "Cannot locate the home folder."
     );
     let home = unsafe { CStr::from_ptr((*result).pw_dir) };
-    let path =
-        Path::new(OsStr::from_bytes(home.to_bytes())).join("Library/Application Support/Tau GPUI");
+    let mut path = PathBuf::from(OsStr::from_bytes(home.to_bytes()));
     ensure!(path.is_absolute(), "Invalid home folder.");
-    if !path.try_exists()? {
-        fs::DirBuilder::new().mode(0o700).create(&path)?;
+    for name in ["Library", "Application Support", "Tau GPUI"] {
+        path.push(name);
+        if !path.try_exists()? {
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+        }
+        ensure!(
+            path.is_dir() && path.canonicalize()?.as_os_str() == path.as_os_str(),
+            "Unsafe application folder."
+        );
     }
     Ok(path)
 }
@@ -59,6 +65,7 @@ pub(crate) fn controller() -> Result<Command> {
         .environment(&mut command)
         .map_err(anyhow::Error::msg)?;
     command
+        .env("TAU_GPUI_TEST_ROOT", profile.root())
         .current_dir(&resources)
         .args(["--no-env-file", "--no-install", "host.js"]);
     Ok(command)
@@ -71,17 +78,27 @@ pub(crate) fn startup() -> Result<bool> {
     }
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
-        [flag, node, entry, port] if flag == "--self-test" || flag == "--window-test" => {
+        [flag, node, entry, port]
+            if matches!(
+                flag.to_str(),
+                Some("--self-test" | "--window-test" | "--busy-test" | "--crash-test")
+            ) =>
+        {
             let port = port
                 .to_str()
                 .and_then(|s| s.parse::<u16>().ok())
                 .filter(|p| *p > 1023)
                 .context("Invalid test endpoint")?;
             let temporary = fixture(node.as_ref(), entry.as_ref(), port)?;
-            if flag == "--window-test" {
+            if flag != "--self-test" {
                 // The parent checks the journal after AppKit exits, then removes its private TMPDIR.
                 let _ = temporary.keep();
-                crate::candidate_window::enable();
+                use crate::candidate_window::Probe;
+                crate::candidate_window::enable(match flag.to_str() {
+                    Some("--busy-test") => Probe::Busy,
+                    Some("--crash-test") => Probe::Crash,
+                    _ => Probe::Idle,
+                });
                 return Ok(true);
             }
             eprintln!("candidate: runtime");
@@ -97,7 +114,10 @@ pub(crate) fn startup() -> Result<bool> {
         }
         [flag] if flag == "--login" => {
             let profile = Candidate::activate(&root()?, false).map_err(anyhow::Error::msg)?;
-            println!("Tau GPUI only: use /login and /model in Pi, then exit with Ctrl+D.");
+            println!(
+                "Tau GPUI only: /login, then /model. Highlight a model and press Ctrl+S to save the default. Exit with Ctrl+D."
+            );
+            println!("Decline MCP setup. Do not send prompts here.");
             profile.login().map_err(anyhow::Error::msg)?;
         }
         [] => {
@@ -130,13 +150,15 @@ fn fixture(node: &Path, entry: &Path, port: u16) -> Result<tempfile::TempDir> {
                 "baseUrl": format!("http://127.0.0.1:{port}/v1"),
                 "api": "openai-completions", "apiKey": "offline-fixture",
                 "models": [{ "id":"tau-live", "name":"Tau Live", "reasoning":false,
+                             "input":["text"], "contextWindow":64000, "maxTokens":4096 },
+                           { "id":"tau-alternate", "name":"Tau Alternate", "reasoning":false,
                              "input":["text"], "contextWindow":64000, "maxTokens":4096 }]
             }}
         }))?,
     )?;
     fs::write(
         root.join("agent/settings.json"),
-        br#"{"enabledModels":["tau-replay/tau-live"]}"#,
+        br#"{"defaultProvider":"tau-replay","defaultModel":"tau-live","enabledModels":["tau-replay/tau-live"]}"#,
     )?;
     eprintln!("candidate: activate");
     Candidate::activate(&root, true).map_err(anyhow::Error::msg)?;

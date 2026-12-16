@@ -36,7 +36,7 @@ pub struct SettingsAction {
 }
 
 impl SettingsAction {
-    fn item(mut self, id: &str) -> Self {
+    pub(crate) fn item(mut self, id: &str) -> Self {
         self.id = id.to_owned();
         self
     }

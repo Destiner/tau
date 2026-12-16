@@ -5,25 +5,33 @@ use crate::{
     bridge::Action,
     workspace::{WorkspaceAction, WorkspaceOperation},
 };
-use gpui_kit::{Context, EntityInputHandler, Focusable, Window};
+use gpui_kit::{Context, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Window};
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
-static CHECK: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    Idle,
+    Busy,
+    Crash,
+}
+
+static CHECK: OnceLock<Probe> = OnceLock::new();
+const PROMPT: &str = "candidate prompt";
+const REPLY: &str = "candidate reply";
 pub const TEXT: &str = "Candidate window draft";
 
-pub fn enable() {
-    CHECK.store(true, Ordering::Relaxed);
+pub fn enable(probe: Probe) {
+    let _ = CHECK.set(probe);
 }
 
 pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
-    if !CHECK.load(Ordering::Relaxed) {
+    let Some(&probe) = CHECK.get() else {
         return;
-    }
-    cx.activate(true);
-    window.activate_window();
+    };
+    let busy = probe == Probe::Busy;
     window.on_next_frame(|_, _| eprintln!("candidate: frame"));
     cx.spawn_in(window, async move |this, cx| {
         let start = Instant::now();
@@ -60,15 +68,108 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                             && app.editor.read(cx).focus_handle(cx).is_focused(window) =>
                         {
                             eprintln!("candidate: focused");
+                            if probe == Probe::Crash {
+                                // Wait for the parent to inspect our direct children and kill us.
+                                step = 3;
+                                return;
+                            }
                             app.editor.update(cx, |editor, cx| {
-                                editor.replace_text_in_range(None, TEXT, window, cx)
+                                editor.replace_text_in_range(
+                                    None,
+                                    if busy { PROMPT } else { TEXT },
+                                    window,
+                                    cx,
+                                )
                             });
                             step = 2;
                         }
-                        2 if view.draft == TEXT && app.editor.read(cx).value().as_ref() == TEXT => {
+                        2 if busy
+                            && view.draft == PROMPT
+                            && app.editor.read(cx).value().as_ref() == PROMPT
+                            && view.can_send =>
+                        {
+                            app.submit(false, window, cx);
+                            step = 4;
+                            eprintln!("candidate: sent");
+                        }
+                        2 if !busy
+                            && view.draft == TEXT
+                            && app.editor.read(cx).value().as_ref() == TEXT =>
+                        {
                             eprintln!("candidate: edited");
                             step = 3;
                             // Exercise AppKit termination, not just the menu shortcut.
+                            #[cfg(target_os = "macos")]
+                            cx.quit();
+                            #[cfg(not(target_os = "macos"))]
+                            app.request_quit(window, cx);
+                        }
+                        4 if view.streaming
+                            && view.in_progress > 0
+                            && view.can_draft
+                            && view.draft.is_empty()
+                            && app.editor.read(cx).value().is_empty()
+                            && matches!(view.messages.as_slice(), [user, assistant]
+                                if user.kind == "user" && user.text == PROMPT
+                                    && assistant.kind == "assistant"
+                                    && !assistant.text.is_empty()) =>
+                        {
+                            eprintln!("candidate: streaming");
+                            app.editor.update(cx, |editor, cx| {
+                                editor.replace_text_in_range(None, TEXT, window, cx)
+                            });
+                            step = 5;
+                        }
+                        5 if view.streaming
+                            && view.in_progress > 0
+                            && view.draft == TEXT
+                            && app.editor.read(cx).value().as_ref() == TEXT =>
+                        {
+                            eprintln!("candidate: edited");
+                            step = 6;
+                            #[cfg(target_os = "macos")]
+                            cx.quit();
+                            #[cfg(not(target_os = "macos"))]
+                            app.request_quit(window, cx);
+                        }
+                        6 if app.quit_open()
+                            && view.streaming
+                            && view.in_progress > 0
+                            && view.draft == TEXT
+                            && app.editor.read(cx).value().as_ref() == TEXT =>
+                        {
+                            eprintln!("candidate: confirming");
+                            let event = KeyDownEvent {
+                                keystroke: Keystroke::parse("escape").expect("valid escape key"),
+                                is_held: false,
+                                prefer_character_input: false,
+                            };
+                            if app.quit_key(&event, window, cx) {
+                                step = 7;
+                            }
+                        }
+                        7 if !app.quit_open()
+                            && view.streaming
+                            && view.in_progress > 0
+                            && view.draft == TEXT
+                            && app.editor.read(cx).value().as_ref() == TEXT =>
+                        {
+                            step = 8;
+                            // Release the loopback server only after cancellation is observed.
+                            eprintln!("candidate: cancelled");
+                        }
+                        8 if !view.streaming
+                            && view.in_progress == 0
+                            && view.can_send
+                            && !app.quit_open()
+                            && view.draft == TEXT
+                            && app.editor.read(cx).value().as_ref() == TEXT
+                            && matches!(view.messages.as_slice(), [user, assistant]
+                                if user.kind == "user" && user.text == PROMPT
+                                    && assistant.kind == "assistant" && assistant.text == REPLY) =>
+                        {
+                            step = 3;
+                            eprintln!("candidate: idle");
                             #[cfg(target_os = "macos")]
                             cx.quit();
                             #[cfg(not(target_os = "macos"))]
@@ -89,7 +190,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
 }
 
 pub fn drained() {
-    if CHECK.load(Ordering::Relaxed) {
+    if CHECK.get().is_some() {
         eprintln!("candidate: drained");
     }
 }
