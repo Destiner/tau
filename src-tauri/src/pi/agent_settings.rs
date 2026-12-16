@@ -743,33 +743,77 @@ fn stop_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+enum PipeInterest {
+    Read,
+    Write,
+}
+
+trait WaitForPipe {
+    fn wait_ready(&self, interest: PipeInterest) -> std::io::Result<()>;
+}
+
+#[cfg(unix)]
+impl<T: std::os::fd::AsRawFd> WaitForPipe for T {
+    fn wait_ready(&self, interest: PipeInterest) -> std::io::Result<()> {
+        let mut fd = libc::pollfd {
+            fd: self.as_raw_fd(),
+            events: match interest {
+                PipeInterest::Read => libc::POLLIN,
+                PipeInterest::Write => libc::POLLOUT,
+            },
+            revents: 0,
+        };
+        // Wake on progress, not one sleep per pipe buffer. Bound the wait so
+        // cancellation still works if a descendant holds the other end open.
+        if unsafe { libc::poll(&mut fd, 1, POLL.as_millis() as i32) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl<T> WaitForPipe for T {
+    fn wait_ready(&self, _: PipeInterest) -> std::io::Result<()> {
+        thread::sleep(POLL);
+        Ok(())
+    }
+}
+
 // Escaped descendants must not keep private pipe workers alive during teardown.
 struct PrivatePipe<T> {
     pipe: T,
     op: Arc<Operation>,
 }
-impl<T: Read> Read for PrivatePipe<T> {
+impl<T: Read + WaitForPipe> Read for PrivatePipe<T> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
             if self.op.io_stop.load(Ordering::Acquire) {
                 return Ok(0);
             }
             match self.pipe.read(buf) {
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(POLL),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    self.pipe.wait_ready(PipeInterest::Read)?;
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 result => return result,
             }
         }
     }
 }
-impl<T: Write> Write for PrivatePipe<T> {
+impl<T: Write + WaitForPipe> Write for PrivatePipe<T> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         loop {
             if self.op.io_stop.load(Ordering::Acquire) {
                 return Err(std::io::ErrorKind::BrokenPipe.into());
             }
             match self.pipe.write(buf) {
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(POLL),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    self.pipe.wait_ready(PipeInterest::Write)?;
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 result => return result,
             }

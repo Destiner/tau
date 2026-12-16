@@ -402,6 +402,17 @@ fn fake(script: &str) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0);
+    // Force backpressure in the oversized-frame test even on hosts with large pipes.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // Only async-signal-safe fcntl and errno access between fork and exec.
+        command.pre_exec(|| {
+            if libc::fcntl(libc::STDOUT_FILENO, libc::F_SETPIPE_SZ, 4096) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     command
 }
 #[cfg(unix)]
