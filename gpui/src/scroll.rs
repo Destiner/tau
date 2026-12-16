@@ -9,7 +9,10 @@ use std::{
 
 use gpui_kit::{
     Context, Div, FollowMode, ListOffset, Pixels, ScrollHandle, TestSupportExt, Window,
-    base::Button, div, point, prelude::*, px, relative, rgb,
+    base::{Button, Scrollbar, ScrollbarMode},
+    div, point,
+    prelude::*,
+    px, relative, rgb,
 };
 
 use crate::{Tau, bridge::View, find::FIND_CLEARANCE, theme::Theme, tooltip::Hint};
@@ -47,6 +50,7 @@ impl Session {
 #[derive(Default)]
 pub struct ScrollUi {
     target: String,
+    scrollbar_epoch: usize,
     active: Option<Session>,
     parked: VecDeque<(Session, Bookmark)>,
     restore: Option<Bookmark>,
@@ -189,6 +193,8 @@ impl ScrollUi {
             self.activate(Session::from_view(view), Position::read(scroll));
             self.had_messages = false;
             self.target.clone_from(&view.target);
+            // Never carry an in-progress thumb drag into a different session.
+            self.scrollbar_epoch = self.scrollbar_epoch.wrapping_add(1);
             *scroll = ScrollHandle::new();
             self.painted_top.set(None);
             // Old row callbacks must never write into a new target's anchors.
@@ -305,6 +311,11 @@ impl Tau {
         let before = Position::read(&scroll);
         let search_open = self.find_visible();
         let list = self.scroll_ui.history.as_ref().map(|h| h.state.clone());
+        let epoch = self.scroll_ui.scrollbar_epoch;
+        let scrollbar = match &list {
+            Some(state) => Scrollbar::vertical(state).id(("history-scrollbar", epoch)),
+            None => Scrollbar::vertical(&scroll).id(("transcript-scrollbar", epoch)),
+        };
         let height = list.as_ref().map_or_else(
             || scroll.bounds().size.height,
             |s| s.viewport_bounds().size.height,
@@ -324,6 +335,7 @@ impl Tau {
             .flex()
             .flex_col()
             .child(self.transcript(theme, list.clone(), window, cx))
+            .child(scrollbar.mode(ScrollbarMode::Hover))
             .on_children_prepainted(move |_, window, _| {
                 if let Some(state) = &list {
                     if jump == state.is_following_tail()

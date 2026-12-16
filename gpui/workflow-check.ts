@@ -2,6 +2,23 @@ import assert from 'node:assert/strict';
 
 import type { Driver } from './driver';
 
+async function dragTranscript(
+  { run, expect }: Driver,
+  last: number,
+): Promise<void> {
+  const [viewport] = await run('find id:transcript-viewport');
+  const { x, y, width, height } = viewport!.bounds;
+  const edge = x + width - 5;
+  const start = y + height - 10;
+  await run(`move ${edge} ${start}`);
+  await run(`drag ${edge} ${start} ${edge} ${y + 6} steps=8 duration=190`);
+  await expect('id:jump-to-latest');
+  await expect('role:paragraph label:"History prompt 0"');
+  await run('click id:jump-to-latest');
+  await expect('id:jump-to-latest', null);
+  await expect(`role:paragraph label:"History prompt ${last}"`);
+}
+
 export default async function checkWorkflows(
   withWindow: (
     scenario: string,
@@ -166,8 +183,15 @@ export default async function checkWorkflows(
     },
   );
 
-  await withWindow('saved-session-history', async ({ run, expect }) => {
+  await withWindow('saved-session-long-history', async (driver) => {
+    await driver.expect('id:composer', { focused: true });
+    await dragTranscript(driver, 59);
+  });
+
+  await withWindow('saved-session-history', async (driver) => {
+    const { run, expect } = driver;
     await expect('id:composer', { focused: true });
+    await dragTranscript(driver, 11);
     await run('type Keep this draft');
     await run('scroll 640 410 0 485');
     await expect('id:jump-to-latest');
