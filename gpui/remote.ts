@@ -51,7 +51,10 @@ function createRemote(
   dispatch(action: RemoteAction): Promise<void>;
   dispose(): void;
 } {
-  const enabled = native && process.env.TAU_GPUI_LOOPBACK === '1';
+  const enabled =
+    native &&
+    process.env.TAU_GPUI_RUNTIME === 'isolated' &&
+    process.env.TAU_GPUI_LOOPBACK === '1';
   const root = process.env.TAU_GPUI_TEST_ROOT;
   const fixturePath = root ? `${root}/remote/project` : '';
   const s = tau.state;

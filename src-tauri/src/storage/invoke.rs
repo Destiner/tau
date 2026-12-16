@@ -74,11 +74,12 @@ pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
             }
             for project in registry.projects {
                 #[cfg(unix)]
-                if crate::Candidate::current().is_some() {
-                    crate::runtime::candidate_scope::project(
+                if crate::Candidate::current().is_some() && project.remote.is_none() {
+                    crate::runtime::candidate_scope::registration(
                         &root.join("tau"),
                         project.path.as_ref(),
                     )?;
+                    continue;
                 }
                 let valid = if project.remote.is_some() {
                     loopback

@@ -39,6 +39,13 @@ pub struct LocalProject {
 }
 
 impl WorkspaceView {
+    fn has_submit(&self) -> bool {
+        self.mode == "remove"
+            || !self.native
+            || !self.error.is_empty()
+            || (cfg!(feature = "candidate") && self.mode == "choose")
+    }
+
     fn accepts(&self, operation: &WorkspaceOperation, path: &str) -> bool {
         match operation {
             WorkspaceOperation::Close => !self.mode.is_empty(),
@@ -364,7 +371,7 @@ impl Tau {
             }
         }
         handles.push(self.workspace_ui.cancel.clone());
-        if !form.disabled && (form.mode == "remove" || !form.native || !form.error.is_empty()) {
+        if !form.disabled && form.has_submit() {
             handles.push(self.workspace_ui.submit.clone());
         }
         handles
@@ -466,6 +473,7 @@ impl Tau {
             .test_support()
             .min_h(px(72.))
             .max_h(px(300.))
+            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -548,11 +556,15 @@ impl Tau {
             }
         }));
         let mut footer = div().flex().justify_end().gap(px(8.)).child(cancel);
-        if removing || !form.native || !form.error.is_empty() {
+        if form.has_submit() {
             let label = if removing {
                 if busy { "Removing…" } else { "Remove" }
             } else if form.native {
-                "Try Again"
+                if form.error.is_empty() {
+                    "Reload Folders"
+                } else {
+                    "Try Again"
+                }
             } else {
                 "Open Project"
             };
@@ -692,6 +704,16 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn candidate_can_refresh_an_empty_native_chooser() {
+        let mut form = native_form();
+        form.choices.clear();
+        assert_eq!(form.has_submit(), cfg!(feature = "candidate"));
+        assert!(form.accepts(&WorkspaceOperation::Retry, ""));
+        form.error = "Unavailable".into();
+        assert!(form.has_submit());
     }
 
     #[test]

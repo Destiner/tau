@@ -28,7 +28,23 @@ fn safe_name(path: &Path) -> bool {
         })
 }
 
-pub(crate) fn project(data: &Path, path: &Path) -> Result<(), String> {
+// An absent checkout must remain removable. Its session metadata lives in a
+// separate directory; only an actual launch requires an existing checkout.
+pub(crate) fn registration(data: &Path, path: &Path) -> Result<(), String> {
+    let parent = data.join("projects");
+    if plain_path(path)
+        && safe_name(path)
+        && path.parent() == Some(parent.as_path())
+        && parent.canonicalize().as_deref().ok() == Some(parent.as_path())
+        && parent.is_dir()
+        && matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(());
+    }
+    project(data, path)
+}
+
+pub(super) fn project(data: &Path, path: &Path) -> Result<(), String> {
     super::projects::validate_import(data, path).map_err(|_| DENIED.to_string())?;
     if !plain_path(path) || !safe_name(path) {
         return Err(DENIED.into());
@@ -145,6 +161,7 @@ mod tests {
         let root = temporary.path().canonicalize().unwrap();
         let project = root.join("projects/Sample");
         fs::create_dir_all(&project).unwrap();
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o700)).unwrap();
         let directory = root.join("sessions/project");
         fs::create_dir_all(&directory).unwrap();
         (temporary, project, directory)
@@ -181,6 +198,22 @@ mod tests {
         assert!(project(data, &checkout).is_err());
         fs::set_permissions(&checkout, fs::Permissions::from_mode(0o707)).unwrap();
         assert!(project(data, &checkout).is_err());
+    }
+
+    #[test]
+    fn absent_registration_does_not_authorize_launch_or_a_redirect() {
+        let (_temporary, checkout, _) = fixture();
+        let data = checkout.parent().unwrap().parent().unwrap();
+        let moved = data.join("projects/Moved");
+        fs::rename(&checkout, &moved).unwrap();
+        assert!(registration(data, &checkout).is_ok());
+        assert!(project(data, &checkout).is_err());
+        assert!(registration(data, &data.join("missing")).is_err());
+        assert!(registration(data, &checkout.join("nested")).is_err());
+        symlink(&moved, &checkout).unwrap();
+        assert!(registration(data, &checkout).is_err());
+        fs::remove_dir(&moved).unwrap();
+        assert!(registration(data, &checkout).is_err());
     }
 
     #[test]

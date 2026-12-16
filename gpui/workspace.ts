@@ -229,9 +229,11 @@ function createWorkspace(
       path: removal?.project.path ?? '',
       description: removal
         ? `This removes “${removal.project.name}” from Tau and closes its live sessions.${removal.project.connectionString ? ' Its saved-session list will also be removed from Tau.' : ''} Files on disk are not deleted.`
-        : firstRun.value
-          ? 'Open a project folder to get started.'
-          : 'Choose a project folder.',
+        : native && process.env.TAU_GPUI_RUNTIME === 'candidate'
+          ? 'Choose a trusted checkout in ~/Library/Application Support/Tau GPUI/workspace/tau/projects.'
+          : firstRun.value
+            ? 'Open a project folder to get started.'
+            : 'Choose a project folder.',
       error:
         removal && !removalIsCurrent(removal)
           ? 'This project changed. Close this dialog and try again.'

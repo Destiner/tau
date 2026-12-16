@@ -305,6 +305,15 @@ impl Panel<'_, '_> {
     fn providers(&mut self, mut list: Div) -> Div {
         let theme = self.theme;
         let providers = &self.state.providers;
+        if cfg!(feature = "candidate") {
+            list = list.child(
+                div()
+                    .mx(px(10.))
+                    .mb(px(12.))
+                    .text_color(rgb(theme.muted))
+                    .child("To manage sign-in, quit Tau GPUI and run TauGPUI --login in Terminal."),
+            );
+        }
         for (index, provider) in providers.iter().enumerate() {
             let heading = if index == 0 && provider.configured {
                 Some("Configured")
