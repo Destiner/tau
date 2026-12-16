@@ -28,13 +28,15 @@ async function providerAction(
   let selector = '';
   await driver.until(async () => {
     for (let index = 0; index < 3; index += 1) {
-      const [element] = await driver.run(
-        `find id:settings-provider-name-${index}`,
-      );
+      const row = `find id:settings-provider-name-${index}`;
+      const [element] = await driver.run(row);
       if (element?.visible && element.label === name) {
         selector = `id:settings-provider-${kind === 'key' ? 'key-' : ''}${index}`;
         const [action] = await driver.run('find ' + selector);
-        return !!action?.visible && action.disabled !== true;
+        if (!action?.visible || action.disabled === true) return false;
+        // OAuth can move this provider between the name and action lookups.
+        const [current] = await driver.run(row);
+        return !!current?.visible && current.label === name;
       }
     }
     return false;
