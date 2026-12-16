@@ -72,6 +72,27 @@ fn resize_key(width: f32, key: &str, shift: bool) -> Option<f32> {
     }))
 }
 
+fn row_highlight(group: &'static str, selected: bool, theme: Theme) -> impl IntoElement {
+    // Inset the fill without moving the label or shrinking the vertical hit target.
+    div()
+        .id("row-highlight")
+        .test_support()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(1.))
+        .bottom(px(1.))
+        .rounded(px(7.))
+        .bg(rgba(if selected {
+            theme.selected
+        } else {
+            theme.hover
+        }))
+        .when(!selected, |d| {
+            d.opacity(0.).group_hover(group, |s| s.opacity(1.))
+        })
+}
+
 fn project_indicator<'a>(collapsed: bool, indicators: impl Iterator<Item = &'a str>) -> &'a str {
     if !collapsed {
         return "";
@@ -528,9 +549,14 @@ impl Tau {
             .group("session-row")
             .w_full()
             .h(px(height))
-            .rounded(px(7.))
-            .when(row.selected, |d| d.bg(rgba(theme.selected)))
-            .when(!row.selected, |d| d.hover(move |s| s.bg(rgba(theme.hover))))
+            .when(archived, |d| {
+                d.rounded(px(7.))
+                    .when(row.selected, |d| d.bg(rgba(theme.selected)))
+                    .when(!row.selected, |d| d.hover(move |s| s.bg(rgba(theme.hover))))
+            })
+            .when(!archived, |d| {
+                d.child(row_highlight("session-row", row.selected, theme))
+            })
             .child(select_button)
             .when(can_archive, |d| {
                 d.child(
@@ -718,7 +744,8 @@ impl Tau {
             .test_support()
             .flex_1()
             .min_h_0()
-            .p(px(6.))
+            .py(px(6.))
+            .px(px(if archived { 6. } else { 8. }))
             .when(archived, |d| d.flex().flex_col().overflow_hidden())
             .when(!archived, |d| d.overflow_y_scroll())
             .on_hover(cx.listener(|this, hold, _, cx| {
@@ -772,9 +799,9 @@ impl Tau {
                         .h(px(30.))
                         .w_full()
                         .pr(px(2.))
-                        .rounded(px(7.))
+                        .relative()
                         .when(!self.view.projects_disabled, |d| {
-                            d.hover(move |s| s.bg(rgba(theme.hover)))
+                            d.child(row_highlight("project-row", false, theme))
                         })
                         .when(!project.collapsed, |d| d.mb(px(1.)))
                         .child(

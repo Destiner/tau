@@ -4,8 +4,8 @@ use gpui_kit::{
     Anchor, AnyElement, App, Context, CursorStyle, Div, Entity, FocusHandle, Focusable,
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Role, TestSupportExt, Window,
     anchored,
-    base::FocusTrapElement,
     base::input::{Copy as CopyText, Cut, InputBaseState, InputModeKind, Paste},
+    base::{ElementExt, FocusTrapElement},
     div,
     prelude::*,
     px, rgb, rgba,
@@ -78,32 +78,28 @@ pub fn row_menu(
     };
     let pointer = target.clone();
     let origin = trigger.clone();
-    row.on_children_prepainted(move |rows, _, _| {
-        if let Some(first) = rows.first() {
-            bottom.set(first.bottom_left());
-        }
-    })
-    .on_mouse_down(
-        MouseButton::Right,
-        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-            cx.stop_propagation();
-            window.prevent_default();
-            this.show_menu(pointer(), origin.clone(), event.position, false, window, cx);
-        }),
-    )
-    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-        let key = &event.keystroke;
-        if !event.is_held
-            && (key.key == "menu"
-                || (key.key == "f10"
-                    && key.modifiers.shift
-                    && key.modifiers.number_of_modifiers() == 1))
-        {
-            cx.stop_propagation();
-            window.prevent_default();
-            this.show_menu(target(), trigger.clone(), anchor.get(), true, window, cx);
-        }
-    }))
+    row.on_prepaint(move |bounds, _, _| bottom.set(bounds.bottom_left()))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+                this.show_menu(pointer(), origin.clone(), event.position, false, window, cx);
+            }),
+        )
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            let key = &event.keystroke;
+            if !event.is_held
+                && (key.key == "menu"
+                    || (key.key == "f10"
+                        && key.modifiers.shift
+                        && key.modifiers.number_of_modifiers() == 1))
+            {
+                cx.stop_propagation();
+                window.prevent_default();
+                this.show_menu(target(), trigger.clone(), anchor.get(), true, window, cx);
+            }
+        }))
 }
 
 enum Target {

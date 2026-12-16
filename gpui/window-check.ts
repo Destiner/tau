@@ -49,6 +49,18 @@ await withWindow('', async ({ run, expect }) => {
   assert(Math.abs(docked.height - 82) <= 1);
   const [inbox] = await run('find role:button label:"Triage inbox"');
   assert.equal(inbox!.bounds.y, 190);
+  const highlights = (): Promise<Element[]> => run('find id:row-highlight');
+  await run('move role:button label:atlas');
+  const [project, selected] = await highlights();
+  assert(project!.visible && selected!.visible);
+  assert.deepEqual(project!.bounds, { x: 8, y: 37, width: 243, height: 28 });
+  assert.deepEqual(selected!.bounds, { x: 8, y: 68, width: 243, height: 27 });
+  await run('move role:button label:"Navigation review"');
+  const [previous, active, hovered] = await highlights();
+  assert(!previous!.visible && active!.visible && hovered!.visible);
+  assert.deepEqual(hovered!.bounds, { x: 8, y: 97, width: 243, height: 27 });
+  assert.equal(inbox!.bounds.height, 29);
+  await run('move id:composer');
   await expect('id:send', { disabled: true });
   await run('key tab');
   await expect('id:model', { focused: true });
