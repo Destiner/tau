@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import {
   createController,
@@ -116,3 +116,75 @@ state.projectRemoval = { project: { ...current }, busy: false, error: '' };
 assert.equal(unwired.view.value.disabled, true);
 unwired.dispose();
 state.projectRemoval = null;
+
+// App folder acceptance uses only synthetic state and a stubbed project mutation.
+const runtime = process.env.TAU_GPUI_RUNTIME;
+process.env.TAU_GPUI_RUNTIME = 'app';
+const accepted: string[] = [];
+const app = createWorkspace(
+  {
+    ...tau,
+    projectActionsDisabled: computed(() => false),
+    async addLocalProject(path): Promise<void> {
+      assert(typeof path === 'string');
+      accepted.push(path);
+      state.workspace?.projects.push({
+        ...project,
+        path,
+        workingDirectory: path,
+        sessions: [],
+      });
+    },
+  },
+  true,
+  { ready: () => ready.value, pendingAttachmentReads: () => false },
+);
+const action = (
+  operation: WorkspaceAction['operation'],
+  path = '',
+): WorkspaceAction => ({
+  type: 'workspace',
+  target: '',
+  operation,
+  token: app.view.value.token,
+  path,
+  value: '',
+});
+try {
+  state.workspace = { activeProjectPath: '', piPath: null, projects: [] };
+  assert.equal(app.view.value.mode, '');
+  await app.dispatch(action('open'));
+  assert.equal(app.view.value.mode, 'choose');
+  assert.equal(app.view.value.busy, false);
+  assert.equal(app.view.value.choices.length, 0);
+  await app.dispatch(action('close'));
+  assert.deepEqual(accepted, []);
+  await app.dispatch(action('open'));
+  const stale = action('choose', '/synthetic/old');
+  await app.dispatch(action('close'));
+  await app.dispatch(action('open'));
+  await app.dispatch(stale);
+  assert.deepEqual(accepted, []);
+  await app.dispatch(action('choose', 'relative'));
+  assert.deepEqual(accepted, []);
+  state.remoteDialogOpen = true;
+  await app.dispatch(action('choose', '/synthetic/blocked'));
+  assert.deepEqual(accepted, []);
+  state.remoteDialogOpen = false;
+  ready.value = false;
+  await app.dispatch(action('choose', '/synthetic/not-ready'));
+  assert.deepEqual(accepted, []);
+  ready.value = true;
+  await app.dispatch(action('choose', '/synthetic/user-folder'));
+  assert.deepEqual(accepted, ['/synthetic/user-folder']);
+  assert.equal(app.view.value.mode, '');
+  await app.dispatch(action('open'));
+  state.workspace = { ...state.workspace!, projects: [] };
+  await app.dispatch(action('choose', '/synthetic/replaced'));
+  assert.deepEqual(accepted, ['/synthetic/user-folder']);
+} finally {
+  app.dispose();
+  state.remoteDialogOpen = false;
+  if (runtime === undefined) delete process.env.TAU_GPUI_RUNTIME;
+  else process.env.TAU_GPUI_RUNTIME = runtime;
+}

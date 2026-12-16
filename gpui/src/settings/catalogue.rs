@@ -49,8 +49,7 @@ impl Tau {
     ) -> AnyElement {
         let state = self.view.settings.clone();
         let target = self.view.target.clone();
-        let disabled = state.shared_pi
-            || state.models_locked
+        let disabled = state.models_locked
             || state.loading
             || state.confirmation.is_some()
             || self.settings_ui.sent > self.view.ack;
@@ -231,7 +230,6 @@ impl Tau {
                                     let state = &this.view.settings;
                                     if state.page != "models"
                                         || state.models_tab != "available"
-                                        || state.shared_pi
                                         || state.models_locked
                                         || state.loading
                                         || !state.models.iter().any(|model| model.id == action.id)
@@ -272,7 +270,6 @@ impl Tau {
                                                                 if state.page != "models"
                                                                     || state.models_tab
                                                                         != "available"
-                                                                    || state.shared_pi
                                                                     || state.models_locked
                                                                     || state.loading
                                                                     || !state.models.iter().any(

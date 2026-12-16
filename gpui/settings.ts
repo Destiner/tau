@@ -83,7 +83,6 @@ interface SettingsView {
   token: string;
   page: SettingsPage;
   native: boolean;
-  sharedPi: boolean;
   loading: boolean;
   pending: boolean;
   error: string;
@@ -175,10 +174,7 @@ function createSettingsController(
     resourcesChanged?: () => void;
   } = {},
 ): ReturnType<typeof createSettings> {
-  const sharedPi =
-    native &&
-    process.env.TAU_GPUI_RUNTIME === 'candidate' &&
-    process.env.TAU_GPUI_SHARED_PI === '1';
+  const app = native && process.env.TAU_GPUI_RUNTIME === 'app';
   const sandbox = createSandboxSettings();
   const store = useAgentSettings(events, service ?? sandbox.service);
   const open = ref(false);
@@ -238,7 +234,7 @@ function createSettingsController(
       (pending.value && !saving.value) ||
       checking.value,
   );
-  const locked = computed(() => sharedPi || blocked.value || duplicates.value);
+  const locked = computed(() => blocked.value || duplicates.value);
   const stop = watch(
     store.snapshot,
     (snapshot) => {
@@ -260,7 +256,7 @@ function createSettingsController(
   const matches = (...values: string[]): boolean =>
     values.join(' ').toLowerCase().includes(query.value.trim().toLowerCase());
   const available = (section: 'providers' | 'mcp' | 'packages'): boolean =>
-    !native &&
+    (!native || app) &&
     !!store.snapshot.value &&
     !store.loading.value &&
     !store.error.value &&
@@ -284,7 +280,7 @@ function createSettingsController(
           !locked.value && index >= 0 && index + 1 < draft.value.length,
       };
     };
-    const manageProviders = available('providers');
+    const manageProviders = !native && available('providers');
     const manageServers = available('mcp');
     const managePackages = available('packages');
     return {
@@ -292,7 +288,6 @@ function createSettingsController(
       token: token.value,
       page: page.value,
       native,
-      sharedPi,
       loading: store.loading.value,
       pending: pending.value,
       error:
@@ -398,12 +393,18 @@ function createSettingsController(
               : item.enabled,
           canToggle: manageServers,
           canLogin:
-            manageServers && item.auth === 'oauth' && item.status === 'none',
+            !native &&
+            manageServers &&
+            item.auth === 'oauth' &&
+            item.status === 'none',
           canLogout:
-            manageServers && item.auth === 'oauth' && item.status === 'stored',
+            !native &&
+            manageServers &&
+            item.auth === 'oauth' &&
+            item.status === 'stored',
         };
       }),
-      packages: (sharedPi ? [] : (snapshot?.packages ?? [])).flatMap((item) => {
+      packages: (snapshot?.packages ?? []).flatMap((item) => {
         const key = 'package:' + item.id;
         const op = store.operations[key];
         const request = retries.get(key);
@@ -476,7 +477,16 @@ function createSettingsController(
     failed.value = dirty.value;
   }
   async function mutate(key: string, request: SettingsMutation): Promise<void> {
-    if (native || pending.value || store.loading.value || store.error.value)
+    if (
+      (native && !app) ||
+      (native &&
+        ['providerLogin', 'providerLogout', 'mcpLogin', 'mcpLogout'].includes(
+          request.kind,
+        )) ||
+      pending.value ||
+      store.loading.value ||
+      store.error.value
+    )
       return;
     retries.set(key, request);
     await store.mutate(key, request);
@@ -511,13 +521,6 @@ function createSettingsController(
       return;
     }
     if (!open.value || action.token !== token.value) return;
-    if (
-      sharedPi &&
-      ['model-toggle', 'model-up', 'model-down', 'models-save'].includes(
-        action.verb,
-      )
-    )
-      return;
     const id = action.id ?? '';
     if (confirmation.value && action.verb !== 'close') {
       if (action.verb === 'cancel' || action.verb === 'escape') {
@@ -655,7 +658,7 @@ function createSettingsController(
     enabled?: boolean,
     confirmed = false,
   ): Promise<void> {
-    if (native || pending.value) return;
+    if ((native && !app) || pending.value) return;
     const snapshot = store.snapshot.value;
     if (!snapshot) return;
     const provider = view.value.providers.find((item) => item.id === id);
@@ -796,7 +799,7 @@ function createSettingsController(
   }
   async function retry(key: string): Promise<void> {
     if (
-      native ||
+      (native && !app) ||
       pending.value ||
       !store.operations[key]?.error ||
       store.operations[key]?.uncertain

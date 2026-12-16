@@ -43,7 +43,7 @@ impl WorkspaceView {
         self.mode == "remove"
             || !self.native
             || !self.error.is_empty()
-            || (cfg!(feature = "candidate") && self.mode == "choose")
+            || (cfg!(feature = "app") && self.mode == "choose")
     }
 
     fn accepts(&self, operation: &WorkspaceOperation, path: &str) -> bool {
@@ -53,6 +53,7 @@ impl WorkspaceView {
             WorkspaceOperation::Choose => {
                 self.mode == "choose"
                     && (!self.native
+                        || (cfg!(feature = "app") && path.starts_with('/') && !path.contains('\0'))
                         || self
                             .choices
                             .iter()
@@ -97,6 +98,8 @@ pub struct WorkspaceUi {
     token: String,
     target: String,
     origin: Option<(String, FocusHandle)>,
+    picking: bool,
+    picker_error: String,
 }
 impl WorkspaceUi {
     pub fn new(window: &mut Window, cx: &mut Context<Tau>) -> Self {
@@ -135,6 +138,8 @@ impl WorkspaceUi {
             token: String::new(),
             target: String::new(),
             origin: None,
+            picking: false,
+            picker_error: String::new(),
         }
     }
 }
@@ -202,15 +207,16 @@ impl Tau {
             || self.view.projects_disabled
             || self.view.projects_state.disabled
             || self.view.projects_state.rename.is_some()
+            || self.workspace_ui.picking
     }
-    fn workspace_operation(
-        &mut self,
-        operation: WorkspaceOperation,
-        path: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn workspace_blocked(&self) -> bool {
         let form = &self.view.workspace;
-        if !self.workspace_open()
+        self.host.is_none()
+            || self.host_phase != crate::HostPhase::Running
+            || self.workspace_ui.picking
+            || self.pending_navigation > self.view.ack
+            || self.view.projects_state.rename.is_some()
+            || !self.workspace_open()
             || self.quit_open()
             || self.feedback_modal_open()
             || self.remote_open()
@@ -221,7 +227,16 @@ impl Tau {
             || form.busy
             || self.workspace_ui.token != form.token
             || self.workspace_ui.target != self.view.target
-        {
+    }
+
+    fn workspace_operation(
+        &mut self,
+        operation: WorkspaceOperation,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let form = &self.view.workspace;
+        if self.workspace_blocked() {
             return;
         }
         if form.disabled
@@ -242,9 +257,71 @@ impl Tau {
         };
         self.workspace_request(operation, path, cx);
     }
+    fn submit_workspace(
+        &mut self,
+        operation: WorkspaceOperation,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(feature = "app")]
+        if operation == WorkspaceOperation::Retry && self.view.workspace.native {
+            let form = &self.view.workspace;
+            if form.mode != "choose" || form.disabled || self.workspace_blocked() {
+                return;
+            }
+            let token = form.token.clone();
+            let target = self.view.target.clone();
+            self.workspace_ui.picking = true;
+            self.workspace_ui.picker_error.clear();
+            // Open the system panel during the user action, before spawning its receiver.
+            let selected = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some("Open Project".into()),
+            });
+            cx.notify();
+            cx.spawn_in(_window, async move |this, cx| {
+                let selected = selected.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.workspace_ui.picking = false;
+                    if this.view.target != target || this.view.workspace.token != token {
+                        cx.notify();
+                        return;
+                    }
+                    match selected {
+                        Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                            if let Some(path) = paths.first().and_then(|p| p.to_str()) {
+                                this.workspace_operation(
+                                    WorkspaceOperation::Choose,
+                                    path.into(),
+                                    cx,
+                                );
+                            } else {
+                                this.workspace_ui.picker_error =
+                                    "This folder could not be opened. Choose another folder."
+                                        .into();
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        _ => {
+                            this.workspace_ui.picker_error =
+                                "The folder picker could not be opened. Try again.".into();
+                        }
+                    }
+                    this.restore_workspace_focus(window, cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        self.workspace_operation(operation, String::new(), cx);
+    }
     pub fn sync_workspace(&mut self, next: &View, window: &mut Window, cx: &mut Context<Self>) {
         let form = &next.workspace;
-        let busy = form.busy || self.quit_dispatch_pending_at(next.ack);
+        let busy =
+            form.busy || self.workspace_ui.picking || self.quit_dispatch_pending_at(next.ack);
         let token = if form.mode.is_empty() {
             String::new()
         } else {
@@ -253,6 +330,9 @@ impl Tau {
         let changed = token != self.workspace_ui.token || next.target != self.workspace_ui.target;
         let was_open = !self.workspace_ui.token.is_empty();
         let owned = self.workspace_ui.modal.contains_focused(window, cx);
+        if changed {
+            self.workspace_ui.picker_error.clear();
+        }
         self.workspace_ui.token = token;
         self.workspace_ui.target = next.target.clone();
         self.workspace_ui.input.update(cx, |input, cx| {
@@ -351,7 +431,7 @@ impl Tau {
 
     fn workspace_focuses(&self, cx: &Context<Self>) -> Vec<FocusHandle> {
         let form = &self.view.workspace;
-        if form.busy || self.quit_dispatch_pending() {
+        if form.busy || self.workspace_ui.picking || self.quit_dispatch_pending() {
             return vec![self.workspace_ui.modal.clone()];
         }
         let mut handles = vec![];
@@ -424,7 +504,7 @@ impl Tau {
                     } else {
                         WorkspaceOperation::Choose
                     };
-                    self.workspace_operation(op, String::new(), cx);
+                    self.submit_workspace(op, window, cx);
                 } else if let Some(index) = self
                     .workspace_ui
                     .choices
@@ -458,7 +538,7 @@ impl Tau {
             return None;
         }
         let form = &self.view.workspace;
-        let busy = form.busy || self.quit_dispatch_pending();
+        let busy = form.busy || self.workspace_ui.picking || self.quit_dispatch_pending();
         let removing = form.mode == "remove";
         let title = if removing {
             "Remove project?"
@@ -496,7 +576,7 @@ impl Tau {
                 .px(px(8.))
                 .child(self.workspace_ui.input.clone()),
             );
-        } else if !removing {
+        } else if !removing && !cfg!(feature = "app") {
             if form.busy {
                 content = content.child(
                     div()
@@ -560,7 +640,9 @@ impl Tau {
             let label = if removing {
                 if busy { "Removing…" } else { "Remove" }
             } else if form.native {
-                if form.error.is_empty() {
+                if cfg!(feature = "app") {
+                    "Choose Folder…"
+                } else if form.error.is_empty() {
                     "Reload Folders"
                 } else {
                     "Try Again"
@@ -593,16 +675,20 @@ impl Tau {
                         window,
                         cx,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.view.target == submit_target
                             && this.view.workspace.token == submit_token
                         {
-                            this.workspace_operation(op.clone(), String::new(), cx);
+                            this.submit_workspace(op.clone(), window, cx);
                         }
                     })),
             );
         }
-        let error = form.error.clone();
+        let error = if self.workspace_ui.picker_error.is_empty() {
+            form.error.clone()
+        } else {
+            self.workspace_ui.picker_error.clone()
+        };
         let backdrop_target = self.view.target.clone();
         Some(
             theme
@@ -707,15 +793,16 @@ mod tests {
     }
 
     #[test]
-    fn candidate_can_refresh_an_empty_native_chooser() {
+    fn app_can_open_an_empty_native_chooser() {
         let mut form = native_form();
         form.choices.clear();
-        assert_eq!(form.has_submit(), cfg!(feature = "candidate"));
+        assert_eq!(form.has_submit(), cfg!(feature = "app"));
         assert!(form.accepts(&WorkspaceOperation::Retry, ""));
         form.error = "Unavailable".into();
         assert!(form.has_submit());
     }
 
+    #[cfg(not(feature = "app"))]
     #[test]
     fn native_choice_must_be_unique_in_the_current_scoped_list() {
         let mut form = native_form();
@@ -726,6 +813,16 @@ mod tests {
             path: "/synthetic/project".into(),
         });
         assert!(!form.accepts(&WorkspaceOperation::Choose, "/synthetic/project"));
+    }
+
+    #[cfg(feature = "app")]
+    #[test]
+    fn app_accepts_native_folders_without_a_checkout_list() {
+        let mut form = native_form();
+        form.choices.clear();
+        assert!(form.accepts(&WorkspaceOperation::Choose, "/synthetic/user-folder"));
+        assert!(!form.accepts(&WorkspaceOperation::Choose, "relative"));
+        assert!(!form.accepts(&WorkspaceOperation::Choose, "/invalid\0path"));
     }
 
     #[test]

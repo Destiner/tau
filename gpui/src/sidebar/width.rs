@@ -32,15 +32,13 @@ fn normalize(width: f32) -> Option<f32> {
 }
 
 fn directory() -> Option<PathBuf> {
-    // Activation precedes Tau::new and holds the profile lease even before the
-    // host's Runtime exists. Inherited test variables must not redirect it.
-    #[cfg(feature = "candidate")]
-    if let Some(candidate) = tau_lib::Candidate::current() {
-        return directory_in_root(candidate.root());
-    }
+    #[cfg(feature = "app")]
+    return tau_lib::Runtime::desktop_directory().ok();
+    #[cfg(not(feature = "app"))]
     directory_from_env()
 }
 
+#[cfg(not(feature = "app"))]
 fn directory_from_env() -> Option<PathBuf> {
     if std::env::var("TAU_GPUI_RUNTIME").ok().as_deref() != Some("isolated") {
         return None;
@@ -58,6 +56,7 @@ fn directory_from_env() -> Option<PathBuf> {
     directory_in_root(&root)
 }
 
+#[cfg(any(not(feature = "app"), test))]
 fn directory_in_root(root: &Path) -> Option<PathBuf> {
     let root_meta = check_directory(root).ok()?;
     let workspace = root.join("workspace");

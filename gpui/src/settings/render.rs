@@ -305,17 +305,13 @@ impl Panel<'_, '_> {
     fn providers(&mut self, mut list: Div) -> Div {
         let theme = self.theme;
         let providers = &self.state.providers;
-        if cfg!(feature = "candidate") {
+        if self.state.native {
             list = list.child(
                 div()
                     .mx(px(10.))
                     .mb(px(12.))
                     .text_color(rgb(theme.muted))
-                    .child(if self.state.shared_pi {
-                        "Manage provider sign-in in your existing Pi, then reopen Tau GPUI."
-                    } else {
-                        "To manage sign-in, quit Tau GPUI and run TauGPUI --login in Terminal."
-                    }),
+                    .child("Manage sign-in in Pi, then refresh Settings."),
             );
         }
         for (index, provider) in providers.iter().enumerate() {
@@ -363,8 +359,18 @@ impl Panel<'_, '_> {
                         .font_weight(FontWeight::MEDIUM)
                         .child(provider.name.clone()),
                 );
+            if self.state.native {
+                let status = match provider.status.as_str() {
+                    "oauth" => "Account",
+                    "apiKey" => "API key",
+                    "external" => "External",
+                    "none" => "Not connected",
+                    _ => "Unknown",
+                };
+                item = item.child(div().text_color(rgb(theme.muted)).child(status));
+            }
             // Show Pi's advertised method, but never accept a key in this shell.
-            if provider.offers_api_key {
+            if !self.state.native && provider.offers_api_key {
                 item = item.child(theme.action(
                     SharedString::from(format!("settings-provider-key-{index}")),
                     "Use API Key",
@@ -379,7 +385,7 @@ impl Panel<'_, '_> {
                 "oauth" => "Sign Out",
                 _ => &provider.login_label,
             };
-            if !label.is_empty() {
+            if !self.state.native && !label.is_empty() {
                 item = item.child(
                     self.control(
                         &format!("provider-{index}"),
@@ -423,7 +429,7 @@ impl Panel<'_, '_> {
                 .flex_1()
                 .child(identity(&server.name, &server.detail, theme, false)),
             );
-            if server.auth == "oauth" {
+            if !self.state.native && server.auth == "oauth" {
                 let (label, verb, disabled) = match server.status.as_str() {
                     "stored" => ("Sign Out", "mcp-logout", !server.can_logout),
                     "unknown" => (
@@ -441,7 +447,7 @@ impl Panel<'_, '_> {
                     false,
                     Some(index),
                 ));
-            } else if server.auth == "provider" {
+            } else if !self.state.native && server.auth == "provider" {
                 let mut action = self.action("page").item(&server.provider);
                 action.page = "providers".into();
                 item = item.child(self.control(
@@ -583,23 +589,15 @@ impl Panel<'_, '_> {
                 theme,
             ));
         }
-        if state.shared_pi && state.page == "mcps" {
+        if state.native && state.page == "mcps" {
             body = body.child(message(
-                "settings-mcp-read-only",
-                "Manage global servers in Pi. Saved accounts don’t confirm a live connection.",
+                "settings-mcp-accounts",
+                "Manage sign-in in Pi. Saved accounts don’t confirm a live connection.",
                 false,
                 theme,
             ));
         }
         if state.page == "models" {
-            if state.shared_pi {
-                body = body.child(message(
-                    "settings-models-read-only",
-                    "Models are read-only here. Manage your shortlist in your existing Pi.",
-                    false,
-                    theme,
-                ));
-            }
             if state.duplicates {
                 body = body.child(message(
                     "settings-duplicates",
@@ -713,10 +711,6 @@ impl Panel<'_, '_> {
             "mcps" => (
                 self.servers(list),
                 state.servers.is_empty().then_some("No MCP servers."),
-            ),
-            "packages" if state.shared_pi => (
-                list,
-                Some("Packages are not loaded or supported in this mode."),
             ),
             "packages" => (
                 self.packages(list),

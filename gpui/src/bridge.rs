@@ -410,9 +410,21 @@ pub struct Host {
 impl Host {
     pub fn start() -> Result<(Self, Receiver<View>)> {
         let (commands, rx) = bounded::<Input>(256);
-        #[cfg(feature = "candidate")]
-        let mut command = crate::candidate::controller()?;
-        #[cfg(not(feature = "candidate"))]
+        #[cfg(feature = "app")]
+        let mut command = {
+            let exe = std::env::current_exe()?;
+            let bin = exe.parent().context("Missing application folder")?;
+            let resources = bin.parent().context("Missing bundle")?.join("Resources");
+            let mut command = std::process::Command::new(bin.join("bun"));
+            command
+                .env_clear()
+                .env("TAU_GPUI_RUNTIME", "app")
+                .env("TAU_GPUI_NATIVE_PARENT", std::process::id().to_string())
+                .current_dir(resources)
+                .args(["--no-env-file", "--no-install", "host.js"]);
+            command
+        };
+        #[cfg(not(feature = "app"))]
         let mut command = {
             let mut command = std::process::Command::new("bun");
             command.current_dir(env!("CARGO_MANIFEST_DIR")).args([
@@ -426,9 +438,9 @@ impl Host {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(feature = "candidate")]
+        #[cfg(feature = "app")]
         let backend = Some(Backend::new(commands.clone())?);
-        #[cfg(not(feature = "candidate"))]
+        #[cfg(not(feature = "app"))]
         let backend = match std::env::var_os("TAU_GPUI_RUNTIME") {
             None => {
                 if let Ok(scenario) = std::env::var("TAU_GPUI_SCENARIO") {

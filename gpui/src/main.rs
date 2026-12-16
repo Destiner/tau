@@ -2,12 +2,6 @@ mod app_menu;
 mod attachments;
 mod backend;
 mod bridge;
-#[cfg(feature = "candidate")]
-mod candidate;
-#[cfg(feature = "candidate")]
-mod candidate_check;
-#[cfg(feature = "candidate")]
-mod candidate_window;
 mod checklist;
 mod code;
 mod composer;
@@ -19,7 +13,7 @@ mod feedback;
 mod files;
 mod find;
 mod header;
-#[cfg(all(feature = "candidate", target_os = "macos"))]
+#[cfg(all(feature = "app", target_os = "macos"))]
 mod mac_quit;
 mod markdown;
 mod menu;
@@ -34,6 +28,10 @@ mod scroll;
 mod settings;
 mod shortcuts;
 mod sidebar;
+#[cfg(feature = "smoke")]
+mod smoke;
+#[cfg(feature = "smoke")]
+mod smoke_window;
 mod spinner;
 mod theme;
 mod tooltip;
@@ -221,14 +219,15 @@ impl Tau {
             attachments_ui: attachments::AttachmentsUi::new(window, cx),
             files_ui: files::FilesUi::new(window, cx),
         };
-        #[cfg(all(feature = "candidate", target_os = "macos"))]
+        #[cfg(all(feature = "app", target_os = "macos"))]
         mac_quit::observe(window, cx);
         this.launch(window, cx);
-        #[cfg(feature = "candidate")]
+        #[cfg(feature = "app")]
         {
             cx.activate(true);
             window.activate_window();
-            candidate_window::attach(window, cx);
+            #[cfg(feature = "smoke")]
+            smoke_window::attach(window, cx);
         }
         this
     }
@@ -340,8 +339,8 @@ impl Tau {
             let clean = shutdown.await;
             let _ = this.update(cx, |this, cx| {
                 if quit && clean {
-                    #[cfg(feature = "candidate")]
-                    candidate_window::drained();
+                    #[cfg(feature = "smoke")]
+                    smoke_window::drained();
                     exit_app(cx);
                     return;
                 }
@@ -669,22 +668,61 @@ impl Tau {
 }
 
 fn exit_app(cx: &App) {
-    #[cfg(all(feature = "candidate", target_os = "macos"))]
+    #[cfg(all(feature = "app", target_os = "macos"))]
     mac_quit::approve();
     cx.quit();
 }
 
-fn main() {
-    #[cfg(feature = "candidate")]
-    match candidate::startup() {
-        Ok(true) => {}
-        Ok(false) => return,
-        Err(error) => {
-            eprintln!("Tau GPUI: {error}");
-            std::process::exit(1);
-        }
+// The installed Tauri app predates shared writer coordination. Never restore
+// the same live session automatically when switching between the two apps.
+#[cfg(all(feature = "app", target_os = "macos", not(feature = "smoke")))]
+fn tau_running() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSApplication, NSRunningApplication};
+    use objc2_foundation::NSString;
+
+    let tau = NSString::from_str("com.destiner.tau");
+    if NSRunningApplication::runningApplicationsWithBundleIdentifier(&tau).is_empty() {
+        return false;
     }
-    #[cfg(all(feature = "candidate", target_os = "macos"))]
+    if let Some(main) = MainThreadMarker::new() {
+        let _app = NSApplication::sharedApplication(main);
+        let alert = NSAlert::new(main);
+        alert.setMessageText(&NSString::from_str("Quit Tau before opening Tau GPUI"));
+        alert.setInformativeText(&NSString::from_str(
+            "Both apps use the same projects and Pi sessions. Quit Tau, then open Tau GPUI again.",
+        ));
+        alert.runModal();
+    }
+    true
+}
+
+fn main() {
+    #[cfg(all(feature = "app", not(feature = "smoke")))]
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| !arg.to_string_lossy().starts_with("-psn_"))
+        || [
+            "TAU_GPUI_RUNTIME",
+            "GPUI_KIT_DRIVER",
+            "TAU_GPUI_SCENARIO",
+            "TAU_GPUI_TEST_ROOT",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+    {
+        eprintln!("Open Tau GPUI normally, without preview or setup arguments.");
+        std::process::exit(1);
+    }
+    #[cfg(all(feature = "app", target_os = "macos", not(feature = "smoke")))]
+    if tau_running() {
+        return;
+    }
+    #[cfg(feature = "smoke")]
+    if !smoke::start() {
+        return;
+    }
+    #[cfg(all(feature = "app", target_os = "macos"))]
     if mac_quit::install().is_err() {
         eprintln!("Cannot install the macOS quit handler.");
         std::process::exit(1);
@@ -705,7 +743,7 @@ fn main() {
             window_min_size: Some(size(px(640.), px(420.))),
             titlebar: Some(TitlebarOptions {
                 title: Some(
-                    if cfg!(feature = "candidate") {
+                    if cfg!(feature = "app") {
                         "Tau GPUI"
                     } else {
                         "Tau"

@@ -33,6 +33,7 @@ interface WorkspaceView {
   choices: Choice[];
 }
 interface Opening {
+  workspace: Tau['state']['workspace'];
   token: string;
   busy: boolean;
   error: string;
@@ -56,6 +57,7 @@ function createWorkspace(
   dispatch(action: WorkspaceAction): Promise<void>;
   dispose(): void;
 } {
+  const app = native && process.env.TAU_GPUI_RUNTIME === 'app';
   let sequence = 0;
   let disposed = false;
   const opening = ref<Opening | null>(null);
@@ -183,13 +185,14 @@ function createWorkspace(
     )
       return;
     opening.value = {
+      workspace: tau.state.workspace,
       token: token(),
-      busy: native,
+      busy: native && !app,
       error: '',
       name: '',
       choices: [],
     };
-    if (native) void load(opening.value);
+    if (native && !app) void load(opening.value);
   }
   const stop = watch(
     [
@@ -199,7 +202,7 @@ function createWorkspace(
       (): typeof tau.state.projectRename => tau.state.projectRename,
     ],
     ([empty, initializing]) => {
-      if (empty && !initializing) open();
+      if (empty && !initializing && !app) open();
     },
     { immediate: true },
   );
@@ -229,11 +232,9 @@ function createWorkspace(
       path: removal?.project.path ?? '',
       description: removal
         ? `This removes “${removal.project.name}” from Tau and closes its live sessions.${removal.project.connectionString ? ' Its saved-session list will also be removed from Tau.' : ''} Files on disk are not deleted.`
-        : native && process.env.TAU_GPUI_RUNTIME === 'candidate'
-          ? 'Choose a trusted checkout in ~/Library/Application Support/Tau GPUI/workspace/tau/projects.'
-          : firstRun.value
-            ? 'Open a project folder to get started.'
-            : 'Choose a project folder.',
+        : firstRun.value
+          ? 'Open a project folder to get started.'
+          : 'Choose a project folder.',
       error:
         removal && !removalIsCurrent(removal)
           ? 'This project changed. Close this dialog and try again.'
@@ -302,22 +303,37 @@ function createWorkspace(
     }
     const form = opening.value;
     if (!form) return;
+    if (form.workspace !== tau.state.workspace) {
+      opening.value = null;
+      return;
+    }
     if (action.operation === 'edit' && !native) {
       form.name = action.value.slice(0, 80);
       form.error = '';
       return;
     }
-    if (action.operation === 'retry' && native) {
+    if (action.operation === 'retry' && native && !app) {
       await load(form);
       return;
     }
     if (action.operation !== 'choose' || current.disabled) return;
     const name = action.value.trim();
-    const path = native
-      ? form.choices.find((c) => c.path === action.path)?.path
-      : /^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,79}$/.test(name)
-        ? `/sandbox/projects/${name}`
-        : undefined;
+    if (
+      tau.state.projectRemoval ||
+      tau.state.projectRename ||
+      tau.state.remoteDialogOpen ||
+      (guards && !guards.ready())
+    )
+      return;
+    const path = app
+      ? action.path.startsWith('/') && !action.path.includes('\0')
+        ? action.path
+        : undefined
+      : native
+        ? form.choices.find((c) => c.path === action.path)?.path
+        : /^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,79}$/.test(name)
+          ? `/sandbox/projects/${name}`
+          : undefined;
     if (!path) {
       form.error = native
         ? 'Choose an available project folder.'

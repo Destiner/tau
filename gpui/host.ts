@@ -88,15 +88,15 @@ const native: NativeTransport = {
   },
 };
 
-const candidate = process.env.TAU_GPUI_RUNTIME === 'candidate';
+const app = process.env.TAU_GPUI_RUNTIME === 'app';
 const isolated = process.env.TAU_GPUI_RUNTIME === 'isolated';
-if (candidate) {
+if (app) {
   const parent = Number(process.env.TAU_GPUI_NATIVE_PARENT);
   setInterval(() => {
     if (process.ppid !== parent) process.exit(1);
   }, 1000).unref();
 }
-const connected = candidate || isolated;
+const connected = app || isolated;
 const session = createSession(process.argv[2], connected ? native : undefined);
 const ack = ref(0);
 const records = computed(() => (connected ? captureDrafts() : []));
@@ -321,6 +321,6 @@ async function finish(ordered: boolean): Promise<void> {
 
 process.stdin.on('end', () => {
   // No pending native mutation can ever receive its reply after a lost pipe.
-  if (candidate && !closing) process.exit(1);
+  if (app && !closing) process.exit(1);
   if (!closing) void finish(false).catch(() => process.exit(1));
 });

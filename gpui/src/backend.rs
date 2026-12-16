@@ -47,9 +47,9 @@ fn publish(out: &Sender<Input>, item: Input) {
 impl Backend {
     pub fn new(out: Sender<Input>) -> Result<Self> {
         let events = out.clone();
-        #[cfg(feature = "candidate")]
-        let start = tau_lib::Runtime::candidate;
-        #[cfg(not(feature = "candidate"))]
+        #[cfg(feature = "app")]
+        let start = tau_lib::Runtime::desktop;
+        #[cfg(not(feature = "app"))]
         let start = tau_lib::Runtime::isolated;
         let runtime = Arc::new(
             start(Arc::new(move |event| {

@@ -1,10 +1,6 @@
 //! In-process window check on a fresh, loopback-only profile. No driver,
 //! accessibility permissions, hardware input or production application data.
-use crate::{
-    Tau,
-    bridge::Action,
-    workspace::{WorkspaceAction, WorkspaceOperation},
-};
+use crate::Tau;
 use gpui_kit::{Context, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Window};
 use std::{
     sync::OnceLock,
@@ -19,9 +15,9 @@ pub enum Probe {
 }
 
 static CHECK: OnceLock<Probe> = OnceLock::new();
-const PROMPT: &str = "candidate prompt";
-const REPLY: &str = "candidate reply";
-pub const TEXT: &str = "Candidate window draft";
+const PROMPT: &str = "Smoke prompt";
+const REPLY: &str = "Smoke reply";
+pub const TEXT: &str = "Smoke window draft";
 
 pub fn enable(probe: Probe) {
     let _ = CHECK.set(probe);
@@ -32,7 +28,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
         return;
     };
     let busy = probe == Probe::Busy;
-    window.on_next_frame(|_, _| eprintln!("candidate: frame"));
+    window.on_next_frame(|_, _| eprintln!("smoke: frame"));
     cx.spawn_in(window, async move |this, cx| {
         let start = Instant::now();
         let mut step = 0;
@@ -45,21 +41,12 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                     let view = &app.view;
                     match step {
                         0 if view.ready
-                            && view.workspace.mode == "choose"
-                            && !view.workspace.busy
-                            && view.workspace.choices.len() == 1
-                            && view.workspace.choices[0].name == "Sample" =>
+                            && view.projects.len() == 1
+                            && view.projects[0].name == "Existing project"
+                            && view.messages.is_empty() =>
                         {
-                            let action = WorkspaceAction {
-                                target: view.target.clone(),
-                                operation: WorkspaceOperation::Choose,
-                                token: view.workspace.token.clone(),
-                                path: view.workspace.choices[0].path.clone(),
-                                value: String::new(),
-                            };
-                            app.dispatch(Action::Workspace(action), cx);
                             step = 1;
-                            eprintln!("candidate: project");
+                            eprintln!("smoke: project");
                         }
                         1 if view.workspace.mode.is_empty()
                             && view.can_send
@@ -67,7 +54,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                             && window.is_window_active()
                             && app.editor.read(cx).focus_handle(cx).is_focused(window) =>
                         {
-                            eprintln!("candidate: focused");
+                            eprintln!("smoke: focused");
                             if probe == Probe::Crash {
                                 // Wait for the parent to inspect our direct children and kill us.
                                 step = 3;
@@ -90,13 +77,13 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                         {
                             app.submit(false, window, cx);
                             step = 4;
-                            eprintln!("candidate: sent");
+                            eprintln!("smoke: sent");
                         }
                         2 if !busy
                             && view.draft == TEXT
                             && app.editor.read(cx).value().as_ref() == TEXT =>
                         {
-                            eprintln!("candidate: edited");
+                            eprintln!("smoke: edited");
                             step = 3;
                             // Exercise AppKit termination, not just the menu shortcut.
                             #[cfg(target_os = "macos")]
@@ -114,7 +101,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                                     && assistant.kind == "assistant"
                                     && !assistant.text.is_empty()) =>
                         {
-                            eprintln!("candidate: streaming");
+                            eprintln!("smoke: streaming");
                             app.editor.update(cx, |editor, cx| {
                                 editor.replace_text_in_range(None, TEXT, window, cx)
                             });
@@ -125,7 +112,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                             && view.draft == TEXT
                             && app.editor.read(cx).value().as_ref() == TEXT =>
                         {
-                            eprintln!("candidate: edited");
+                            eprintln!("smoke: edited");
                             step = 6;
                             #[cfg(target_os = "macos")]
                             cx.quit();
@@ -138,7 +125,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                             && view.draft == TEXT
                             && app.editor.read(cx).value().as_ref() == TEXT =>
                         {
-                            eprintln!("candidate: confirming");
+                            eprintln!("smoke: confirming");
                             let event = KeyDownEvent {
                                 keystroke: Keystroke::parse("escape").expect("valid escape key"),
                                 is_held: false,
@@ -156,7 +143,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                         {
                             step = 8;
                             // Release the loopback server only after cancellation is observed.
-                            eprintln!("candidate: cancelled");
+                            eprintln!("smoke: cancelled");
                         }
                         8 if !view.streaming
                             && view.in_progress == 0
@@ -169,7 +156,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                                     && assistant.kind == "assistant" && assistant.text == REPLY) =>
                         {
                             step = 3;
-                            eprintln!("candidate: idle");
+                            eprintln!("smoke: idle");
                             #[cfg(target_os = "macos")]
                             cx.quit();
                             #[cfg(not(target_os = "macos"))]
@@ -183,7 +170,7 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
                 return;
             }
         }
-        eprintln!("candidate: timeout");
+        eprintln!("smoke: timeout");
         std::process::exit(1);
     })
     .detach();
@@ -191,6 +178,6 @@ pub fn attach(window: &mut Window, cx: &mut Context<Tau>) {
 
 pub fn drained() {
     if CHECK.get().is_some() {
-        eprintln!("candidate: drained");
+        eprintln!("smoke: drained");
     }
 }
