@@ -1,4 +1,6 @@
-use gpui_kit::{AnyElement, FontWeight, Role, TestSupportExt, Window, div, prelude::*, px, rgb};
+use gpui_kit::{
+    AnyElement, App, FontWeight, Role, TestSupportExt, Window, div, prelude::*, px, rgb,
+};
 
 use crate::theme::Theme;
 
@@ -35,7 +37,8 @@ pub(super) fn render(
     align: &[Option<Align>],
     user: bool,
     theme: Theme,
-    window: &Window,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Option<AnyElement> {
     if !bounded(rows, align.len()) {
         return None;
@@ -73,9 +76,6 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .w(total + px(2.))
-        .max_w_full()
-        .overflow_x_scroll()
         .border_1()
         .border_color(theme.border)
         .rounded(px(8.))
@@ -115,9 +115,17 @@ pub(super) fn render(
                 .text_size(size);
             strip = strip.child(body.child(view));
         }
-        table = table.child(strip);
+        table = if i == 0 {
+            table.child(strip.test_support())
+        } else {
+            table.child(strip)
+        };
     }
-    Some(table.into_any_element())
+    Some(
+        crate::scroll::horizontal(key, table, window, cx)
+            .w(total + px(2.))
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

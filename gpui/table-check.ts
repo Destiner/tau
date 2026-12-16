@@ -47,7 +47,7 @@ export default async function checkTables(
     await run(`type ${JSON.stringify(draft)}`);
     for (const appearance of ['light', 'dark']) {
       await run(`appearance ${appearance}`);
-      await run('resize 640 740');
+      await run('resize 640 640');
       await until(async () => {
         const [port] = await run('find id:transcript-viewport');
         return !!port && port.bounds.x + port.bounds.width <= 640;
@@ -65,10 +65,29 @@ export default async function checkTables(
         assert.equal(tasks.length, 2);
         assert(tasks.every((task) => task.disabled));
       }
-      const table = tables[0]!;
+      const table = tables[1]!;
       const x = table.bounds.x + table.bounds.width / 2;
       const y = table.bounds.y + table.bounds.height / 2;
-      await run(`scroll ${x} ${y} -160 0`);
+      const header = async () =>
+        (await run('find id:row-0 within=markdown-table')).at(-1)!.bounds;
+      const before = await header();
+      await run(`scroll ${x} ${y} -160 12`);
+      const sideways = await header();
+      assert(sideways.x < before.x, 'the table scrolled horizontally');
+      assert.equal(
+        sideways.y,
+        before.y,
+        'a sideways swipe moved the transcript',
+      );
+      await run(`scroll ${x} ${y} 80 0`);
+      const back = await header();
+      assert(back.x > sideways.x);
+      assert.equal(back.y, before.y, 'horizontal input became vertical motion');
+      await run(`scroll ${x} ${y} 0 40`);
+      const vertical = await header();
+      assert(vertical.y > back.y, 'vertical input must scroll the transcript');
+      assert.equal(vertical.x, back.x);
+      await run(`scroll ${x} ${y} 0 -200`);
       await expect('id:composer', { focused: true, value: draft });
       await expect('id:palette', null);
       await run('resize 1100 740');

@@ -426,7 +426,7 @@ impl Tau {
                         .min_w_0()
                         .max_w_full()
                         .child(
-                            table::render(&key, rows, align, user, theme, window)
+                            table::render(&key, rows, align, user, theme, window, cx)
                                 .unwrap_or_else(|| fragment(&key, text, user, theme)),
                         )
                         .into_any_element()

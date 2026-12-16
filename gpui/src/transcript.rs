@@ -149,6 +149,7 @@ fn activity_details(
         .when(matches!(message.kind.as_str(), "tool" | "thinking"), |d| {
             d.max_h(px(520.).min(window.viewport_size().height * 0.65))
                 .overflow_y_scroll()
+                .restrict_scroll_to_axis()
         })
         .child(body)
 }
@@ -690,6 +691,7 @@ impl Tau {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.transcript)
             .child(self.find_content(content))
     }

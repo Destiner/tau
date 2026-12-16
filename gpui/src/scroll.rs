@@ -8,8 +8,8 @@ use std::{
 };
 
 use gpui_kit::{
-    Context, Div, FollowMode, ListOffset, Pixels, ScrollHandle, TestSupportExt, Window,
-    base::{Button, Scrollbar, ScrollbarMode},
+    App, Axis, Context, Div, FollowMode, ListOffset, Pixels, ScrollHandle, TestSupportExt, Window,
+    base::{Button, ScrollableMask, Scrollbar, ScrollbarMode},
     div, point,
     prelude::*,
     px, rgb,
@@ -20,6 +20,26 @@ use crate::{Tau, bridge::View, find::FIND_CLEARANCE, theme::Theme, tooltip::Hint
 const POSITION_LIMIT: usize = 50;
 const FOLLOW_THRESHOLD: f32 = 48.;
 const DOWN: &[u8] = include_bytes!("../assets/product-icons/search-chevron-down.svg");
+
+// Keep the gesture mask fixed over the viewport while the content moves.
+// It claims sideways swipes before either transcript scroller sees them.
+pub fn horizontal(
+    key: &str,
+    content: impl StatefulInteractiveElement + Styled + IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let handle = window
+        .use_keyed_state(format!("horizontal:{key}"), cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
+    div()
+        .relative()
+        .min_w_0()
+        .max_w_full()
+        .child(content.w_full().overflow_hidden().track_scroll(&handle))
+        .child(ScrollableMask::new(Axis::Horizontal, &handle).id(key.to_owned()))
+}
 
 fn jump_fits_search(search_open: bool, viewport_height: Pixels) -> bool {
     // Keep the 30px target and its lower inset below Find's clearance.

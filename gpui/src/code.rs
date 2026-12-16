@@ -188,17 +188,22 @@ impl RenderOnce for Fence {
                     .border_color(theme.border)
                     .bg(rgb(self.background))
                     .child(
-                        div()
-                            .id("code-scroll")
-                            .overflow_x_scroll()
-                            .px(px(11.))
-                            .py(px(11.))
-                            .font_family(MONO)
-                            .text_size(theme.prose_size * 0.88)
-                            .line_height(px(19.5))
-                            .text_color(rgb(theme.text))
-                            .whitespace_nowrap()
-                            .child(code),
+                        crate::scroll::horizontal(
+                            &self.id,
+                            div()
+                                .id("code-scroll")
+                                .px(px(11.))
+                                .py(px(11.))
+                                .font_family(MONO)
+                                .text_size(theme.prose_size * 0.88)
+                                .line_height(px(19.5))
+                                .text_color(rgb(theme.text))
+                                .whitespace_nowrap()
+                                .child(code),
+                            window,
+                            cx,
+                        )
+                        .w_full(),
                     )
                     .child(
                         div()
