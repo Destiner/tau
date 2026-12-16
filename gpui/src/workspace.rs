@@ -1,6 +1,6 @@
 use crate::{
     Tau,
-    bridge::{Action, View},
+    bridge::Action,
     theme::{Size, Theme, Tone},
     tooltip::Hint,
 };
@@ -39,11 +39,21 @@ pub struct LocalProject {
 }
 
 impl WorkspaceView {
+    fn system_picker(&self) -> bool {
+        cfg!(feature = "app") && self.native && self.mode == "choose"
+    }
+
+    fn starts_picker(&self, previous_token: &str) -> bool {
+        self.system_picker()
+            && !self.token.is_empty()
+            && self.token != previous_token
+            && !self.disabled
+            && !self.busy
+            && self.error.is_empty()
+    }
+
     fn has_submit(&self) -> bool {
-        self.mode == "remove"
-            || !self.native
-            || !self.error.is_empty()
-            || (cfg!(feature = "app") && self.mode == "choose")
+        self.mode == "remove" || !self.native || !self.error.is_empty() || self.system_picker()
     }
 
     fn accepts(&self, operation: &WorkspaceOperation, path: &str) -> bool {
@@ -269,11 +279,12 @@ impl Tau {
             if form.mode != "choose" || form.disabled || self.workspace_blocked() {
                 return;
             }
+            let epoch = self.host_epoch;
             let token = form.token.clone();
             let target = self.view.target.clone();
+            self.workspace_ui.modal.focus(_window, cx);
             self.workspace_ui.picking = true;
             self.workspace_ui.picker_error.clear();
-            // Open the system panel during the user action, before spawning its receiver.
             let selected = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
                 files: false,
                 directories: true,
@@ -284,6 +295,9 @@ impl Tau {
             cx.spawn_in(_window, async move |this, cx| {
                 let selected = selected.await;
                 let _ = this.update_in(cx, |this, window, cx| {
+                    if this.host_epoch != epoch {
+                        return;
+                    }
                     this.workspace_ui.picking = false;
                     if this.view.target != target || this.view.workspace.token != token {
                         cx.notify();
@@ -303,7 +317,9 @@ impl Tau {
                                         .into();
                             }
                         }
-                        Ok(Ok(None)) => {}
+                        Ok(Ok(None)) => {
+                            this.workspace_operation(WorkspaceOperation::Close, String::new(), cx);
+                        }
                         _ => {
                             this.workspace_ui.picker_error =
                                 "The folder picker could not be opened. Try again.".into();
@@ -318,10 +334,12 @@ impl Tau {
         }
         self.workspace_operation(operation, String::new(), cx);
     }
-    pub fn sync_workspace(&mut self, next: &View, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn sync_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = &self.view;
         let form = &next.workspace;
-        let busy =
-            form.busy || self.workspace_ui.picking || self.quit_dispatch_pending_at(next.ack);
+        let busy = form.busy || self.workspace_ui.picking || self.quit_dispatch_pending();
+        // Only the host's new opening token may launch a panel, never a repaint or retry error.
+        let start_picker = form.starts_picker(&self.workspace_ui.token);
         let token = if form.mode.is_empty() {
             String::new()
         } else {
@@ -364,6 +382,8 @@ impl Tau {
             if !next.feedback_state.modal && !self.quit_open() && self.host.is_some() {
                 if busy {
                     self.workspace_ui.modal.focus(window, cx);
+                } else if start_picker {
+                    self.submit_workspace(WorkspaceOperation::Retry, window, cx);
                 } else if form.mode == "choose" && !form.native {
                     self.workspace_ui
                         .input
@@ -539,6 +559,23 @@ impl Tau {
         }
         let form = &self.view.workspace;
         let busy = form.busy || self.workspace_ui.picking || self.quit_dispatch_pending();
+        if form.system_picker() && busy && (!form.busy || form.error.is_empty()) {
+            // Keep focus and clicks off the workspace without showing a second dialog.
+            return Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .track_focus(&self.workspace_ui.modal)
+                    .tab_stop(false)
+                    .when(form.busy, |el| {
+                        el.flex().items_center().justify_center().child(
+                            crate::spinner::Spinner::for_status("Opening project", window, cx),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
         let removing = form.mode == "remove";
         let title = if removing {
             "Remove project?"
@@ -790,6 +827,26 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn only_a_fresh_desktop_open_launches_the_folder_picker() {
+        let mut form = native_form();
+        form.token = "open".into();
+        form.choices.clear();
+        assert_eq!(form.starts_picker(""), cfg!(feature = "app"));
+        assert!(!form.starts_picker("open"));
+        form.error = "Import failed".into();
+        assert!(!form.starts_picker(""));
+        form.error.clear();
+        form.busy = true;
+        assert!(!form.starts_picker(""));
+        form.busy = false;
+        form.mode = "remove".into();
+        assert!(!form.starts_picker(""));
+        form.mode = "choose".into();
+        form.native = false;
+        assert!(!form.starts_picker(""));
     }
 
     #[test]

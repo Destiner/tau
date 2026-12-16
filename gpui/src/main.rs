@@ -426,7 +426,6 @@ impl Tau {
         self.sync_composer(&next);
         self.sync_find(&next, window, cx);
         self.sync_picker(&next, window, cx);
-        self.sync_workspace(&next, window, cx);
         self.sync_remote(&next, window, cx);
         self.sync_settings(&next, window, cx);
         self.sync_attachments(&next, window, cx);
@@ -458,6 +457,7 @@ impl Tau {
         self.sync_projects(&next, window, cx);
         let highlighted = self.picker_selection();
         self.view = next;
+        self.sync_workspace(window, cx);
         self.keep_picker_selection(highlighted);
         if need_root_focus
             && !self.feature_modal()
