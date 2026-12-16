@@ -13,8 +13,15 @@ async function dragTranscript(
   await run(`move ${edge} ${start}`);
   await run(`drag ${edge} ${start} ${edge} ${y + 6} steps=8 duration=190`);
   await expect('id:jump-to-latest');
+  const [jump] = await run('find id:jump-to-latest');
+  const button = jump!.bounds;
+  assert.equal(x + width - button.x - button.width, 20);
+  assert.equal(y + height - button.y - button.height, 12);
   await expect('role:paragraph label:"History prompt 0"');
-  await run('click id:jump-to-latest');
+  const center = `${button.x + button.width / 2} ${button.y + button.height / 2}`;
+  await run(`move ${center}`);
+  await expect('id:tooltip', { label: 'Jump to Latest' });
+  await run(`click ${center}`);
   await expect('id:jump-to-latest', null);
   await expect(`role:paragraph label:"History prompt ${last}"`);
 }

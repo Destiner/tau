@@ -12,7 +12,7 @@ use gpui_kit::{
     base::{Button, Scrollbar, ScrollbarMode},
     div, point,
     prelude::*,
-    px, relative, rgb,
+    px, rgb,
 };
 
 use crate::{Tau, bridge::View, find::FIND_CLEARANCE, theme::Theme, tooltip::Hint};
@@ -390,8 +390,8 @@ impl Tau {
                 div()
                     .absolute()
                     .bottom(px(12.))
-                    .left(relative(0.5))
-                    .ml(px(-15.))
+                    .right(px(20.))
+                    .block_mouse_except_scroll()
                     .child(self.hints.button(
                         button,
                         "jump-to-latest",
