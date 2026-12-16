@@ -10,7 +10,7 @@ Same development seed, 1100 × 740. These are earlier real Linux captures, not a
 
 ## Apple Silicon trial
 
-For local work with your own provider, follow the **[Tau GPUI.app install, login and rollback guide](mac/README.md)**. The opt-in candidate has a separate identity, uses a dedicated Pi agent directory and lists only separate checkouts in its projects folder. Built-in tools run with your user permissions. No automatic project instructions, discovered extensions, SSH, attachments or file previews in this trial.
+For local work with your own provider, follow the **[Tau GPUI.app install, Pi profile and rollback guide](mac/README.md)**. The candidate defaults to a private Pi profile. `--use-existing-pi` reuses supported provider credentials, preferences and global MCP servers, which can run commands and refresh shared credentials. Its projects, sessions and drafts stay separate from regular Tau. Built-in tools run with your user permissions. No automatic project instructions, discovered extensions, SSH, attachments or file previews in this trial.
 
 ## Run the synthetic preview from the repository root
 
