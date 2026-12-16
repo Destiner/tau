@@ -14,10 +14,6 @@ pub(crate) struct Loopback {
 }
 
 pub(crate) fn enabled() -> bool {
-    #[cfg(unix)]
-    if crate::Candidate::current().is_some() {
-        return false;
-    }
     env::var("TAU_GPUI_LOOPBACK").as_deref() == Ok("1")
 }
 

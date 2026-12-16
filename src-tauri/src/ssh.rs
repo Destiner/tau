@@ -69,7 +69,7 @@ impl SshConnection {
         supported: bool,
     ) -> Result<Self, String> {
         check_ssh_support(supported)?;
-        #[cfg(not(feature = "tauri-app"))]
+        #[cfg(tau_isolated)]
         if crate::runtime::loopback::enabled() {
             let fixture = crate::runtime::loopback::Loopback::from_env()?;
             if connection_string != "tau-loopback" {
@@ -1012,7 +1012,11 @@ mod tests {
         if !shell.is_file() {
             return;
         }
+        let home = tempfile::tempdir().unwrap();
         let output = Command::new(shell)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
             .args([
                 "-c",
                 &remote_login_shell_command("printf tau-remote-shell-ok"),
@@ -1031,6 +1035,10 @@ mod tests {
             let directory = tempfile::tempdir().expect("remote directory fixture");
             std::fs::create_dir(directory.path().join("Alpha Project")).expect("remote child");
             let output = Command::new(shell)
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("SHELL", shell)
                 .args([
                     "-c",
                     &remote_directory_command(Some(

@@ -104,11 +104,6 @@ async function fixture(t, options = {}) {
   };
   class FileSettingsStorage {
     constructor(actualCwd, actualAgent) {
-      assert.notEqual(
-        options.sharedRead,
-        true,
-        'shared reads must not open settings storage',
-      );
       assert.equal(actualCwd, cwd);
       assert.equal(actualAgent, agentDir);
     }
@@ -156,11 +151,6 @@ async function fixture(t, options = {}) {
   }
   class DefaultPackageManager {
     constructor(config) {
-      assert.notEqual(
-        options.sharedRead,
-        true,
-        'shared reads must not resolve resources',
-      );
       assert.equal(config.cwd, cwd);
       assert.equal(config.agentDir, agentDir);
       assert.equal(config.commandOutput, 'capture');
@@ -245,11 +235,6 @@ async function fixture(t, options = {}) {
   const sdk = {
     SettingsManager: {
       fromStorage(actualStorage, config) {
-        assert.notEqual(
-          options.sharedRead,
-          true,
-          'shared reads must not initialize settings',
-        );
         assert.deepEqual(config, { projectTrusted: false });
         storage = actualStorage;
         return settings;
@@ -320,7 +305,6 @@ async function fixture(t, options = {}) {
     installation,
     sdk,
     internals,
-    sharedRead: options.sharedRead,
     emit: (event) => calls.events.push(event),
     prompt: async (interaction, signal) => {
       calls.prompts.push(interaction);
@@ -1330,186 +1314,6 @@ test('isolated helper retains model editing without permitting provider actions'
     'unsupported',
   );
   assert.equal(f.calls.login.length, 0);
-});
-
-test('shared reads allow missing configs without creating files or resolving resources', async (t) => {
-  const f = await fixture(t, { sharedRead: true });
-  const snapshot = await f.boundary.execute({ kind: 'read' });
-  assert.deepEqual(snapshot.errors, {});
-  assert.deepEqual(snapshot.packages, []);
-  assert.deepEqual(snapshot.enabledModels, []);
-  assert.equal(f.calls.resolve, 0);
-  assert.equal(f.calls.runtime[0].modelsPath, null);
-  await rejectsCode(f.calls.runtime[0].credentials.read('demo'), 'unsupported');
-  for (const name of [
-    'settings.json',
-    'models.json',
-    'auth.json',
-    'mcp.json',
-    'mcp-auth.json',
-  ])
-    assert.equal(existsSync(f.path(name)), false);
-});
-
-test('shared reads never initialize a missing agent directory', async (t) => {
-  let agent;
-  await rejectsCode(
-    fixture(t, {
-      sharedRead: true,
-      missingAgentDir: true,
-      initializeAgent: (path) => {
-        agent = path;
-      },
-    }),
-    'invalidConfig',
-  );
-  assert.equal(existsSync(agent), false);
-});
-
-test('shared metadata includes protected OAuth, custom models and MCP without loading resources', async (t) => {
-  const f = await fixture(t, {
-    sharedRead: true,
-    isolated: true,
-    initializeAgent(agent) {
-      put(
-        join(agent, 'extensions/never-load.mjs'),
-        'throw new Error("never load")',
-      );
-      symlinkSync('/unavailable-resource', join(agent, 'skills'));
-    },
-    files: {
-      'settings.json': {
-        enabledModels: ['custom/two', 'demo/one'],
-        packages: ['npm:unused'],
-        extensions: ['/unavailable-extension'],
-        skills: ['/unavailable-skill'],
-      },
-      'auth.json': {
-        demo: {
-          type: 'oauth',
-          access: 'synthetic-access',
-          refresh: 'synthetic-refresh',
-          expires: 123,
-        },
-      },
-      'models.json': {
-        providers: {
-          demo: { modelOverrides: { one: { name: 'Renamed' } } },
-          custom: {
-            name: 'Custom',
-            apiKey: '!never-execute',
-            models: [{ id: 'two', name: 'Two' }],
-          },
-        },
-      },
-      'mcp.json': {
-        mcpServers: {
-          remote: { url: 'https://example.test/mcp' },
-          local: { command: 'never-execute', args: ['synthetic-argument'] },
-        },
-      },
-      'mcp-auth.json': {
-        remote: {
-          tokens: {
-            access_token: 'synthetic-mcp-access',
-            token_type: 'Bearer',
-          },
-        },
-      },
-    },
-    internals: {
-      McpOAuthCredentialStore: class {
-        constructor(storage) {
-          this.storage = storage;
-        }
-        tokens(name) {
-          return this.storage.withLock((raw) => ({
-            result: JSON.parse(raw)[name]?.tokens,
-          }));
-        }
-      },
-    },
-  });
-  const before = readFileSync(f.path('auth.json'));
-  const snapshot = await f.boundary.snapshot();
-  assert.deepEqual(snapshot.errors, {});
-  assert.equal(snapshot.providers.find((p) => p.id === 'demo').status, 'oauth');
-  assert.equal(
-    snapshot.providers.find((p) => p.id === 'custom').status,
-    'external',
-  );
-  assert.equal(
-    snapshot.models.find((m) => m.key === 'demo/one').name,
-    'Renamed',
-  );
-  assert.equal(snapshot.models.find((m) => m.key === 'custom/two').name, 'Two');
-  assert.deepEqual(snapshot.enabledModels, ['custom/two', 'demo/one']);
-  assert.equal(
-    snapshot.servers.find((s) => s.id === 'remote').status,
-    'stored',
-  );
-  assert.equal(
-    snapshot.servers.find((s) => s.id === 'local').transport,
-    'stdio',
-  );
-  assert.deepEqual(snapshot.packages, []);
-  assert.equal(f.calls.resolve, 0);
-  assert.deepEqual(readFileSync(f.path('auth.json')), before);
-  for (const secret of [
-    'synthetic-access',
-    'synthetic-refresh',
-    'synthetic-mcp-access',
-    '!never-execute',
-    'synthetic-argument',
-  ])
-    assert.equal(JSON.stringify(snapshot).includes(secret), false);
-});
-
-test('shared mode rejects every mutation before catalogue or other work', async (t) => {
-  const f = await fixture(t, { sharedRead: true });
-  for (const kind of [
-    'setModels',
-    'providerLogin',
-    'providerLogout',
-    'mcpLogin',
-    'mcpLogout',
-    'setMcpEnabled',
-    'updatePackages',
-    'removePackage',
-    'setExtension',
-    'unknown',
-  ])
-    await rejectsCode(f.boundary.execute({ kind }), 'unsupported');
-  assert.equal(f.calls.runtime.length, 0);
-  assert.equal(f.calls.resolve, 0);
-  assert.deepEqual(f.calls.events, []);
-});
-
-test('shared reads retain no-follow, hardlink and size restrictions', async (t) => {
-  for (const kind of ['symlink', 'hardlink', 'directory', 'oversized']) {
-    await t.test(kind, async (t) => {
-      const f = await fixture(t, { sharedRead: true });
-      const outside = join(f.root, 'synthetic.json');
-      put(outside, {});
-      const path = f.path('auth.json');
-      if (kind === 'symlink') symlinkSync(outside, path);
-      if (kind === 'hardlink') linkSync(outside, path);
-      if (kind === 'directory') mkdirSync(path);
-      if (kind === 'oversized')
-        writeFileSync(path, Buffer.alloc(1024 * 1024 + 1));
-      await rejectsCode(f.boundary.snapshot(), 'invalidConfig');
-      assert.equal(f.calls.runtime.length, 0);
-    });
-  }
-});
-
-test('shared reads reject agent directory redirection', async (t) => {
-  const f = await fixture(t, { sharedRead: true });
-  const agent = dirname(f.path('settings.json'));
-  const moved = join(f.root, 'moved-agent');
-  renameSync(agent, moved);
-  symlinkSync(moved, agent);
-  await rejectsCode(f.boundary.snapshot(), 'conflict');
 });
 
 test('private SDK stdout/stderr and exception text cannot escape helper JSONL', (t) => {

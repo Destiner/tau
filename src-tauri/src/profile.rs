@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
-#[cfg(feature = "tauri-app")]
+#[cfg(not(tau_isolated))]
 use std::sync::LazyLock;
 
-#[cfg(not(all(desktop, dev)))]
+#[cfg(not(any(all(desktop, dev), test)))]
 pub const APP_DIRECTORY_NAME: &str = "tau";
 
 #[cfg(all(desktop, dev))]
@@ -12,7 +12,7 @@ pub const SESSION_REGISTRY_FILENAME: &str = ".tau.json";
 
 #[cfg(all(dev, feature = "tauri-app"))]
 pub const ENVIRONMENT_NAME: &str = "development";
-#[cfg(not(dev))]
+#[cfg(all(not(dev), feature = "tauri-app"))]
 pub const ENVIRONMENT_NAME: &str = "production";
 
 pub struct StorageProfile {
@@ -72,13 +72,13 @@ impl StorageProfile {
     }
 }
 
-#[cfg(feature = "tauri-app")]
+#[cfg(not(tau_isolated))]
 static PROFILE: LazyLock<Result<StorageProfile, String>> = LazyLock::new(|| {
-    #[cfg(all(desktop, dev))]
+    #[cfg(any(all(desktop, dev), test))]
     {
         StorageProfile::ephemeral()
     }
-    #[cfg(not(all(desktop, dev)))]
+    #[cfg(not(any(all(desktop, dev), test)))]
     {
         dirs::data_dir()
             .map(|path| StorageProfile::persistent(path.join(APP_DIRECTORY_NAME)))
@@ -86,15 +86,15 @@ static PROFILE: LazyLock<Result<StorageProfile, String>> = LazyLock::new(|| {
     }
 });
 
-#[cfg(feature = "tauri-app")]
+#[cfg(not(tau_isolated))]
 pub fn current() -> Result<&'static StorageProfile, String> {
     PROFILE.as_ref().map_err(Clone::clone)
 }
 
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 static ISOLATED: std::sync::OnceLock<StorageProfile> = std::sync::OnceLock::new();
 
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 pub fn current() -> Result<&'static StorageProfile, String> {
     if let Some(profile) = ISOLATED.get() {
         return Ok(profile);
@@ -111,7 +111,7 @@ pub fn current() -> Result<&'static StorageProfile, String> {
 
 /// The runner owns this directory across application restarts. No fallback
 /// to system paths, and no reseeding over an existing workspace.
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 pub(crate) fn initialize_isolated(root: &Path, resume: bool) -> Result<(), String> {
     let profile = StorageProfile {
         data_dir: root.join("tau"),

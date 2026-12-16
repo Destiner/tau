@@ -77,6 +77,7 @@ pub(super) fn project_registry_path() -> Result<PathBuf, String> {
     Ok(profile::current()?.data_dir().join("projects.json"))
 }
 
+#[cfg(any(feature = "tauri-app", tau_isolated))]
 pub(crate) fn registered_project(
     project_path: &str,
 ) -> Result<Option<crate::models::ProjectRecord>, String> {
@@ -99,10 +100,6 @@ pub(super) fn load_project_registry() -> Result<ProjectRegistry, String> {
     read_json_or_default(&project_registry_path()?)
 }
 pub fn pi_agent_dir() -> Result<PathBuf, String> {
-    #[cfg(all(unix, not(feature = "tauri-app")))]
-    if let Some(candidate) = crate::Candidate::current() {
-        return Ok(candidate.agent());
-    }
     if !crate::host_process::SUPPORTED {
         return Ok(profile::current()?.data_dir().join("pi"));
     }
@@ -140,7 +137,7 @@ pub(super) fn local_registry_path(project_path: &str) -> Result<PathBuf, String>
 pub(crate) fn default_session_dir(project_path: &str) -> Result<PathBuf, String> {
     let profile = profile::current()?;
     let directory = profile.session_dir(project_path, &pi_agent_dir()?);
-    #[cfg(not(feature = "tauri-app"))]
+    #[cfg(tau_isolated)]
     validate_isolated_session_storage(
         profile.data_dir().parent().ok_or("Invalid test profile.")?,
         &directory,
@@ -150,7 +147,7 @@ pub(crate) fn default_session_dir(project_path: &str) -> Result<PathBuf, String>
 
 /// Missing leaves are allowed for fresh sessions, but every existing ancestor
 /// must resolve in place. This also rejects dangling symlinks before writes.
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 pub(crate) fn validate_isolated_path(root: &Path, path: &Path) -> Result<(), String> {
     let unsafe_path = || "Local session storage is outside the test profile.".to_string();
     if !root.is_absolute()
@@ -184,12 +181,12 @@ pub(crate) fn validate_isolated_path(root: &Path, path: &Path) -> Result<(), Str
 
 /// Existing files must not alias another profile through a hardlink. Open every
 /// component without following links and inspect the descriptor, not a prior stat.
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 pub(crate) fn open_isolated_file(path: &Path) -> Result<Option<fs::File>, String> {
     open_isolated_entry(path, false, false)
 }
 
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 fn open_isolated_entry(
     path: &Path,
     directory_leaf: bool,
@@ -302,14 +299,14 @@ fn open_isolated_entry(
     Ok(Some(opened))
 }
 
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 pub(crate) fn validate_isolated_session_file(root: &Path, path: &Path) -> Result<(), String> {
     validate_isolated_path(root, path)?;
     open_isolated_file(path)?;
     Ok(())
 }
 
-#[cfg(not(feature = "tauri-app"))]
+#[cfg(tau_isolated)]
 pub(super) fn validate_isolated_session_storage(
     root: &Path,
     directory: &Path,
@@ -341,14 +338,14 @@ pub(super) fn validate_isolated_session_storage(
 pub(super) fn read_json_or_default<T: DeserializeOwned + Default>(
     path: &Path,
 ) -> Result<T, String> {
-    #[cfg(feature = "tauri-app")]
+    #[cfg(not(tau_isolated))]
     let bytes = {
         if !path.exists() {
             return Ok(T::default());
         }
         fs::read(path).map_err(|error| format!("Could not read {}: {error}", path.display()))?
     };
-    #[cfg(not(feature = "tauri-app"))]
+    #[cfg(tau_isolated)]
     let bytes = {
         use std::io::Read;
         const LIMIT: u64 = 8 * 1024 * 1024;
@@ -364,10 +361,10 @@ pub(super) fn read_json_or_default<T: DeserializeOwned + Default>(
         }
         bytes
     };
-    #[cfg(feature = "tauri-app")]
+    #[cfg(not(tau_isolated))]
     let parsed = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Could not parse {}: {error}", path.display()));
-    #[cfg(not(feature = "tauri-app"))]
+    #[cfg(tau_isolated)]
     let parsed = serde_json::from_slice(&bytes)
         .map_err(|_| "Could not parse isolated settings.".to_string());
     parsed
@@ -377,20 +374,20 @@ pub(super) fn write_json_atomic(path: &Path, value: &impl serde::Serialize) -> R
     let parent = path
         .parent()
         .ok_or_else(|| "The settings path is invalid.".to_string())?;
-    #[cfg(feature = "tauri-app")]
+    #[cfg(not(tau_isolated))]
     fs::create_dir_all(parent)
         .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
     let temporary = path.with_extension("tmp");
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|error| format!("Could not encode Tau settings: {error}"))?;
-    #[cfg(feature = "tauri-app")]
+    #[cfg(not(tau_isolated))]
     {
         fs::write(&temporary, bytes)
             .map_err(|error| format!("Could not write {}: {error}", temporary.display()))?;
         fs::rename(&temporary, path)
             .map_err(|error| format!("Could not save {}: {error}", path.display()))
     }
-    #[cfg(not(feature = "tauri-app"))]
+    #[cfg(tau_isolated)]
     {
         open_isolated_file(path)?;
         let existing_temporary = open_isolated_file(&temporary)
@@ -475,7 +472,7 @@ pub(super) fn write_json_atomic(path: &Path, value: &impl serde::Serialize) -> R
     }
 }
 
-#[cfg(all(test, not(feature = "tauri-app")))]
+#[cfg(all(test, tau_isolated))]
 mod isolated_tests {
     use super::*;
     use serde_json::json;

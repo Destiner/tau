@@ -6,8 +6,8 @@ fn fake_pi_round_trips_jsonl_and_cleans_up_after_successful_exit() {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let fixture = NativePiFixture::new(None);
-    let _candidate = EnvironmentGuard::set(&[
-        ("TAU_GPUI_RUNTIME", Some(OsStr::new("candidate"))),
+    let _gpui = EnvironmentGuard::set(&[
+        ("TAU_GPUI_RUNTIME", Some(OsStr::new("app"))),
         ("TAU_GPUI_NATIVE_PARENT", Some(OsStr::new("42"))),
     ]);
     let (app, events) = fixture.app_and_events();

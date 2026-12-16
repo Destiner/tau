@@ -62,23 +62,6 @@ fn start_pi_with<H: host::Host>(
     require_local_pi()?;
     validate_runtime_id(&runtime_id)?;
     validate_start_paths(&project_path, session_path.as_deref())?;
-    #[cfg(all(unix, not(feature = "tauri-app")))]
-    if let Some(candidate) = crate::Candidate::current() {
-        let mut command = candidate.pi_command()?;
-        let helper = crate::pi_helper::provision(crate::profile::current()?.data_dir())?;
-        command
-            .args(["--mode", "rpc", "--extension"])
-            .arg(helper)
-            .current_dir(&project_path);
-        configure_session_arguments(
-            &mut command,
-            Some(&crate::storage::default_session_dir(&project_path)?),
-            session_path.as_deref(),
-        );
-        let trust =
-            project_trust::TrustLaunch::local(&mut command, candidate.entry(), project_path);
-        return spawn_command(app, state, owner_id, runtime_id, command, Some(trust));
-    }
     let resolved_pi_path = resolve_pi_binary();
     app.observe(host::Observation::Process {
         event: "pi.process.resolved",
@@ -105,6 +88,10 @@ fn start_pi_with<H: host::Host>(
     command
         .env_remove("TAU_GPUI_RUNTIME")
         .env_remove("TAU_GPUI_NATIVE_PARENT");
+    #[cfg(all(feature = "gpui-app", not(feature = "tauri-app")))]
+    command
+        .env("TAU_GPUI_RUNTIME", "app")
+        .env("TAU_GPUI_NATIVE_PARENT", std::process::id().to_string());
     configure_child_path(&mut command, &executable_paths)?;
     let helper_path = crate::pi_helper::provision(crate::profile::current()?.data_dir())?;
     command

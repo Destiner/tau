@@ -1,25 +1,25 @@
-//! Desktop command surface for the isolated native preview. The Tauri command
-//! wrappers and this entry point both call the same process and storage code.
-#[cfg(unix)]
-pub(crate) mod candidate;
-#[cfg(unix)]
-pub(crate) mod candidate_scope;
-#[cfg(unix)]
-mod candidate_workspace;
+//! GPUI dispatches the same Pi and storage operations as the Tauri wrappers.
+//! Only the fixture build includes the preview's filesystem and SSH policies.
+#[cfg(tau_isolated)]
 pub(crate) mod loopback;
+#[cfg(tau_isolated)]
 mod projects;
 
 use crate::{pi, profile, storage};
 use serde_json::Value;
-use std::{env, path::PathBuf, sync::Arc};
+#[cfg(tau_isolated)]
+use std::env;
+use std::{path::PathBuf, sync::Arc};
 
 pub struct Runtime {
     pi: pi::RuntimeHost,
     root: PathBuf,
+    #[cfg(tau_isolated)]
     loopback: Option<loopback::Loopback>,
     _lease: std::fs::File,
 }
 
+#[cfg(tau_isolated)]
 fn directory(name: &str) -> Result<PathBuf, String> {
     let path = env::var_os(name).map(PathBuf::from).unwrap_or_default();
     if !path.is_absolute() || !path.is_dir() {
@@ -29,10 +29,12 @@ fn directory(name: &str) -> Result<PathBuf, String> {
         .map_err(|_| format!("Cannot resolve {name}"))
 }
 
+#[cfg(tau_isolated)]
 fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
     storage::validate_isolated_path(root, path).is_ok() && path.exists()
 }
 
+#[cfg(tau_isolated)]
 fn local_session_path_is_safe(root: &std::path::Path, command: &str, value: &Value) -> bool {
     match value {
         Value::Null => command == "start_pi",
@@ -48,8 +50,33 @@ fn local_session_path_is_safe(root: &std::path::Path, command: &str, value: &Val
 }
 
 impl Runtime {
-    /// Only the test runner opts into actual process execution. Even release
-    /// builds of this host cannot open the installed app's storage profile.
+    /// Only window preferences and the native draft journal are GPUI-specific.
+    #[cfg(not(tau_isolated))]
+    pub fn desktop_directory() -> Result<PathBuf, String> {
+        Ok(profile::current()?.data_dir().join("gpui"))
+    }
+
+    #[cfg(not(tau_isolated))]
+    pub fn desktop(emit: Arc<dyn Fn(Value) + Send + Sync>) -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = Self::desktop_directory()?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&root)
+            .map_err(|_| "Cannot create the GPUI draft folder.")?;
+        let lease = std::fs::File::open(&root).map_err(|_| "Cannot open the GPUI draft folder.")?;
+        lease
+            .try_lock()
+            .map_err(|_| "Tau GPUI is already running.")?;
+        Ok(Self {
+            pi: pi::RuntimeHost::new(emit),
+            root,
+            _lease: lease,
+        })
+    }
+
+    #[cfg(tau_isolated)]
     pub fn isolated(emit: Arc<dyn Fn(Value) + Send + Sync>) -> Result<Self, String> {
         let root = directory("TAU_GPUI_TEST_ROOT")?;
         if !root
@@ -156,16 +183,32 @@ impl Runtime {
     }
 
     pub fn recovery_directory(&self) -> PathBuf {
-        self.root.join("tau")
+        #[cfg(tau_isolated)]
+        return self.root.join("tau");
+        #[cfg(not(tau_isolated))]
+        self.root.clone()
+    }
+
+    #[cfg(not(tau_isolated))]
+    pub fn invoke(&self, command: &str, args: Value) -> Result<Value, Value> {
+        match command {
+            "read_pi_frontend_revision"
+            | "claim_pi_frontend"
+            | "start_pi"
+            | "start_pi_remote"
+            | "send_pi"
+            | "stop_pi"
+            | "agent_settings_request"
+            | "agent_settings_close"
+            | "agent_settings_cancel" => self.pi.invoke(command, args),
+            _ => storage::invoke(command, args).map_err(Value::String),
+        }
     }
 
     /// Run off the foreground thread. Like Tauri, return structured errors (in
     /// particular ownership conflicts) to the controller, not just strings.
+    #[cfg(tau_isolated)]
     pub fn invoke(&self, command: &str, args: Value) -> Result<Value, Value> {
-        #[cfg(unix)]
-        if let Some(profile) = candidate::current() {
-            profile.authorize(command, &args).map_err(Value::String)?;
-        }
         // Validate raw registry records before any snapshot or remote read can use them.
         if (self.loopback.is_some()
             && !matches!(
@@ -356,7 +399,64 @@ impl Drop for Runtime {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(tau_isolated)))]
+#[test]
+fn desktop_mutations_use_the_existing_tau_registries() {
+    use serde_json::json;
+    use std::fs;
+    let profile = profile::current().unwrap();
+    let base = profile
+        .temporary_root()
+        .expect("tests must not use real data");
+    fs::create_dir(base.join("existing")).unwrap();
+    let project = base.join("existing").canonicalize().unwrap();
+    let session_dir = profile.session_dir(project.to_str().unwrap(), base);
+    fs::create_dir_all(&session_dir).unwrap();
+    let path = session_dir.join("saved.jsonl");
+    fs::write(&path, b"{\"type\":\"session\",\"id\":\"saved\"}\n").unwrap();
+    let registry = session_dir.join(".tau.json");
+    fs::write(
+        &registry,
+        json!({"version":1,"activeSessionId":"saved","sessions":[
+            {"id":"saved","path":path,"name":"Earlier","archived":false}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let open = || Runtime::desktop(Arc::new(|_| panic!("no Pi expected")));
+    let runtime = open().unwrap();
+    assert!(open().is_err());
+    assert!(runtime.invoke("gpui_local_projects", json!({})).is_err());
+    let row = runtime
+        .invoke("import_project", json!({"path":project}))
+        .unwrap();
+    assert_eq!(row["sessions"][0]["id"], "saved");
+    assert_eq!(row["sessions"][0]["selected"], true);
+    runtime
+        .invoke(
+            "rename_project",
+            json!({"path":project, "name":"Shared name"}),
+        )
+        .unwrap();
+    runtime
+        .invoke(
+            "archive_session",
+            json!({"projectPath":project,"sessionId":"saved"}),
+        )
+        .unwrap();
+    drop(runtime);
+    let read = |p| serde_json::from_slice::<Value>(&fs::read(p).unwrap()).unwrap();
+    assert_eq!(
+        read(profile.data_dir().join("projects.json"))["projects"][0]["name"],
+        "Shared name"
+    );
+    assert_eq!(read(registry)["sessions"][0]["archived"], true);
+    assert!(!session_dir.join(".tau-dev.json").exists());
+    let workspace = open().unwrap().invoke("load_workspace", json!({})).unwrap();
+    assert_eq!(workspace["projects"][0]["sessions"][0]["archived"], true);
+}
+
+#[cfg(all(test, tau_isolated))]
 mod tests {
     use super::*;
 

@@ -17,6 +17,7 @@ required-features = ["tauri-app"]
 
 [features]
 default = ["tauri-app"]
+gpui-app = []
 tauri-app = [
     "dep:tauri-build",
     "dep:tauri",

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(test, feature = "tauri-app"))]
+#[cfg(any(test, not(tau_isolated)))]
 use std::fs::File;
 
 const MAX_SESSION_LINE_BYTES: usize = 64 * 1024 * 1024;
@@ -44,11 +44,11 @@ pub(super) fn discover_local_session(
 }
 
 fn regular_session_file(path: &Path) -> bool {
-    #[cfg(feature = "tauri-app")]
+    #[cfg(not(tau_isolated))]
     {
         fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
     }
-    #[cfg(not(feature = "tauri-app"))]
+    #[cfg(tau_isolated)]
     {
         super::registry::open_isolated_file(path).is_ok_and(|file| file.is_some())
     }
@@ -112,10 +112,10 @@ fn parse_session_file_with_limit(
     path: &Path,
     limit: usize,
 ) -> Result<Option<ParsedSession>, String> {
-    #[cfg(feature = "tauri-app")]
+    #[cfg(not(tau_isolated))]
     let file =
         File::open(path).map_err(|error| format!("Could not read a saved Pi session: {error}"))?;
-    #[cfg(not(feature = "tauri-app"))]
+    #[cfg(tau_isolated)]
     let Some(file) = super::registry::open_isolated_file(path)?
     else {
         return Ok(None);
@@ -266,7 +266,29 @@ mod tests {
         assert_eq!(parsed.name, "Still available");
     }
 
-    #[cfg(all(unix, not(feature = "tauri-app")))]
+    #[cfg(not(tau_isolated))]
+    #[test]
+    fn production_discovery_accepts_verified_transcripts_outside_default_directory() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let directory = root.join("default-sessions");
+        let elsewhere = root.join("workflow-sessions");
+        fs::create_dir(&elsewhere).unwrap();
+        let path = elsewhere.join("saved.jsonl");
+        fs::write(&path, b"{\"type\":\"session\",\"id\":\"saved\"}\n").unwrap();
+        assert_eq!(
+            discover_local_session(&directory, path.to_str().unwrap(), "saved").unwrap(),
+            Some(path.clone())
+        );
+        assert!(
+            discover_local_session(&directory, path.to_str().unwrap(), "different")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!directory.exists());
+    }
+
+    #[cfg(all(unix, tau_isolated))]
     #[test]
     fn isolated_discovery_rejects_hardlinked_candidates() {
         let directory = tempfile::tempdir().unwrap();

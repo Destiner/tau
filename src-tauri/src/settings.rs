@@ -39,22 +39,6 @@ pub fn read_model_scope(
 
 pub(crate) fn read_model_scope_inner() -> Result<Vec<String>, String> {
     let path = pi_agent_dir()?.join("settings.json");
-    #[cfg(all(unix, not(feature = "tauri-app")))]
-    if crate::Candidate::current().is_some() {
-        use std::io::Read;
-        let Some(file) = crate::storage::open_isolated_file(&path)? else {
-            return Ok(Vec::new());
-        };
-        const LIMIT: u64 = 1024 * 1024;
-        let mut settings = String::new();
-        file.take(LIMIT + 1)
-            .read_to_string(&mut settings)
-            .map_err(|_| "Cannot read Pi model settings.")?;
-        if settings.len() as u64 > LIMIT {
-            return Err("Pi model settings are too large.".into());
-        }
-        return Ok(parse_model_scope(settings.trim_start_matches('\u{feff}')));
-    }
     Ok(fs::read_to_string(path)
         .map(|settings| parse_model_scope(&settings))
         .unwrap_or_default())
@@ -157,6 +141,9 @@ mod tests {
             )
             .expect("Pi settings");
             let output = std::process::Command::new(shell)
+                .env_clear()
+                .env("HOME", directory.path())
+                .env("PATH", "/usr/bin:/bin")
                 .args(["-c", &remote_settings_command()])
                 .env("SHELL", shell)
                 .env("PI_CODING_AGENT_DIR", directory.path())

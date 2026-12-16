@@ -19,10 +19,10 @@ function fail(message: string): never {
 
 function validateStartup(): void {
   if (
-    process.env.TAU_GPUI_RUNTIME === 'candidate' ||
+    process.env.TAU_GPUI_RUNTIME === 'app' ||
     process.env.TAU_GPUI_NATIVE_PARENT !== undefined
   ) {
-    fail('unexpected candidate environment.');
+    fail('unexpected GPUI environment.');
   }
   const args = process.argv.slice(2);
   if (args[0] !== '--mode' || args[1] !== 'rpc') {

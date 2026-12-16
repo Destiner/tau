@@ -4,7 +4,7 @@ mod admin;
 mod app;
 #[cfg(feature = "tauri-app")]
 mod cloud;
-#[cfg(all(desktop, any(dev, test)))]
+#[cfg(all(desktop, dev))]
 mod dev_workspace;
 #[cfg(feature = "tauri-app")]
 mod feedback;
@@ -33,7 +33,5 @@ pub use app::update_swap_helper_exit_code;
 
 #[cfg(not(feature = "tauri-app"))]
 mod runtime;
-#[cfg(all(unix, not(feature = "tauri-app")))]
-pub use runtime::candidate::Candidate;
 #[cfg(not(feature = "tauri-app"))]
 pub use runtime::Runtime;

@@ -4,12 +4,14 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 /// Uses the Vue command names and camelCase arguments without a second storage model.
-/// Unknown commands fail closed. Remote inspection commands require the host's
-/// explicit opt-in before dispatch because they launch the system SSH client.
-pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
+/// Unknown commands fail closed.
+pub(crate) fn invoke(command: &str, args: Value) -> Result<Value, String> {
     if !args.is_null() && !args.is_object() {
         return Err("Command arguments must be an object.".into());
     }
+    #[cfg(tau_isolated)]
+    let mut args = args;
+    #[cfg(tau_isolated)]
     if matches!(
         command,
         "load_workspace"
@@ -55,6 +57,7 @@ pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
         }
     }
     match command {
+        #[cfg(tau_isolated)]
         "validate_isolated_workspace" => {
             let root: std::path::PathBuf = arg(&args, "root")?;
             validate_local_storage(&root)?;
@@ -73,14 +76,6 @@ pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
                 return Err("The workspace is outside the test profile.".into());
             }
             for project in registry.projects {
-                #[cfg(unix)]
-                if crate::Candidate::current().is_some() && project.remote.is_none() {
-                    crate::runtime::candidate_scope::registration(
-                        &root.join("tau"),
-                        project.path.as_ref(),
-                    )?;
-                    continue;
-                }
                 let valid = if project.remote.is_some() {
                     loopback
                         .as_ref()
@@ -176,6 +171,7 @@ pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
         )?),
         "read_saved_transcript" => {
             let project_path: String = arg(&args, "projectPath")?;
+            #[cfg(tau_isolated)]
             if let Some(project) = registered_project(&project_path)?.filter(|p| p.remote.is_some())
             {
                 let fixture = crate::runtime::loopback::Loopback::from_env()?;
@@ -198,6 +194,7 @@ pub(crate) fn invoke(command: &str, mut args: Value) -> Result<Value, String> {
     }
 }
 
+#[cfg(tau_isolated)]
 fn validate_local_storage(root: &std::path::Path) -> Result<(), String> {
     let projects = project_registry_path()?;
     validate_isolated_session_file(root, &projects)?;
@@ -233,10 +230,14 @@ mod tests {
         assert!(invoke("probe_remote_project", json!({})).is_err());
         assert!(invoke("read_remote_model_scope", json!({})).is_err());
         assert!(invoke("load_workspace", json!([])).is_err());
-        assert!(invoke("register_session", json!({"projectPath": 3})).is_err());
-        assert!(invoke("set_project_collapsed", json!({"path": "unused"})).is_err());
+        #[cfg(tau_isolated)]
+        {
+            assert!(invoke("register_session", json!({"projectPath": 3})).is_err());
+            assert!(invoke("set_project_collapsed", json!({"path": "unused"})).is_err());
+        }
     }
 
+    #[cfg(tau_isolated)]
     #[test]
     fn preexisting_import_registry_cannot_redirect_session_reads() {
         let temporary = tempfile::tempdir().unwrap();

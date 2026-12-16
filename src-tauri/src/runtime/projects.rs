@@ -51,12 +51,6 @@ pub(super) fn local_projects(root: &Path) -> Result<Vec<LocalProject>, String> {
     let mut choices = Vec::new();
     for entry in std::fs::read_dir(&projects).map_err(|_| "Cannot read isolated projects.")? {
         let path = entry.map_err(|_| "Cannot read isolated projects.")?.path();
-        #[cfg(unix)]
-        if crate::Candidate::current().is_some()
-            && super::candidate_scope::project(root, &path).is_err()
-        {
-            continue;
-        }
         if validate_import(root, &path).is_err() {
             continue;
         }

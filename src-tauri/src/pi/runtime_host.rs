@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn private_settings_commands_require_the_claim_and_reject_unsafe_actions() {
+    fn settings_commands_require_the_claim_and_reject_unsupported_actions() {
         let host = RuntimeHost::new(Arc::new(|_| panic!("unexpected public Pi event")));
         let owner = uuid::Uuid::new_v4().to_string();
         let settings = uuid::Uuid::new_v4().to_string();
@@ -274,8 +274,11 @@ mod tests {
             json!({"kind":"read","path":"outside"}),
             json!({"kind":"providerLogin","targetId":"t","revision":"r","provider":"p","method":"oauth"}),
             json!({"kind":"providerLogout","targetId":"t","revision":"r","provider":"p"}),
+            #[cfg(tau_isolated)]
             json!({"kind":"setMcpEnabled","targetId":"t","revision":"r","server":"s","enabled":true}),
+            #[cfg(tau_isolated)]
             json!({"kind":"updatePackages","targetId":"t","revision":"r","packages":["p"]}),
+            #[cfg(tau_isolated)]
             json!({"kind":"setExtension","targetId":"t","revision":"r","package":"p","extension":"e","enabled":true}),
         ] {
             assert_eq!(

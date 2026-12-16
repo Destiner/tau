@@ -334,11 +334,11 @@ function removeAttachmentDirectory(path: string): void {
   }
 }
 
-const candidateGuard = Symbol.for('tau.candidate.guard');
+const parentGuard = Symbol.for('tau.gpui.parent.guard');
 const attachmentKey = Symbol.for('tau.attachments.v1');
 const processState = globalThis as typeof globalThis & {
   [attachmentKey]?: AttachmentState;
-  [candidateGuard]?: boolean;
+  [parentGuard]?: boolean;
 };
 
 function attachmentState(): AttachmentState {
@@ -674,21 +674,22 @@ type ReloadAPI = {
 };
 
 export default function (pi: ReloadAPI): void {
-  if (process.env.TAU_GPUI_RUNTIME === 'candidate') {
+  if (process.env.TAU_GPUI_RUNTIME === 'app') {
     const parent = Number(process.env.TAU_GPUI_NATIVE_PARENT);
-    if (
-      Number.isInteger(parent) &&
-      parent > 1 &&
-      !processState[candidateGuard]
-    ) {
-      processState[candidateGuard] = true;
+    if (Number.isInteger(parent) && parent > 1 && !processState[parentGuard]) {
+      processState[parentGuard] = true;
       setInterval(() => {
-        if (process.ppid !== parent) process.exit(1);
+        // A launcher shim may remain Pi's immediate parent.
+        if (process.ppid === parent) return;
+        try {
+          process.kill(parent, 0);
+        } catch {
+          process.exit(1);
+        }
       }, 1000).unref();
     }
-  } else if (pi.on) {
-    registerAttachments(pi);
   }
+  if (pi.on) registerAttachments(pi);
   const nonce = process.env.TAU_PROJECT_TRUST_NONCE;
   const privateNonce =
     nonce && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(nonce)
