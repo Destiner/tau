@@ -158,23 +158,22 @@ mod native {
         Ok(unsafe { File::from_raw_fd(result) })
     }
 
-    fn identity(a: &Stat, b: &Stat) -> bool {
+    fn stable(a: &Stat, b: &Stat) -> bool {
+        // Sibling activity changes directory timestamps, size and link count.
+        // Pin each directory by identity and permissions, not its contents.
         a.st_dev == b.st_dev
             && a.st_ino == b.st_ino
             && a.st_mode == b.st_mode
             && a.st_uid == b.st_uid
             && a.st_gid == b.st_gid
-            && a.st_nlink == b.st_nlink
             && a.st_rdev == b.st_rdev
-    }
-
-    fn stable(a: &Stat, b: &Stat) -> bool {
-        identity(a, b)
-            && a.st_size == b.st_size
-            && a.st_mtime == b.st_mtime
-            && a.st_mtime_nsec == b.st_mtime_nsec
-            && a.st_ctime == b.st_ctime
-            && a.st_ctime_nsec == b.st_ctime_nsec
+            && (a.st_mode & libc::S_IFMT == libc::S_IFDIR
+                || (a.st_nlink == b.st_nlink
+                    && a.st_size == b.st_size
+                    && a.st_mtime == b.st_mtime
+                    && a.st_mtime_nsec == b.st_mtime_nsec
+                    && a.st_ctime == b.st_ctime
+                    && a.st_ctime_nsec == b.st_ctime_nsec))
     }
 
     fn safe(stat: &Stat, project: bool, directory: bool) -> bool {
@@ -351,7 +350,7 @@ mod native {
         after_read();
         authorize()?;
         check_time()?;
-        if !identity(&root_stat, &stat(root.as_raw_fd())?) || !no_acl(&root) {
+        if !stable(&root_stat, &stat(root.as_raw_fd())?) || !no_acl(&root) {
             return Err(());
         }
         for (index, pin) in pins.iter().enumerate() {
@@ -364,13 +363,7 @@ mod native {
             let current = stat(pin.file.as_raw_fd())?;
             let linked = entry(parent, &pin.name)?;
             let directory = index + 1 != pins.len();
-            // Ancestor directory timestamps can change for unrelated siblings.
-            let unchanged = if pin.project {
-                stable(&pin.initial, &current)
-            } else {
-                identity(&pin.initial, &current)
-            };
-            if !unchanged
+            if !stable(&pin.initial, &current)
                 || !stable(&current, &linked)
                 || !safe(&current, pin.project, directory)
                 || !no_acl(&pin.file)
@@ -539,6 +532,22 @@ mod tests {
             || std::thread::sleep(std::time::Duration::from_millis(1550)),
         )
         .is_err());
+    }
+
+    #[test]
+    fn sibling_changes_do_not_invalidate_a_pinned_path() {
+        let (temp, r) = fixture();
+        let result = native::read(
+            &components(&r.path).unwrap(),
+            components(&r.project).unwrap().len(),
+            r.limit,
+            || Ok(()),
+            || {
+                fs::create_dir(temp.path().join("other-project")).unwrap();
+                fs::create_dir(std::path::Path::new(&r.project).join("other-folder")).unwrap();
+            },
+        );
+        assert_eq!(result, Ok((b"hello".to_vec(), false)));
     }
 
     #[test]
