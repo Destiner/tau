@@ -302,14 +302,22 @@ impl Tau {
         let host_failed = self.host.is_none();
         let state = &self.view.feedback_state;
         let incident = state.incident.as_ref();
-        let title = if self.host_phase == HostPhase::Quitting {
+        #[cfg(feature = "app")]
+        let install_failed = self.updates.install_failed;
+        #[cfg(not(feature = "app"))]
+        let install_failed = false;
+        let title = if install_failed {
+            "Update Failed"
+        } else if self.host_phase == HostPhase::Quitting {
             "Closing Tau"
         } else if host_failed {
             "Session Host Stopped"
         } else {
             incident.map_or("Operation Failed", |i| i.title.as_str())
         };
-        let message = if host_failed {
+        let message = if install_failed {
+            "Tau couldn’t install the update. Restart your sessions, then check that Tau is in a writable Applications folder or install the latest DMG."
+        } else if host_failed {
             match self.host_phase {
                 HostPhase::Stopping => "Closing the interrupted session processes…",
                 HostPhase::Quitting => "Saving drafts…",

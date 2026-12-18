@@ -37,6 +37,8 @@ mod theme;
 mod tooltip;
 mod transcript;
 mod ui;
+#[cfg(feature = "app")]
+mod update;
 mod viewer;
 mod workspace;
 
@@ -88,6 +90,8 @@ struct Tau {
     scroll_ui: scroll::ScrollUi,
     expanded_activities: std::collections::VecDeque<String>,
     quit_ui: quit::QuitUi,
+    #[cfg(feature = "app")]
+    updates: update::Updates,
     feedback_ui: feedback::FeedbackUi,
     extension_ui: extension::ExtensionUi,
     composer_ui: composer::ComposerUi,
@@ -209,6 +213,8 @@ impl Tau {
             scroll_ui: Default::default(),
             expanded_activities: Default::default(),
             quit_ui: quit::QuitUi::new(window, cx),
+            #[cfg(feature = "app")]
+            updates: Default::default(),
             feedback_ui: feedback::FeedbackUi::new(cx),
             extension_ui: Default::default(),
             composer_ui: Default::default(),
@@ -225,6 +231,7 @@ impl Tau {
         this.launch(window, cx);
         #[cfg(feature = "app")]
         {
+            this.start_updates(cx);
             cx.activate(true);
             window.activate_window();
             #[cfg(feature = "smoke")]
@@ -234,6 +241,10 @@ impl Tau {
     }
 
     fn launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "app")]
+        {
+            self.updates.install_failed = false;
+        }
         self.host_epoch += 1;
         let epoch = self.host_epoch;
         let Ok((host, frames)) = Host::start() else {
@@ -333,15 +344,28 @@ impl Tau {
         self.sidebar_ui.cancel_drag();
         self.settings_ui.drop_provider_input();
         self.view = View::default();
+        #[cfg(feature = "app")]
+        let update = self.updates.take_restart(quit);
         let shutdown = cx.background_spawn(async move {
-            let result = host.finish();
+            let clean = host.finish();
+            #[cfg(feature = "app")]
+            let clean = clean && (update.is_none() || host.drain_requested());
             drop(host);
-            result
+            #[cfg(feature = "app")]
+            let install_failed =
+                quit && clean && update.is_some_and(|next| next.install().is_err());
+            #[cfg(not(feature = "app"))]
+            let install_failed = false;
+            (clean, install_failed)
         });
         cx.spawn(async move |this, cx| {
-            let clean = shutdown.await;
+            let (clean, install_failed) = shutdown.await;
             let _ = this.update(cx, |this, cx| {
-                if quit && clean {
+                #[cfg(feature = "app")]
+                {
+                    this.updates.install_failed = install_failed;
+                }
+                if quit && clean && !install_failed {
                     #[cfg(feature = "smoke")]
                     smoke_window::drained();
                     exit_app(cx);
@@ -691,14 +715,26 @@ fn tau_running() -> bool {
     use objc2_foundation::NSString;
 
     let current = NSRunningApplication::currentApplication();
-    let another_tau = ["com.destiner.tau", "com.destiner.tau.gpui"]
-        .iter()
-        .any(|id| {
-            NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id))
+    let another_tau = || {
+        ["com.destiner.tau", "com.destiner.tau.gpui"]
+            .iter()
+            .any(|id| {
+                NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+                    id,
+                ))
                 .iter()
                 .any(|app| app != current)
-        });
-    if !another_tau {
+            })
+    };
+    // Tauri spawns the replacement immediately before exiting. Give Launch
+    // Services a moment to retire that instance without allowing two writers.
+    for _ in 0..10 {
+        if !another_tau() {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !another_tau() {
         return false;
     }
     if let Some(main) = MainThreadMarker::new() {
