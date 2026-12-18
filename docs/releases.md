@@ -1,6 +1,22 @@
 # macOS release infrastructure
 
-**GPUI:** `bun run build:macos` builds the [Mac desktop app](../gpui/mac/README.md) with the production bundle ID and an ad-hoc signature. It does not install or publish anything. The workflow and updater below still target Tauri. Do not dispatch them for a GPUI release. Developer ID signing, notarization, and an upgrade path for existing installs must be verified separately before distribution.
+## GPUI signing and notarization
+
+`bun run build:macos` builds an ad-hoc [Mac desktop app](../gpui/mac/README.md). The [Apple Silicon workflow](../.github/workflows/gpui-mac.yml) tests it, then uses a disposable, self-signed identity to rehearse signing a copy, creating a DMG and checking the mounted app. PRs, pushes and manual runs with an empty `sign_commit` do not use release credentials.
+
+To verify Developer ID signing **without releasing**, after approval dispatch this workflow on `main` with the reviewed, full 40-character current main SHA:
+
+```sh
+gh workflow run gpui-mac.yml --ref main -f sign_commit="$REVIEWED_SHA"
+```
+
+The protected job only accepts the same run’s tested production bundle and verifies its digest and main SHA before using the five Apple secrets in the existing main-only `release` environment. It doesn't install dependencies or rebuild. The CI-only Swift helper imports the certificate over stdin into a disposable Keychain, restores the search list, and removes the keychain. It uses macOS file-keychain APIs and requires the Security partition-list SPI. The original arm64 Bun 1.3.14 executable stays vendor-signed for JIT; update its SHA-256 pin in `scripts/macos/candidate.ts` when upgrading Bun.
+
+The app and DMG must each receive an Accepted [Apple Notary API](https://developer.apple.com/documentation/notaryapi/submitting-software-for-notarization-over-the-web) result and pass stapling, signature and Gatekeeper checks. The hosted runner's AWS CLI uploads each submission with Apple's temporary, scoped credentials. After cleanup the runner launches the signed app from the image against a disposable profile.
+
+Verify the exact run's `desktop` **and** `sign` jobs succeeded. The `gpui-signed-<run>-<attempt>` artifact contains the DMG and `receipt.json` with source SHA, version, hash and both submission IDs. Compare the DMG SHA-256 before testing. Artifacts in this public repository may be downloadable; the build input expires after one day and the signed candidate after seven. A failed or skipped signing job is not acceptance.
+
+This does **not** bump versions, create a tag, write a release, publish updater files or use updater keys. The Release workflow below still builds Tauri. Do not use it to ship GPUI; upgrading existing installs and future updates remain separate release work.
 
 ## Tauri releases
 
