@@ -44,11 +44,74 @@ jobs:
     needs: [preflight, build]
     permissions:
       contents: write
-    uses: ./.github/workflows/gpui-sign.yml
-    with:
-      sign_commit: ${{ github.sha }}
-      artifact: ${{ needs.build.outputs.artifact }}
-      sha256: ${{ needs.build.outputs.sha256 }}
-      version: ${{ needs.preflight.outputs.version }}
-      tag: ${{ needs.preflight.outputs.tag }}
-      draft: true
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-gpui-sign
+        with:
+          artifact: ${{ needs.build.outputs.artifact }}
+          sha256: ${{ needs.build.outputs.sha256 }}
+      - name: Sign, notarize and staple Tau.app and the DMG
+        env:
+          SIGN_COMMIT: ${{ github.sha }}
+          TAU_UPDATER_PUBLIC_KEY: ${{ secrets.TAU_UPDATER_PUBLIC_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          : "${TAU_UPDATER_PUBLIC_KEY:?Missing updater public key}"
+          : "${APPLE_CERTIFICATE:?Missing Apple certificate}" "${APPLE_CERTIFICATE_PASSWORD:?Missing certificate password}"
+          : "${APPLE_API_PRIVATE_KEY:?Missing Apple API private key}" "${APPLE_API_KEY:?Missing Apple key ID}" "${APPLE_API_ISSUER:?Missing Apple issuer}"
+          umask 077
+          node scripts/macos/candidate.ts sign
+      - name: Restore the runner keychain search list after interruptions
+        if: always() && hashFiles('scripts/macos/candidate.ts') != ''
+        run: node scripts/macos/candidate.ts cleanup
+      - name: Launch the signed app from the verified DMG with a disposable profile
+        env:
+          TAU_MAC_HOST: ${{ runner.environment }}
+        run: bash scripts/macos/launch-signed.sh
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+      - name: Install locked updater signer without credentials
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Sign and verify the exact GPUI app from the DMG for existing and future clients
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAU_UPDATER_PUBLIC_KEY: ${{ secrets.TAU_UPDATER_PUBLIC_KEY }}
+        run: |
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
+          node scripts/release-macos.ts
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          test "$(node scripts/release-version.mjs)" = "$VERSION"
+          test "$TAG" = "v$VERSION"
+          bash scripts/release-preflight.sh
+          assets="$GITHUB_WORKSPACE/gpui/target/release-assets/$VERSION"
+          expected=(
+            "$assets/tau-$VERSION-apple-silicon.dmg"
+            "$assets/tau-$VERSION-darwin-aarch64.tar.gz"
+            "$assets/tau-$VERSION-darwin-aarch64.tar.gz.sig"
+            "$assets/latest.json"
+          )
+          test "$(find "$assets" -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 4
+          for asset in "${expected[@]}"; do test -f "$asset"; done
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          gh release create "$TAG" "$assets"/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Tau $VERSION" --notes ''

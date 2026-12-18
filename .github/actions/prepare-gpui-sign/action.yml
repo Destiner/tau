@@ -1,0 +1,36 @@
+name: Prepare GPUI signing
+description: Verify the same-run Apple Silicon build before importing credentials.
+inputs:
+  artifact:
+    description: ID of the tested app archive
+    required: true
+  sha256:
+    description: Expected SHA-256 from the build job
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: 24
+        package-manager-cache: false
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      with:
+        artifact-ids: ${{ inputs.artifact }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/input
+    - name: Verify build provenance before importing credentials
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EXPECTED: ${{ inputs.sha256 }}
+      run: |
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        test "$(uname -m)" = arm64
+        test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+        command -v aws
+        archive="$RUNNER_TEMP/input/Tau.tar.gz"
+        test "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$EXPECTED"
+        mkdir -p gpui/target/bundle
+        tar -xzf "$archive" -C gpui/target/bundle
+        xcrun swiftc -O -parse-as-library scripts/macos/signing-keychain.swift -o "$RUNNER_TEMP/tau-keychain"

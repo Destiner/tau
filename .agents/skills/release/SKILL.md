@@ -10,7 +10,7 @@ Follow this flow only when explicitly invoked. Creating or editing this skill is
 
 ## Sources and boundaries
 
-Read `AGENTS.md`, `docs/releases.md`, `.github/workflows/release.yml`, `.github/workflows/gpui-mac.yml`, `.github/workflows/gpui-sign.yml`, and `scripts/release-preflight.sh` before acting. Current repository code and docs are authoritative; stop and clarify if they conflict with this flow. Use `gh` for GitHub operations and resolve the repository from `origin`; pass `--repo "$REPO"` explicitly. Variables in commands below must be filled from verified state, not guessed.
+Read `AGENTS.md`, `docs/releases.md`, `.github/workflows/release.yml`, `.github/workflows/gpui-mac.yml`, `.github/actions/prepare-gpui-sign/action.yml`, and `scripts/release-preflight.sh` before acting. Current repository code and docs are authoritative; stop and clarify if they conflict with this flow. Use `gh` for GitHub operations and resolve the repository from `origin`; pass `--repo "$REPO"` explicitly. Variables in commands below must be filled from verified state, not guessed.
 
 This skill does not change release infrastructure, manage signing credentials, merge branches, fix unrelated code, force-push, overwrite tags/assets, or publish without approval. Never expose credentials. Do not use Pi's multi-agent workflow tool: “Release workflow” here means GitHub Actions `.github/workflows/release.yml`.
 

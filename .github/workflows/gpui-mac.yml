@@ -153,8 +153,45 @@ jobs:
   sign:
     needs: desktop
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_commit == github.sha && !inputs.release_build
-    uses: ./.github/workflows/gpui-sign.yml
-    with:
-      sign_commit: ${{ inputs.sign_commit }}
-      artifact: ${{ needs.desktop.outputs.artifact }}
-      sha256: ${{ needs.desktop.outputs.sha256 }}
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-gpui-sign
+        with:
+          artifact: ${{ needs.desktop.outputs.artifact }}
+          sha256: ${{ needs.desktop.outputs.sha256 }}
+      - name: Sign, notarize and staple Tau.app and the DMG
+        env:
+          SIGN_COMMIT: ${{ inputs.sign_commit }}
+          TAU_UPDATER_PUBLIC_KEY: ${{ secrets.TAU_UPDATER_PUBLIC_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          : "${TAU_UPDATER_PUBLIC_KEY:?Missing updater public key}"
+          : "${APPLE_CERTIFICATE:?Missing Apple certificate}" "${APPLE_CERTIFICATE_PASSWORD:?Missing certificate password}"
+          : "${APPLE_API_PRIVATE_KEY:?Missing Apple API private key}" "${APPLE_API_KEY:?Missing Apple key ID}" "${APPLE_API_ISSUER:?Missing Apple issuer}"
+          umask 077
+          node scripts/macos/candidate.ts sign
+      - name: Restore the runner keychain search list after interruptions
+        if: always() && hashFiles('scripts/macos/candidate.ts') != ''
+        run: node scripts/macos/candidate.ts cleanup
+      - name: Launch the signed app from the verified DMG with a disposable profile
+        env:
+          TAU_MAC_HOST: ${{ runner.environment }}
+        run: bash scripts/macos/launch-signed.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gpui-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gpui/target/candidate/*.dmg
+            gpui/target/candidate/receipt.json
+          if-no-files-found: error
+          retention-days: 7
