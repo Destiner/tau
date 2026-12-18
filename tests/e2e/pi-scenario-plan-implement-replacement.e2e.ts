@@ -1,6 +1,8 @@
 import { expect, test } from './fixtures';
 import { releaseGate, waitForGate } from './pi-scenario-gates';
 
+test.use({ pausedClock: true });
+
 const scenarioUrl = '/?test-scenario=plan-implement-replacement';
 const planName = 'docs · RHI-6267 · Plan';
 const implementName = 'docs · RHI-6267 · Implement';
@@ -26,6 +28,8 @@ test('preserves and selects phases when a delayed probe discovers Implement', as
 
   await composer.fill('/mock-workflow');
   await page.getByRole('button', { name: 'Send Message' }).click();
+  // Let the first replacement probe fire, but not its retry while identity is held.
+  await page.clock.runFor(150);
   await waitForGate(page, hydrationGate);
   await expect(page.getByRole('heading', { name: planName })).toBeVisible();
   await releaseGate(page, hydrationGate);
