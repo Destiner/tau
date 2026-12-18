@@ -10,7 +10,7 @@ Follow this flow only when explicitly invoked. Creating or editing this skill is
 
 ## Sources and boundaries
 
-Read `AGENTS.md`, `docs/releases.md`, `.github/workflows/release.yml`, and `scripts/release-preflight.sh` before acting. Current repository code and docs are authoritative; stop and clarify if they conflict with this flow. Use `gh` for GitHub operations and resolve the repository from `origin`; pass `--repo "$REPO"` explicitly. Variables in commands below must be filled from verified state, not guessed.
+Read `AGENTS.md`, `docs/releases.md`, `.github/workflows/release.yml`, `.github/workflows/gpui-mac.yml`, `.github/workflows/gpui-sign.yml`, and `scripts/release-preflight.sh` before acting. Current repository code and docs are authoritative; stop and clarify if they conflict with this flow. Use `gh` for GitHub operations and resolve the repository from `origin`; pass `--repo "$REPO"` explicitly. Variables in commands below must be filled from verified state, not guessed.
 
 This skill does not change release infrastructure, manage signing credentials, merge branches, fix unrelated code, force-push, overwrite tags/assets, or publish without approval. Never expose credentials. Do not use Pi's multi-agent workflow tool: “Release workflow” here means GitHub Actions `.github/workflows/release.yml`.
 
@@ -20,7 +20,7 @@ This skill does not change release infrastructure, manage signing credentials, m
 - Require local `main`. Fetch `origin` and tags without forcing updates. If behind, fast-forward only; if diverged or on another branch, stop rather than merge, rebase, or switch automatically.
 - Inspect all local commits that will be pushed. Show their scope with the proposed release version before pushing; ask if anything appears unrelated or unexpected.
 - Inspect existing releases (including drafts), tags, and active/pending Release runs. Do not dispatch a competing run. If an unfinished draft/run exists, ask whether to resume it or prepare a separate release; never silently publish, delete, or supersede it.
-- Require the current versions in `package.json`, `src-tauri/tauri.conf.json`, and the root package in `src-tauri/Cargo.toml` / `src-tauri/Cargo.lock` to agree.
+- Require `node scripts/release-version.mjs` to succeed. It checks the GPUI app, both Cargo manifests and lockfiles, the native plist and the remaining Tauri metadata.
 - Unless the user already specified `patch`, `minor`, or `major`, ask with all three resulting version numbers. Apply ordinary stable SemVer arithmetic: patch increments patch; minor increments minor and resets patch; major increments major and resets minor and patch. Do not infer a bump from the diff or make special exceptions for `0.x`.
 - Set `VERSION` and `TAG=v<version>`. Verify neither the exact tag nor a release for it exists remotely. API errors are not evidence of absence. Stop on collisions rather than replacing anything.
 
@@ -32,9 +32,18 @@ Update only the version fields in:
 
 - `package.json`
 - `src-tauri/tauri.conf.json`
-- `src-tauri/Cargo.toml` (Tau's package, not dependencies)
+- `src-tauri/Cargo.toml` and `gpui/Cargo.toml` (package versions only)
+- `gpui/mac/Info.plist` (both `CFBundleShortVersionString` and `CFBundleVersion`)
 
-Refresh `src-tauri/Cargo.lock` through Cargo, for example with `cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 --no-deps`. Confirm its root Tau version updated; do not hand-edit dependency versions or run a broad dependency update. Inspect any other lockfile changes and stop on unexplained churn.
+Refresh each lock with Cargo, not a broad dependency update:
+
+```sh
+cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 --filter-platform aarch64-apple-darwin >/dev/null
+(cd gpui && cargo metadata --format-version 1 --filter-platform aarch64-apple-darwin >/dev/null)
+node scripts/release-version.mjs
+```
+
+Expect only `tau` in `src-tauri/Cargo.lock` and `tau` plus `tau-gpui` in `gpui/Cargo.lock` to change. Stop on unexplained churn.
 
 Run the full checks every time before committing and pushing:
 
@@ -44,6 +53,8 @@ bun run lint
 bun run build
 bun run test
 bun run test:e2e
+bun run test:gpui
+(cd gpui && cargo fmt --check && cargo clippy --locked --features app --all-targets -- -D warnings && cargo test --locked --features app && cargo build --locked --features app)
 cargo fmt --check --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -78,7 +89,7 @@ After workflow success, query the release for `TAG` and verify:
 - It exists and `isDraft` is true; “published as a draft” means created but **not publicly published**.
 - Its title is `Tau <version>` and it is not a prerelease.
 - It contains exactly four uploaded assets, each with nonzero size and completed upload state: `tau-<version>-apple-silicon.dmg`, `tau-<version>-darwin-aarch64.tar.gz`, `tau-<version>-darwin-aarch64.tar.gz.sig`, and `latest.json`. GitHub's automatic source archives are not uploaded assets.
-- The successful run built `RELEASE_SHA`.
+- The successful Release run built `RELEASE_SHA` and its protected signing, notarization, signed launch, updater verification and draft creation steps all succeeded. Do not count the standalone GPUI candidate workflow as a release.
 
 The workflow already creates a lightweight `v<version>` tag immediately before the draft. Fulfill “tag the release commit” by verifying that remote tag targets exactly `RELEASE_SHA`, then fetching and checking it locally. For example, inspect `gh api "repos/$REPO/git/ref/tags/$TAG"`, require `object.type == commit` and `object.sha == RELEASE_SHA`, fetch without force, and check `git rev-parse "$TAG^{commit}"`.
 
@@ -104,7 +115,7 @@ Inspect both commits and the actual diff from that baseline to `RELEASE_SHA` (no
 - ...
 ```
 
-Match previous releases' brevity, capitalization, and grouping. Keep feature descriptions simple: use a short, plain-language action describing what the user can do. Omit technical qualifiers, exhaustive lists of supported variants, and secondary interaction details unless they materially change the meaning. For example, prefer “Rename projects from the menu” over “Rename local and remote project display names from the project menu or command palette”. Omit empty sections. Exclude routine version bumps, internal refactors, tests, CI, and skill/docs changes unless they have a clear user-facing effect. Never mention admin-mode changes in changelogs, including admin-only features, fixes, setup, diagnostics, or migrations. Do not invent benefits or claim fixes unsupported by the diff. Flag breaking changes or required migration steps for non-admin features prominently when present. If there are no user-facing changes, use a short accurate maintenance note rather than fictional features/fixes.
+Match previous releases' brevity, capitalization, and grouping. Keep feature descriptions simple: use a short, plain-language action describing what the user can do. Omit technical qualifiers, exhaustive lists of supported variants, and secondary interaction details unless they materially change the meaning. For example, prefer “Rename projects from the menu” over “Rename local and remote project display names from the project menu or command palette”. Omit empty sections. Exclude routine version bumps, internal refactors, tests, CI, and skill/docs changes unless they have a clear user-facing effect. Never mention admin-mode changes in changelogs, including admin-only features, fixes, setup, diagnostics, or migrations. Do not invent benefits or claim fixes unsupported by the diff. Flag breaking changes or required migration steps for non-admin features prominently when present. For the first GPUI release, tell Tauri users to save unsent work before updating (drafts do not transfer), note any unsupported Mac features and explain that installed projects and sessions remain available. If there are no user-facing changes, use a short accurate maintenance note rather than fictional features/fixes.
 
 Write notes to a temporary Markdown file outside the repository, then update the draft:
 
@@ -143,9 +154,9 @@ Require the public manifest to be byte-for-byte identical to the verified draft 
 
 ## 8. Update the README download link
 
-After publication and public distribution verification succeed, update only the Download link in `README.md` to `https://github.com/Destiner/tau/releases/download/$TAG/tau-$VERSION-apple-silicon.dmg`. Verify that public URL is reachable. Do not point the README at an unpublished draft.
+After publication and public distribution verification succeed, update the Download link and its adjacent published version / app label in `README.md` to `https://github.com/Destiner/tau/releases/download/$TAG/tau-$VERSION-apple-silicon.dmg`. Verify that public URL is reachable. Do not point the README at an unpublished draft.
 
-Require a clean working tree on `main`; stop if unrelated changes appeared. Fetch `origin` and fast-forward only if needed; stop on divergence. If the link already matches, do not create an empty commit. Otherwise run the repository's pre-commit checks from `AGENTS.md`, inspect the diff for only the intended link change, stage `README.md` explicitly, and commit as `docs: update download link to v<version>`. Push with a normal `git push origin main`; never move the release tag to this follow-up commit. Report failures without undoing the already-published release.
+Require a clean working tree on `main`; stop if unrelated changes appeared. Fetch `origin` and fast-forward only if needed; stop on divergence. If the link already matches, do not create an empty commit. Otherwise run the repository's pre-commit checks from `AGENTS.md`, inspect the diff for only the intended download change, stage `README.md` explicitly, and commit as `docs: update download link to v<version>`. Push with a normal `git push origin main`; never move the release tag to this follow-up commit. Report failures without undoing the already-published release.
 
 Return the release URL, version, and README commit SHA (or note that the link was already current).
 

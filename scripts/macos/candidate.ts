@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -18,13 +18,13 @@ import {
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 
+import { hash, inspect } from './bundle.ts';
 import notarize from './notary.ts';
+import { productionKey, rehearsalKey, rehearseArchive } from './updates.ts';
 
 const production = process.argv[2] === 'sign';
 const env = process.env;
 const bundleId = 'com.destiner.tau';
-const bunDigest =
-  'e0c90ec15d33363e6b70713d56bc3b2c7585c17f40a0fe0f8fd9305901d4e233';
 const helper = join(env.RUNNER_TEMP ?? '', 'tau-keychain');
 const parent = join(
   homedir(),
@@ -66,82 +66,6 @@ function run(tool: string, args: string[], stdin?: string): string {
     throw new Error('Candidate command failed');
   }
   return result.stdout.trim();
-}
-
-function hash(path: string): string {
-  return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
-
-function inspect(app: string, version: string, stapled: boolean): string[] {
-  const expected = [
-    'Info.plist',
-    'MacOS/tau',
-    'MacOS/bun',
-    '_CodeSignature/CodeResources',
-    'Resources/host.js',
-    'Resources/render-worker.js',
-    'Resources/icon.icns',
-    ...[
-      'LICENSE',
-      'Inter-OFL.txt',
-      'Product-icons-LICENSE',
-      'Highlights-LICENSE.md',
-      'Highlights-NOTICE.md',
-      'Marked-LICENSE',
-      'Pele-LICENSE',
-      'Vue-LICENSE',
-    ].map((name) => `Resources/Notices/${name}`),
-  ];
-  if (stapled) expected.push('CodeResources');
-  const allowed = new Set([
-    'Contents',
-    'Contents/MacOS',
-    'Contents/Resources',
-    'Contents/Resources/Notices',
-    'Contents/_CodeSignature',
-    ...expected.map((name) => `Contents/${name}`),
-  ]);
-  stage = 'bundle inventory';
-  requireCheck(lstatSync(app).isDirectory());
-  const actual = readdirSync(app, { recursive: true, encoding: 'utf8' });
-  requireCheck(actual.length === allowed.size);
-  for (const name of actual) {
-    requireCheck(allowed.has(name));
-    const info = lstatSync(join(app, name));
-    if (expected.includes(name.slice('Contents/'.length))) {
-      requireCheck(info.isFile() && info.size > 0 && info.nlink === 1);
-      requireCheck(
-        Boolean(info.mode & 0o111) === name.startsWith('Contents/MacOS/'),
-      );
-    } else requireCheck(info.isDirectory());
-  }
-  const contents = join(app, 'Contents');
-  stage = 'Info.plist verification';
-  const plist = join(contents, 'Info.plist');
-  requireCheck(hash(plist) === hash('gpui/mac/Info.plist'));
-  for (const key of ['CFBundleShortVersionString', 'CFBundleVersion'])
-    requireCheck(
-      run('/usr/bin/plutil', ['-extract', key, 'raw', plist]) === version,
-    );
-  stage = 'pinned Bun verification';
-  requireCheck(hash(join(contents, 'MacOS/bun')) === bunDigest);
-  for (const name of ['bun', 'tau']) {
-    stage = `${name} architecture and library verification`;
-    const binary = join(contents, 'MacOS', name);
-    requireCheck(run('/usr/bin/lipo', ['-archs', binary]) === 'arm64');
-    const libraries = run('/usr/bin/otool', ['-L', binary])
-      .split('\n')
-      .slice(1);
-    requireCheck(
-      libraries.length &&
-        libraries.every((line) =>
-          /^\s+\/(System\/Library|usr\/lib)\//.test(line),
-        ),
-    );
-  }
-  stage = 'bundle signature verification';
-  run(codesign, ['--verify', '--deep', '--strict', app]);
-  return expected.map((name) => hash(join(contents, name)));
 }
 
 function synthetic(dir: string): { certificate: string; password: string } {
@@ -236,6 +160,13 @@ async function candidate(work: string, version: string): Promise<void> {
   stage = 'bundle inspection';
   inspect(input, version, false);
   run('/usr/bin/ditto', [input, app]);
+  stage = 'updater key verification';
+  const publicKey = production ? productionKey() : rehearsalKey(work);
+  writeFileSync(join(app, 'Contents/Resources/updater.pub'), publicKey, {
+    flag: 'wx',
+    mode: 0o644,
+  });
+  chmodSync(join(app, 'Contents/Resources/updater.pub'), 0o644);
   stage = 'keychain import';
   const credentials = production
     ? {
@@ -296,7 +227,7 @@ async function candidate(work: string, version: string): Promise<void> {
     appReceipt = await staple(app, zip);
   }
   stage = 'signed app inspection';
-  const hashes = inspect(app, version, production);
+  const hashes = inspect(app, version, production, publicKey);
   symlinkSync('/Applications', join(payload, 'Applications'));
   stage = 'disk image creation';
   run('/usr/bin/hdiutil', [
@@ -336,9 +267,18 @@ async function candidate(work: string, version: string): Promise<void> {
       readdirSync(mount).sort().join(',') === 'Applications,Tau.app',
     );
     requireCheck(readlinkSync(join(mount, 'Applications')) === '/Applications');
-    const mounted = inspect(join(mount, 'Tau.app'), version, production);
+    const mounted = inspect(
+      join(mount, 'Tau.app'),
+      version,
+      production,
+      publicKey,
+    );
     stage = 'mounted app byte comparison';
     requireCheck(JSON.stringify(mounted) === JSON.stringify(hashes));
+    if (!production) {
+      stage = 'legacy and GPUI updater archive rehearsal';
+      rehearseArchive(work, mount, version, publicKey, mounted);
+    }
   } finally {
     run('/usr/bin/hdiutil', ['detach', mount]);
     rmdirSync(mount);

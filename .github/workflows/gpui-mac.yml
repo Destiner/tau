@@ -5,6 +5,19 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      sign_commit:
+        required: true
+        type: string
+      release_build:
+        required: true
+        type: boolean
+    outputs:
+      artifact:
+        value: ${{ jobs.desktop.outputs.artifact }}
+      sha256:
+        value: ${{ jobs.desktop.outputs.sha256 }}
   workflow_dispatch:
     inputs:
       sign_commit:
@@ -16,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ inputs.sign_commit && 'release' || format('gpui-mac-{0}', github.ref) }}
+  group: ${{ inputs.release_build && 'gpui-release-build' || inputs.sign_commit && 'release' || format('gpui-mac-{0}', github.ref) }}
   cancel-in-progress: ${{ !inputs.sign_commit }}
 
 jobs:
@@ -120,7 +133,7 @@ jobs:
         working-directory: gpui
         run: |
           export TMPDIR="$(cd "$TMPDIR" && pwd -P)"
-          cargo test --locked --release --features app
+          TAU_UPDATE_FIXTURE="$RUNNER_TEMP/tau-update-test" cargo test --locked --release --features app
           cargo test --manifest-path ../src-tauri/Cargo.toml --locked --release --no-default-features --features gpui-app --lib --target-dir target
       - name: Archive the tested production bundle, not the preview or probe
         if: inputs.sign_commit != ''
@@ -139,69 +152,9 @@ jobs:
 
   sign:
     needs: desktop
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_commit == github.sha
-    environment: release
-    runs-on: macos-15
-    timeout-minutes: 65
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          artifact-ids: ${{ needs.desktop.outputs.artifact }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/input
-      - name: Verify build provenance before importing credentials
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED: ${{ needs.desktop.outputs.sha256 }}
-        run: |
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(uname -m)" = arm64
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          command -v aws
-          archive="$RUNNER_TEMP/input/Tau.tar.gz"
-          test "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$EXPECTED"
-          mkdir -p gpui/target/bundle
-          tar -xzf "$archive" -C gpui/target/bundle
-          xcrun swiftc -O -parse-as-library scripts/macos/signing-keychain.swift -o "$RUNNER_TEMP/tau-keychain"
-      - name: Sign, notarize and staple Tau.app and the DMG
-        env:
-          SIGN_COMMIT: ${{ inputs.sign_commit }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: |
-          umask 077
-          node scripts/macos/candidate.ts sign
-      - name: Restore the runner keychain search list after interruptions
-        if: always() && hashFiles('scripts/macos/candidate.ts') != ''
-        run: node scripts/macos/candidate.ts cleanup
-      - name: Launch the signed app from the verified DMG with a disposable profile
-        env:
-          TAU_MAC_HOST: ${{ runner.environment }}
-        run: |
-          mount=$(mktemp -d)
-          mv gpui/target/bundle/Tau.app "$RUNNER_TEMP/input/Tau.app"
-          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" gpui/target/candidate/*.dmg
-          trap 'hdiutil detach "$mount"' EXIT
-          ditto "$mount/Tau.app" gpui/target/bundle/Tau.app
-          codesign --verify --deep --strict gpui/target/bundle/Tau.app
-          swift gpui/mac/launch-check.swift
-          test ! -e "$HOME/Library/Application Support/tau"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: gpui-signed-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            gpui/target/candidate/*.dmg
-            gpui/target/candidate/receipt.json
-          if-no-files-found: error
-          retention-days: 7
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_commit == github.sha && !inputs.release_build
+    uses: ./.github/workflows/gpui-sign.yml
+    with:
+      sign_commit: ${{ inputs.sign_commit }}
+      artifact: ${{ needs.desktop.outputs.artifact }}
+      sha256: ${{ needs.desktop.outputs.sha256 }}

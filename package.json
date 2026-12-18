@@ -44,8 +44,8 @@
     "test:pi-attachment-contract": "bun scripts/pi-attachment-contract.ts",
     "test:pi-reload-contract": "bun scripts/pi-reload-contract.ts",
     "test:pi-trust-contract": "bun scripts/pi-reload-contract.ts --trust",
-    "release:macos": "bun scripts/release-macos.ts",
-    "verify:macos-release": "bun scripts/release-macos.ts --verify-only",
+    "release:macos": "node scripts/release-macos.ts",
+    "verify:macos-release": "node scripts/release-macos.ts --verify-only",
     "tauri": "node scripts/tauri.ts"
   },
   "dependencies": {
