@@ -56,14 +56,20 @@ Quit any running copy of Tau, then open the new build or the installed preview. 
 
 Tau reads `~/Library/Application Support/tau/projects.json`. Local session metadata stays in each project’s `.tau.json` under Pi’s sessions directory, alongside the JSONL transcripts. Remote records stay in `projects.json`. No import, export or sync step is involved.
 
-To open a project, use **File → Open Local Project…** (**⌘O**) or **File → Open Remote Project…** (**⌥⌘O**). Use **⌘N** for a new session, **⌘P** to switch sessions, **⌘K** for commands, **⌘,** for Settings and **⌘.** to stop. Attachments and file previews are not yet enabled in the Mac app. Linux fixture coverage does not establish Mac parity or performance.
+To open a project, use **File → Open Local Project…** (**⌘O**) or **File → Open Remote Project…** (**⌥⌘O**). Use **⌘N** for a new session, **⌘P** to switch sessions, **⌘K** for commands, **⌘,** for Settings and **⌘.** to stop.
 
-Only text recovery and sidebar width live in `~/Library/Application Support/tau/gpui`. Drafts are not transferred between Vue and GPUI. Save important unsent work before switching apps. After a crash, check history and recovered text before resending; uncertain work is not automatically replayed.
+## Attachments and previews
+
+Choose **Attach Files** (the **+** button or **⌘⇧C**) or drop files onto the composer. You can also paste images (2 MiB per paste). Attach up to 8 files, 16 MiB each and 32 MiB total. Select an attachment to preview supported text or images. Tau keeps a snapshot of the file, so remove and reattach it to pick up later changes. Sending to an SSH session transfers the files to the remote Pi host.
+
+Select a file link in an assistant reply to preview text or PNG files inside the active local project. Tau does not follow symlinks or load remote project files. Some private or shared-writable paths are unavailable.
+
+Text and attachment recovery data and sidebar width live in `~/Library/Application Support/tau/gpui`. Drafts are not transferred between Vue and GPUI. Save important unsent work before switching apps. After a crash, check history and recovered attachments and text before resending; uncertain work is not automatically replayed.
 
 To return to Tauri, quit the GPUI app first, then open your previous Tau installation. No data conversion or restore is required. Preserve your work and older trial data; removing the app does not require deleting profiles or signing out of Pi.
 
 ## Verification
 
-The [Mac workflow](../../.github/workflows/gpui-mac.yml) compiles a test-only probe and uses a disposable `HOME` with Tau's normal metadata layout, genuine Pi with a loopback provider, a Mac window probe, and Launch Services startup of the installed bundle. Tests must not use real accounts, profiles or external services. Check the workflow for the result at your revision.
+The [Mac workflow](../../.github/workflows/gpui-mac.yml) compiles a test-only probe and uses a disposable `HOME` with Tau's normal metadata layout, genuine Pi with a loopback provider (including attachment transfer, draft recovery and local link preview), a Mac window probe, and Launch Services startup of the installed bundle. Tests must not use real accounts, profiles or external services. Check the workflow for the result at your revision.
 
 See the [parity inventory](../PARITY.md#m6-verification-boundary) for historical evidence and limits. Automated probes do not verify paid providers, physical keyboard/IME, trackpad, accessibility, Retina rendering or long-term stability. For feedback, give the revision, macOS version, action and expected/actual behavior; do not attach credentials, profiles or raw conversations.

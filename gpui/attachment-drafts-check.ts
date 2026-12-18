@@ -37,11 +37,12 @@ import {
   discardAttachmentReview,
   restoreAttachmentReview,
 } from '../src/lib/attachments';
+import { installNativeTransport } from '../src/lib/native-transport';
 
 import {
   attachmentDraftLimits,
-  IsolatedAttachmentStorage,
-  openIsolatedAttachmentDrafts,
+  GpuiAttachmentStorage,
+  openAttachmentDrafts,
 } from './attachment-drafts';
 import recoverAttachments from './attachment-recovery';
 import { attachmentRecoveryCapacity } from './attachments';
@@ -107,7 +108,7 @@ function setup(): {
 async function fixture(
   run: (
     root: string,
-    open: () => Promise<IsolatedAttachmentStorage>,
+    open: () => Promise<GpuiAttachmentStorage>,
   ) => Promise<void>,
 ): Promise<void> {
   const previous = {
@@ -117,7 +118,7 @@ async function fixture(
   const root = await realpath(
     await mkdtemp(join(tmpdir(), 'tau-gpui-real-pi-')),
   );
-  const stores: IsolatedAttachmentStorage[] = [];
+  const stores: GpuiAttachmentStorage[] = [];
   try {
     await chmod(root, 0o700);
     await mkdir(join(root, 'workspace'), { mode: 0o700 });
@@ -125,7 +126,7 @@ async function fixture(
     process.env.TAU_GPUI_TEST_ROOT = root;
     process.env.TAU_GPUI_RUNTIME = 'isolated';
     await run(root, async () => {
-      const store = await IsolatedAttachmentStorage.open();
+      const store = await GpuiAttachmentStorage.open();
       stores.push(store);
       return store;
     });
@@ -302,7 +303,7 @@ async function ownershipAndBounds(): Promise<void> {
 }
 
 async function readSnapshot(
-  storage: IsolatedAttachmentStorage,
+  storage: GpuiAttachmentStorage,
   record: StoredAttachmentRecord,
 ): Promise<Map<string, ArrayBuffer>> {
   const result = new Map<string, ArrayBuffer>();
@@ -398,7 +399,7 @@ async function unsafeFiles(): Promise<void> {
 async function observeAndFlush(): Promise<void> {
   await fixture(async (_root, open) => {
     const { controller, identity } = setup();
-    const installed = await openIsolatedAttachmentDrafts();
+    const installed = await openAttachmentDrafts();
     try {
       assert.equal(
         enableAttachmentDraftStore(),
@@ -790,6 +791,148 @@ async function recoverConflicts(): Promise<void> {
     }
   });
 }
+
+async function productionBridge(): Promise<void> {
+  const previous = process.env.TAU_GPUI_RUNTIME;
+  process.env.TAU_GPUI_RUNTIME = 'app';
+  let checkpoint: Buffer | undefined;
+  let staged: Buffer[] = [];
+  let token = '';
+  let revision = '';
+  let failAppend = false;
+  let reads = 0;
+  let writes = 0;
+  const scope = JSON.stringify(['/synthetic/private/gpui', 1, 2]);
+  installNativeTransport({
+    listen: (): (() => void) => (): void => undefined,
+    async invoke<T>(command: string, args = {}): Promise<T> {
+      assert.equal(command, 'gpui_attachment_store');
+      assert(Buffer.byteLength(JSON.stringify(args)) < 2 * 1024 ** 2);
+      const request = args as Record<string, unknown>;
+      let result: unknown;
+      switch (request.op) {
+        case 'read': {
+          reads++;
+          if (request.revision !== undefined)
+            assert.equal(request.revision, revision);
+          const offset = request.offset as number;
+          result = {
+            scope,
+            revision,
+            size: checkpoint?.length ?? 0,
+            data:
+              checkpoint
+                ?.subarray(offset, offset + 1024 ** 2)
+                .toString('base64') ?? '',
+          };
+          break;
+        }
+        case 'begin':
+          assert.equal(token, '');
+          token = crypto.randomUUID();
+          staged = [];
+          result = { token };
+          break;
+        case 'append':
+          assert.equal(request.token, token);
+          if (failAppend)
+            throw new Error('private native diagnostic must not escape');
+          staged.push(Buffer.from(request.data as string, 'base64'));
+          result = {};
+          break;
+        case 'commit':
+          assert.equal(request.token, token);
+          assert.equal(request.revision, revision);
+          checkpoint = Buffer.concat(staged);
+          revision = crypto.randomUUID();
+          token = '';
+          writes++;
+          result = {};
+          break;
+        case 'abort':
+          assert.equal(request.token, token);
+          token = '';
+          staged = [];
+          result = {};
+          break;
+        default:
+          throw new Error('Unexpected storage operation');
+      }
+      return result as T;
+    },
+  });
+  try {
+    setup();
+    // No files and no journal must not wait for Pi bootstrap at startup.
+    const empty = await recoverAttachments([], async () =>
+      assert.fail('empty store waited'),
+    );
+    assert(reads > 0);
+    await empty.stop();
+
+    const { controller, identity } = setup();
+    const storage = await GpuiAttachmentStorage.openApp();
+    const store = new AttachmentDraftStore(storage);
+    const blob = new Blob([new Uint8Array(12 * 1024 ** 2)], {
+      type: 'application/octet-stream',
+    });
+    controller.draft = 'production bounded checkpoint';
+    controller.attachments = [0, 1].map(() => ({
+      id: crypto.randomUUID(),
+      name: 'synthetic.bin',
+      size: blob.size,
+      blob: new Blob([blob], { type: blob.type }),
+    }));
+    await store.save(controller, identity);
+    await store.flush();
+    assert(
+      checkpoint && checkpoint.length > 32 * 1024 ** 2,
+      'large snapshot must be chunked',
+    );
+    await storage.close();
+    const saved = checkpoint;
+    const restart = await GpuiAttachmentStorage.openApp();
+    const restored = await new AttachmentDraftStore(restart).restore();
+    assert.equal(restored[0]?.composer.files.length, 2);
+    assert.equal(restored[0]?.composer.files[0]?.blob?.size, blob.size);
+    await restart.close();
+
+    failAppend = true;
+    const failed = await GpuiAttachmentStorage.openApp();
+    await assert.rejects(
+      failed.commit(crypto.randomUUID(), undefined, new Map()),
+      /Attachment recovery is blocked/,
+    );
+    assert.equal(checkpoint, saved);
+    assert.equal(token, '');
+    await failed.close();
+    failAppend = false;
+
+    // Attachment-only recovery waits for identity even without native text rows.
+    setup();
+    let settled = false;
+    const recovered = await recoverAttachments([], async () => {
+      settled = true;
+    });
+    assert(settled);
+    assert.equal(state.controllers[0]?.attachments.length, 2);
+    await recovered.stop();
+    assert(writes > 0);
+
+    checkpoint = Buffer.from('{broken');
+    revision = crypto.randomUUID();
+    const before = writes;
+    await assert.rejects(recoverAttachments([]), /Attachment recovery blocked/);
+    assert.equal(writes, before);
+    checkpoint = Buffer.alloc(0);
+    await assert.rejects(recoverAttachments([]), /Attachment recovery blocked/);
+  } finally {
+    if (previous === undefined) delete process.env.TAU_GPUI_RUNTIME;
+    else process.env.TAU_GPUI_RUNTIME = previous;
+  }
+}
+
+await productionBridge();
 
 if (process.platform !== 'linux') {
   console.log(

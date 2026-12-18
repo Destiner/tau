@@ -161,7 +161,7 @@ function flush(): void {
 let attachmentStore: Awaited<ReturnType<typeof recoverAttachments>> | undefined;
 async function start(drafts: Draft[]): Promise<void> {
   await session.initialize();
-  const persistFiles = isolated && process.platform === 'linux';
+  const persistFiles = app || (isolated && process.platform === 'linux');
   if (drafts.length || persistFiles) {
     if (!connected) process.exit(1);
     // initialize can resolve after process launch but before Pi's identity
@@ -170,17 +170,32 @@ async function start(drafts: Draft[]): Promise<void> {
       state.controllers.some(
         (c) => c.starting || c.syncing || c.connectingRemote,
       );
-    if (loading())
-      await new Promise<void>((resolve) => {
+    const settled = async (): Promise<void> => {
+      if (!loading()) return;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          stop();
+          reject(
+            new Error(
+              'Attachment recovery is waiting for the session. Relaunch to retry.',
+            ),
+          );
+        }, 15000);
         const stop = watch(loading, (busy) => {
           if (!busy) {
+            clearTimeout(timer);
             stop();
             resolve();
           }
         });
       });
-    if (persistFiles) attachmentStore = await recoverAttachments(drafts);
-    else restoreDrafts(drafts);
+    };
+    if (persistFiles)
+      attachmentStore = await recoverAttachments(drafts, settled);
+    else {
+      await settled();
+      restoreDrafts(drafts);
+    }
     if (drafts.length) await session.resumeActive();
   }
   ready = true;

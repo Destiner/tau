@@ -22,6 +22,7 @@ import { attachmentDraftLimits } from './attachment-drafts';
 import {
   isolatedAttachmentProfile,
   pastedAttachmentFiles,
+  productionAttachmentProfile,
   selectedAttachmentFiles,
   type PastedAttachment,
 } from './attachments/files';
@@ -198,6 +199,8 @@ function attachmentDraftRevision(
 function attachmentSendingSupported(tau: Tau, native: boolean): boolean {
   const root = process.env.TAU_GPUI_TEST_ROOT;
   const project = tau.activeProject.value;
+  // Shared Pi discovery/transfer verifies helper support for both local and SSH.
+  if (productionAttachmentProfile(native)) return !!project;
   if (
     !isolatedAttachmentProfile(native) ||
     !root ||
@@ -423,6 +426,8 @@ function createAttachments(
         !controller.disposed &&
         !pendingSelections.has(controller) &&
         attachmentRecoveryCapacity(controller) &&
+        (process.env.TAU_GPUI_RUNTIME === 'isolated' ||
+          productionAttachmentProfile(native)) &&
         tau.canDraft.value &&
         !tau.activeExtensionDialog.value &&
         reading.value !== controller,
@@ -550,6 +555,9 @@ function createAttachments(
     }
     if (
       (action.op !== 'add' && action.op !== 'paste') ||
+      (!native && process.env.TAU_GPUI_RUNTIME !== 'isolated') ||
+      (action.revision !== undefined &&
+        action.revision !== attachmentDraftRevision(controller)) ||
       !attachmentRecoveryCapacity(controller) ||
       !view.value.canAttach
     )
@@ -583,7 +591,9 @@ function createAttachments(
         controller.attachmentError =
           action.op === 'paste'
             ? 'Images could not be pasted. Choose up to 8 images, 16 MiB each and 32 MiB total.'
-            : 'Files could not be attached. Choose regular files inside the isolated projects folder, up to 16 MiB each and 32 MiB total.';
+            : productionAttachmentProfile(native)
+              ? 'Files could not be attached. Choose up to 8 regular files, 16 MiB each and 32 MiB total. Symlinks are not supported.'
+              : 'Files could not be attached. Choose regular files inside the isolated projects folder, up to 16 MiB each and 32 MiB total.';
     } finally {
       if (sequence === readSequence) {
         pendingSelections.delete(controller);

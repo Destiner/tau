@@ -8,7 +8,7 @@ import type { AttachmentDraft } from '../src/lib/attachments';
 
 import {
   attachmentDraftLimits,
-  openIsolatedAttachmentDrafts,
+  openAttachmentDrafts,
 } from './attachment-drafts';
 import {
   recoverySessionIdentity,
@@ -151,17 +151,27 @@ function restore(
 
 export default async function recoverAttachments(
   records: Draft[],
+  settled: () => Promise<void> = async () => undefined,
 ): Promise<{ stop: () => Promise<void> }> {
   const workspace = state.workspace;
   if (
     !workspace ||
-    process.platform !== 'linux' ||
-    process.env.TAU_GPUI_RUNTIME !== 'isolated'
+    !(
+      process.env.TAU_GPUI_RUNTIME === 'app' ||
+      (process.platform === 'linux' &&
+        process.env.TAU_GPUI_RUNTIME === 'isolated')
+    )
   )
     blocked();
-  const installed = await openIsolatedAttachmentDrafts();
+  const installed = await openAttachmentDrafts().catch(() => blocked());
   try {
     const recovered = await installed.store.restore();
+    if (
+      process.env.TAU_GPUI_RUNTIME === 'isolated' ||
+      records.length ||
+      recovered.length
+    )
+      await settled();
     if (state.workspace !== workspace) blocked();
     restore(records, recovered, installed.store);
     observeAttachmentDrafts(

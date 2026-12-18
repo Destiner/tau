@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { readFile, realpath } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+
+import { parseAttachmentReferences } from '../../src/lib/attachment-references';
 
 type ObjectValue = Record<string, unknown>;
 
@@ -37,7 +40,10 @@ async function body(request: IncomingMessage): Promise<ObjectValue> {
   return object(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown);
 }
 
-export default function sharedFixture(poison: string): {
+export default function sharedFixture(
+  poison: string,
+  temporary: string,
+): {
   handle: (request: IncomingMessage, response: ServerResponse) => void;
   verify: () => void;
 } {
@@ -157,11 +163,12 @@ export default function sharedFixture(poison: string): {
     assert(payload.model === 'tau-live' && payload.stream === true);
     const messages = array(payload.messages).map(object);
     const users = messages.filter((message) => message.role === 'user');
-    assert(
-      users.length === 2 &&
-        text(users[0]?.content) === 'Earlier prompt' &&
-        text(users[1]?.content) === 'Smoke prompt',
-    );
+    assert(users.length === 2 && text(users[0]?.content) === 'Earlier prompt');
+    const upload = parseAttachmentReferences(text(users[1]?.content));
+    assert(upload?.text === 'Smoke prompt' && upload.files.length === 1);
+    const file = upload.suffix.split('\n')[1]!;
+    assert(file.startsWith(temporary + '/') && (await realpath(file)) === file);
+    assert.equal(await readFile(file, 'utf8'), 'trial checkout content');
     const names = array(payload.tools).map(
       (value) => object(object(value).function).name,
     );
@@ -223,7 +230,7 @@ export default function sharedFixture(poison: string): {
       delta({}, 'tool_calls');
     } else {
       delta({ role: 'assistant', content: '' });
-      delta({ content: 'Smoke reply' });
+      delta({ content: 'Smoke reply [sample](sample.txt)' });
       delta({}, 'stop');
     }
     response.end('data: [DONE]\n\n');

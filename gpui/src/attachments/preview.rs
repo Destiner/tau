@@ -38,7 +38,7 @@ fn identity(view: &View) -> Option<(&str, &str, &str, &str)> {
 
 impl Tau {
     pub fn attachments_open(&self) -> bool {
-        self.host.is_some() && super::isolated() && active(&self.view).is_some()
+        self.host.is_some() && super::intake_enabled() && active(&self.view).is_some()
     }
 
     fn attachment_preview_action(
@@ -94,11 +94,14 @@ impl Tau {
 
     // Parent calls this before replacing self.view; content updates do not steal focus.
     pub fn sync_attachments(&mut self, next: &View, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view.target != next.target
+        let replaced = self.view.target != next.target
             || self.view.owner != next.owner
-            || self.view.attachments.revision != next.attachments.revision
-            || active(next).is_some()
-        {
+            || self.view.attachments.revision != next.attachments.revision;
+        if replaced {
+            self.attachments_ui.picker = None;
+            self.attachments_ui.notice = None;
+        }
+        if replaced || active(next).is_some() {
             self.attachments_ui.hint = None;
             self.attachments_ui.hint_timer = None;
             self.attachments_ui.hint_ready = false;

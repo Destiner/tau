@@ -77,7 +77,6 @@ pub(super) fn project_registry_path() -> Result<PathBuf, String> {
     Ok(profile::current()?.data_dir().join("projects.json"))
 }
 
-#[cfg(any(feature = "tauri-app", tau_isolated))]
 pub(crate) fn registered_project(
     project_path: &str,
 ) -> Result<Option<crate::models::ProjectRecord>, String> {
