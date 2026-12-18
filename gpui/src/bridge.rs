@@ -645,6 +645,11 @@ impl Host {
         }
     }
 
+    #[cfg(feature = "app")]
+    pub fn drain_requested(&self) -> bool {
+        self.health.draining.load(Ordering::Acquire)
+    }
+
     pub fn begin_drain(&self) {
         if self.vault.is_some() && self.health.ready.load(Ordering::Acquire) {
             self.health.draining.store(true, Ordering::Release);

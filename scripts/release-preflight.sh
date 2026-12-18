@@ -6,6 +6,11 @@ if [[ "${GITHUB_REF:-}" != refs/heads/main ]]; then
   exit 1
 fi
 
+if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+  echo 'The release commit is no longer the head of main.' >&2
+  exit 1
+fi
+
 version=$(node "$(dirname "$0")/release-version.mjs")
 tag="v$version"
 

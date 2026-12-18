@@ -24,7 +24,8 @@ GPUI Mac desktop app for the Pi coding agent. The Bun controller and Rust servic
 - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` - Lint Rust.
 - `cargo test --manifest-path src-tauri/Cargo.toml` - Run Rust tests.
 - `bun tauri build` - Validate the full native build; on macOS, produces only an unsigned `.app` without opening Finder. Use this for routine agent validation, not DMG packaging.
-- `bun run release:macos` - Legacy Tauri distribution only. For a GPUI signed candidate use the protected Apple Silicon workflow in `docs/releases.md` after approval; it does not publish.
+- `bun run release:macos` - Protected workflow only: assemble GPUI release assets from a signed candidate. For a signed build without a release, see `docs/releases.md`.
+- `bun run verify:macos-release -- /path/to/assets` - Verify GPUI release assets against the pinned updater key on Apple Silicon.
 
 Install Playwright once with `bun x playwright install chromium webkit`. Browser runs always build and own a fresh preview server; an occupied default port fails instead of reusing another server. Set `TAU_PLAYWRIGHT_PORT` to an unused port when needed, and serialize browser runs in one worktree because they share `node_modules/.cache/tau-e2e`.
 

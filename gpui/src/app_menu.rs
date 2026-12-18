@@ -28,6 +28,7 @@ gpui_kit::actions!(
         OpenLocalProject,
         OpenRemoteProject,
         Settings,
+        CheckForUpdates,
         Quit,
         CloseWindow,
         Hide,
@@ -59,6 +60,7 @@ pub fn install(cx: &mut App) {
 
 #[derive(Clone, Copy)]
 struct Availability {
+    update: Option<(&'static str, bool)>,
     active: bool,
     blocked: bool,
     connected: bool,
@@ -98,16 +100,24 @@ impl Availability {
 
 fn menus(state: Availability, fullscreen: bool) -> Vec<Menu> {
     vec![
-        Menu::new(APP_NAME).items([
-            MenuItem::action("Settings…", Settings).disabled(!state.settings()),
-            MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action(HIDE_LABEL, Hide).disabled(!state.active),
-            MenuItem::action("Hide Others", HideOthers).disabled(!state.active),
-            MenuItem::separator(),
-            MenuItem::action(QUIT_LABEL, Quit).disabled(!state.active),
-        ]),
+        Menu::new(APP_NAME).items(
+            state
+                .update
+                .map(|(label, enabled)| {
+                    MenuItem::action(label, CheckForUpdates).disabled(!state.settings() || !enabled)
+                })
+                .into_iter()
+                .chain([
+                    MenuItem::action("Settings…", Settings).disabled(!state.settings()),
+                    MenuItem::separator(),
+                    MenuItem::os_submenu("Services", SystemMenuType::Services),
+                    MenuItem::separator(),
+                    MenuItem::action(HIDE_LABEL, Hide).disabled(!state.active),
+                    MenuItem::action("Hide Others", HideOthers).disabled(!state.active),
+                    MenuItem::separator(),
+                    MenuItem::action(QUIT_LABEL, Quit).disabled(!state.active),
+                ]),
+        ),
         Menu::new("File").items([
             MenuItem::action("New Session", NewSession).disabled(!state.new_session()),
             MenuItem::action("Open Local Project…", OpenLocalProject)
@@ -149,6 +159,10 @@ fn menus(state: Availability, fullscreen: bool) -> Vec<Menu> {
 impl Tau {
     fn app_menu_availability(&self, window: &Window, cx: &App) -> Availability {
         Availability {
+            #[cfg(feature = "app")]
+            update: self.updates.menu(),
+            #[cfg(not(feature = "app"))]
+            update: None,
             active: window.is_window_active(),
             blocked: self.header_ui.renaming()
                 || self.feature_modal()
@@ -184,6 +198,12 @@ impl Tau {
                 window.is_fullscreen(),
             ));
         }
+        #[cfg(feature = "app")]
+        let root = root.on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
+            if this.app_menu_availability(window, cx).settings() {
+                this.update_action(window, cx);
+            }
+        }));
         root.on_action(cx.listener(Self::app_menu_new_session))
             .on_action(cx.listener(|this, _: &OpenLocalProject, window, cx| {
                 if this.app_menu_availability(window, cx).open_project() {
@@ -272,6 +292,7 @@ mod tests {
 
     fn ready() -> Availability {
         Availability {
+            update: None,
             active: true,
             blocked: false,
             connected: true,

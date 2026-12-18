@@ -17,6 +17,10 @@ bun run build:macos
 
 This creates `gpui/target/bundle/Tau.app` with the production identity `com.destiner.tau` and an ad-hoc signature. It does not install or replace anything. Move the previous build aside before rebuilding. This is not a signed and notarized distribution. Save unsent work and quit the installed app before opening the build.
 
+### Updates
+
+The signed release in `/Applications` or `~/Applications` checks for updates automatically. Choose **Tau → Check for Updates…** to check manually. Once an update is verified, choose **Restart to update** in the sidebar. Tau saves drafts before installing. If the folder is not writable, install the new DMG manually. Source builds and previews do not update automatically.
+
 ## Install a separate preview
 
 ```sh

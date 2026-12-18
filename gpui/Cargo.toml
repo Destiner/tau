@@ -5,7 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
-app = ["tau_lib/gpui-app", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation"]
+app = ["tau_lib/gpui-app", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation",
+    "dep:flate2", "dep:libc", "dep:minisign-verify", "dep:reqwest", "dep:semver", "dep:sha2", "dep:tar", "dep:tempfile"]
 preview = ["app"]
 # Only the CI probe executable contains synthetic input or test commands.
 smoke = ["app"]
@@ -18,6 +19,14 @@ gpui-kit = { version = "=1.0.0", features = ["driver"] }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 markdown = "1"
+flate2 = { version = "1", optional = true }
+libc = { version = "0.2", optional = true }
+minisign-verify = { version = "0.2.5", optional = true }
+reqwest = { version = "0.12", optional = true, default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+semver = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+tar = { version = "0.4", optional = true }
+tempfile = { version = "3", optional = true }
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive", "rc"] }

@@ -187,6 +187,10 @@ impl Tau {
     }
 
     fn cancel_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "app")]
+        {
+            self.updates.restart = false;
+        }
         self.quit_ui.request = QuitRequest::default();
         let focus = self.quit_ui.return_focus.take();
         let same_context = self.quit_ui.return_target == self.view.target
@@ -294,10 +298,26 @@ impl Tau {
         );
         let pending = self.quit_operation_pending();
         let unsafe_exit = self.host_phase == crate::HostPhase::Unsafe;
+        #[cfg(feature = "app")]
+        let restart = self.updates.restart;
+        #[cfg(not(feature = "app"))]
+        let restart = false;
+        let title = if restart {
+            "Restart Tau to update?"
+        } else {
+            "Quit Tau?"
+        };
+        let confirm_label = if restart {
+            "Restart"
+        } else if unsafe_exit {
+            "Quit Anyway"
+        } else {
+            "Quit"
+        };
         let confirm = theme
             .action(
                 "quit-confirm",
-                if unsafe_exit { "Quit Anyway" } else { "Quit" },
+                confirm_label,
                 Tone::Primary,
                 Size::Md,
                 pending,
@@ -325,7 +345,7 @@ impl Tau {
             confirm,
             "quit-confirm",
             self.quit_ui.confirm.clone(),
-            Hint::new("Quit").shortcut("⌘↵", "Ctrl+Enter"),
+            Hint::new(confirm_label).shortcut("⌘↵", "Ctrl+Enter"),
             window,
             cx,
         );
@@ -340,7 +360,7 @@ impl Tau {
                         .id("quit-confirmation")
                         .test_support()
                         .role(Role::AlertDialog)
-                        .aria_label("Quit Tau?")
+                        .aria_label(title)
                         .focus_trap("quit-confirmation", &self.quit_ui.modal)
                         .tab_stop(false)
                         .w_full()
@@ -360,7 +380,7 @@ impl Tau {
                                 .text_size(px(12.))
                                 .line_height(px(15.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child("Quit Tau?"),
+                                .child(title),
                         )
                         .child(
                             div()

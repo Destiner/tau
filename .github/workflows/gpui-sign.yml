@@ -1,0 +1,130 @@
+name: Sign GPUI Mac bundle
+
+on:
+  workflow_call:
+    inputs:
+      sign_commit:
+        required: true
+        type: string
+      artifact:
+        required: true
+        type: string
+      sha256:
+        required: true
+        type: string
+      draft:
+        type: boolean
+        default: false
+      version:
+        type: string
+      tag:
+        type: string
+
+jobs:
+  sign:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_commit == github.sha
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ inputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/input
+      - name: Verify build provenance before importing credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ inputs.sha256 }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          command -v aws
+          archive="$RUNNER_TEMP/input/Tau.tar.gz"
+          test "$(shasum -a 256 "$archive" | cut -d' ' -f1)" = "$EXPECTED"
+          mkdir -p gpui/target/bundle
+          tar -xzf "$archive" -C gpui/target/bundle
+          xcrun swiftc -O -parse-as-library scripts/macos/signing-keychain.swift -o "$RUNNER_TEMP/tau-keychain"
+      - name: Sign, notarize and staple Tau.app and the DMG
+        env:
+          SIGN_COMMIT: ${{ inputs.sign_commit }}
+          TAU_UPDATER_PUBLIC_KEY: ${{ secrets.TAU_UPDATER_PUBLIC_KEY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          umask 077
+          node scripts/macos/candidate.ts sign
+      - name: Restore the runner keychain search list after interruptions
+        if: always() && hashFiles('scripts/macos/candidate.ts') != ''
+        run: node scripts/macos/candidate.ts cleanup
+      - name: Launch the signed app from the verified DMG with a disposable profile
+        env:
+          TAU_MAC_HOST: ${{ runner.environment }}
+        run: |
+          mount=$(mktemp -d)
+          mv gpui/target/bundle/Tau.app "$RUNNER_TEMP/input/Tau.app"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" gpui/target/candidate/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          ditto "$mount/Tau.app" gpui/target/bundle/Tau.app
+          codesign --verify --deep --strict gpui/target/bundle/Tau.app
+          swift gpui/mac/launch-check.swift
+          test ! -e "$HOME/Library/Application Support/tau"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: inputs.draft
+        with:
+          bun-version-file: package.json
+      - name: Install locked updater signer without credentials
+        if: inputs.draft
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Sign and verify the exact GPUI app from the DMG for existing and future clients
+        if: inputs.draft
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAU_UPDATER_PUBLIC_KEY: ${{ secrets.TAU_UPDATER_PUBLIC_KEY }}
+        run: node scripts/release-macos.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !inputs.draft }}
+        with:
+          name: gpui-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gpui/target/candidate/*.dmg
+            gpui/target/candidate/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Create draft release
+        if: inputs.draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$(node scripts/release-version.mjs)" = "$VERSION"
+          test "$TAG" = "v$VERSION"
+          bash scripts/release-preflight.sh
+          assets="$GITHUB_WORKSPACE/gpui/target/release-assets/$VERSION"
+          expected=(
+            "$assets/tau-$VERSION-apple-silicon.dmg"
+            "$assets/tau-$VERSION-darwin-aarch64.tar.gz"
+            "$assets/tau-$VERSION-darwin-aarch64.tar.gz.sig"
+            "$assets/latest.json"
+          )
+          test "$(find "$assets" -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 4
+          for asset in "${expected[@]}"; do test -f "$asset"; done
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          gh release create "$TAG" "$assets"/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Tau $VERSION" --notes ''
