@@ -28,9 +28,14 @@ func hasWindow(_ pid: pid_t) -> Bool {
 
 let env = ProcessInfo.processInfo.environment
 require(env["GITHUB_ACTIONS"] == "true" && env["TAU_MAC_HOST"] == "github-hosted", "runner")
-let id = "com.destiner.tau.gpui"
-let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Tau GPUI.app", isDirectory: true)
-require(Bundle(url: url)?.bundleIdentifier == id, "identity")
+let preview = CommandLine.arguments.dropFirst().elementsEqual(["--preview"])
+let id = preview ? "com.destiner.tau.gpui" : "com.destiner.tau"
+let url = preview
+    ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Tau GPUI.app", isDirectory: true)
+    : URL(fileURLWithPath: "gpui/target/bundle/Tau.app", isDirectory: true).standardizedFileURL
+let bundle = Bundle(url: url)
+require(bundle?.bundleIdentifier == id, "identity")
+require(bundle?.executableURL?.lastPathComponent == (preview ? "TauGPUI" : "tau"), "executable")
 let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
 defer { try? FileManager.default.removeItem(at: scratch) }

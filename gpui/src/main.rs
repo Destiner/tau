@@ -690,16 +690,23 @@ fn tau_running() -> bool {
     use objc2_app_kit::{NSAlert, NSApplication, NSRunningApplication};
     use objc2_foundation::NSString;
 
-    let tau = NSString::from_str("com.destiner.tau");
-    if NSRunningApplication::runningApplicationsWithBundleIdentifier(&tau).is_empty() {
+    let current = NSRunningApplication::currentApplication();
+    let another_tau = ["com.destiner.tau", "com.destiner.tau.gpui"]
+        .iter()
+        .any(|id| {
+            NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id))
+                .iter()
+                .any(|app| app != current)
+        });
+    if !another_tau {
         return false;
     }
     if let Some(main) = MainThreadMarker::new() {
         let _app = NSApplication::sharedApplication(main);
         let alert = NSAlert::new(main);
-        alert.setMessageText(&NSString::from_str("Quit Tau before opening Tau GPUI"));
+        alert.setMessageText(&NSString::from_str("Tau is already running"));
         alert.setInformativeText(&NSString::from_str(
-            "Both apps use the same projects and Pi sessions. Quit Tau, then open Tau GPUI again.",
+            "Quit the other copy of Tau first. Both apps use the same projects and Pi sessions.",
         ));
         alert.runModal();
     }
@@ -720,7 +727,7 @@ fn main() {
         .iter()
         .any(|key| std::env::var_os(key).is_some())
     {
-        eprintln!("Open Tau GPUI normally, without preview or setup arguments.");
+        eprintln!("Open Tau normally, without preview or setup arguments.");
         std::process::exit(1);
     }
     #[cfg(all(feature = "app", target_os = "macos", not(feature = "smoke")))]
@@ -752,7 +759,7 @@ fn main() {
             window_min_size: Some(size(px(640.), px(420.))),
             titlebar: Some(TitlebarOptions {
                 title: Some(
-                    if cfg!(feature = "app") {
+                    if cfg!(feature = "preview") {
                         "Tau GPUI"
                     } else {
                         "Tau"

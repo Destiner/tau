@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vite",
     "gpui": "cd gpui && cargo run --locked",
+    "build:macos": "bash gpui/mac/package.sh",
     "gpui:pi": "cd gpui && cargo build --locked && bun --no-env-file pi-preview.ts",
     "test:gpui": "bun x tsc --noEmit -p gpui && bun --no-env-file gpui/check.ts && bun --no-env-file gpui/projection-check.ts && bun --no-env-file gpui/rendering-check.ts && bun --no-env-file gpui/format-check.ts && bun --no-env-file gpui/drafts-check.ts && bun --no-env-file gpui/protocol-check.ts && bun --no-env-file gpui/attachment-drafts-check.ts && bun --no-env-file gpui/attachments-check.ts && bun --no-env-file gpui/files-check.ts && bun --no-env-file gpui/settings-check.ts && bun --no-env-file gpui/settings-provider-check.ts && bun --no-env-file gpui/remote-controller-check.ts && bun --no-env-file gpui/workspace-guards-check.ts",
     "test:gpui:bench": "bun --no-env-file gpui/bench/fixture-check.ts && bun --no-env-file gpui/bench/process-check.ts && bun --no-env-file gpui/bench/summary-check.ts && bun --no-env-file gpui/soak-summary-check.ts",

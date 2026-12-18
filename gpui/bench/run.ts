@@ -25,7 +25,7 @@ const chunks = Array.from(
 );
 chunks.push('\n\n' + 'M'.repeat(50));
 const binaries = {
-  gpui: 'gpui/target/release/tau-gpui-spike',
+  gpui: 'gpui/target/release/tau-gpui',
   tauri: 'src-tauri/target/release/tau',
 };
 const repo = join(import.meta.dirname, '../..');

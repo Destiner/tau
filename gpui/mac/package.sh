@@ -7,22 +7,31 @@ stage=preflight
 trap 'printf "GPUI packaging failed: %s\n" "$stage" >&3' ERR
 
 package() {
-  [ "$#" -eq 1 ]
-  local destination="$1"
-  case "$destination" in
-    /*/Tau\ GPUI.app) ;;
-    *) return 1 ;;
-  esac
-  [ ! -e "$destination" ] && [ ! -L "$destination" ]
+  local repository destination feature executable
+  repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+  if [ "$#" -eq 0 ]; then
+    destination="$repository/gpui/target/bundle/Tau.app"
+    feature=app
+    executable=tau
+  elif [ "$#" -eq 1 ] && [[ "$1" = /*/Tau\ GPUI.app ]]; then
+    destination="$1"
+    feature=preview
+    executable=TauGPUI
+  else
+    return 1
+  fi
+  if [ -e "$destination" ] || [ -L "$destination" ]; then
+    printf '%s\n' 'Move the existing app bundle aside before rebuilding.' >&3
+    return 1
+  fi
   [ "$(/usr/bin/uname -s)" = Darwin ]
   [ "$(/usr/bin/uname -m)" = arm64 ]
   local os_version
   os_version=$(/usr/bin/sw_vers -productVersion)
   [ "${os_version%%.*}" -ge 15 ]
 
-  local repository native bun link
-  repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
-  native="$repository/gpui/target/release/tau-gpui-spike"
+  local native bun link
+  native="$repository/gpui/target/release/tau-gpui"
   bun=$(command -v bun)
   case "$bun" in /*) ;; *) return 1 ;; esac
   # ditto must copy the executable, not a package manager's symlink.
@@ -34,15 +43,24 @@ package() {
     esac
   done
   bun="$(cd "$(dirname "$bun")" && pwd -P)/$(basename "$bun")"
-  [ -f "$native" ] && [ -x "$native" ]
   [ -f "$bun" ] && [ -x "$bun" ]
+  [ "$(/usr/bin/env -i "$bun" --no-env-file --version)" = 1.3.14 ]
+  stage=version
+  local version
+  version=$(cd "$repository" && "$bun" --no-env-file scripts/release-version.mjs)
+  [ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$repository/gpui/mac/Info.plist")" = "$version" ]
+  [ "$(/usr/bin/plutil -extract CFBundleVersion raw "$repository/gpui/mac/Info.plist")" = "$version" ]
+
+  stage=build
+  (cd "$repository/gpui" && MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --locked --release --features "$feature" --target-dir target) >&3 2>&1
+  [ -f "$native" ] && [ -x "$native" ]
   [ "$(/usr/bin/lipo -archs "$native")" = arm64 ]
   [ "$(/usr/bin/lipo -archs "$bun")" = arm64 ]
   stage=architectures
   # A newer deployment target would contradict the bundle's macOS 15.0 floor.
-  local executable minimum
-  for executable in "$native" "$bun"; do
-    minimum=$(/usr/bin/otool -l "$executable" | /usr/bin/awk '
+  local binary minimum
+  for binary in "$native" "$bun"; do
+    minimum=$(/usr/bin/otool -l "$binary" | /usr/bin/awk '
       $1 == "minos" || ($1 == "version" && legacy) { print $2; exit }
       $1 == "cmd" { legacy = ($2 == "LC_VERSION_MIN_MACOSX") }
     ')
@@ -54,9 +72,9 @@ package() {
   done
   stage=bun
   /usr/bin/codesign --verify --strict "$bun"
-  [ "$(/usr/bin/env -i "$bun" --no-env-file --version)" = 1.3.14 ]
 
   stage=bundle
+  /bin/mkdir -p "$(dirname "$destination")"
   # mkdir is exclusive: neither an existing bundle nor a dangling link is replaced.
   /bin/mkdir "$destination"
   local contents resources bundled_bun
@@ -66,11 +84,17 @@ package() {
   /bin/mkdir "$contents" "$contents/MacOS" "$resources"
   /usr/bin/env -i PATH=/usr/bin:/bin "$bun" --no-env-file \
     "$repository/gpui/mac/bundle.ts" "$resources"
-  /usr/bin/ditto "$native" "$contents/MacOS/TauGPUI"
+  /usr/bin/ditto "$native" "$contents/MacOS/$executable"
   # Do not re-sign Bun: its existing JIT entitlements and signature are required.
   /usr/bin/ditto --rsrc --extattr "$bun" "$bundled_bun"
   /usr/bin/cmp -s "$bun" "$bundled_bun"
   /bin/cp "$repository/gpui/mac/Info.plist" "$contents/Info.plist"
+  if [ "$feature" = preview ]; then
+    /usr/bin/plutil -replace CFBundleDisplayName -string 'Tau GPUI' "$contents/Info.plist"
+    /usr/bin/plutil -replace CFBundleName -string 'Tau GPUI' "$contents/Info.plist"
+    /usr/bin/plutil -replace CFBundleIdentifier -string com.destiner.tau.gpui "$contents/Info.plist"
+    /usr/bin/plutil -replace CFBundleExecutable -string "$executable" "$contents/Info.plist"
+  fi
   /bin/cp "$repository/src-tauri/icons/icon.icns" "$resources/icon.icns"
   /bin/mkdir "$resources/Notices"
   /bin/cp "$repository/LICENSE" "$resources/Notices/LICENSE"
@@ -88,7 +112,7 @@ package() {
   stage=signing
   # No --deep while signing: only the outer bundle/main executable is re-signed.
   /usr/bin/codesign --force --sign - --timestamp=none "$destination"
-  /usr/bin/codesign --verify --strict "$contents/MacOS/TauGPUI"
+  /usr/bin/codesign --verify --strict "$contents/MacOS/$executable"
   /usr/bin/codesign --verify --strict "$bundled_bun"
   /usr/bin/codesign --verify --deep --strict "$destination"
   /usr/bin/cmp -s "$bun" "$bundled_bun"
@@ -99,4 +123,6 @@ package() {
 }
 
 package "$@" >/dev/null 2>&1
-printf '%s\n' 'GPUI package ready'
+if [ "$#" -eq 0 ]; then
+  printf '%s\n' 'Built gpui/target/bundle/Tau.app (ad-hoc signed, not for distribution).'
+fi

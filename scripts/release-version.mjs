@@ -15,7 +15,10 @@ if (
 const cargo = readFileSync('src-tauri/Cargo.toml', 'utf8').match(
   /^version = "([^"]+)"$/m,
 )?.[1];
-if (tauriVersion !== version || cargo !== version) {
+const gpui = readFileSync('gpui/Cargo.toml', 'utf8').match(
+  /^version = "([^"]+)"$/m,
+)?.[1];
+if (tauriVersion !== version || cargo !== version || gpui !== version) {
   throw new Error('Release versions disagree.');
 }
 console.log(version);

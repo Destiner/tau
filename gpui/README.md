@@ -1,16 +1,16 @@
-# Tau · GPUI spike
+# Tau · GPUI desktop
 
-**Can native Tau use the current session controller instead of rebuilding it?** Yes, for the workflows below. GPUI Kit 1.0.0 renders the window on official GPUI 0.3.0 with no dependency patches. Bun runs the existing `useTau()` controller without a DOM or webview. This is a development executable, not a replacement for installed Tau.
+GPUI Kit 1.0.0 renders the Mac desktop window on GPUI 0.3.0. Bun runs the shared `useTau()` controller without a DOM or webview.
 
 | Vue in Chromium                      | GPUI on Linux                                |
 | ------------------------------------ | -------------------------------------------- |
 | [![Vue reference](vue.png)](vue.png) | [![Native window](preview.png)](preview.png) |
 
-Same development seed, 1100 × 740. These are earlier real Linux captures, not a pixel-diff test or evidence for later additions. The current Vue app is authoritative. See the [desktop parity matrix](PARITY.md) for the inventory, evidence levels and remaining gaps. [Milestone 4](https://tau-gpui-816bb86c44.pages.dev/#workflows) exercises isolated project, settings, attachment and file-viewer workflows on Linux. [Milestone 5](https://tau-gpui-816bb86c44.pages.dev/#soak) covers longer sessions, [updated Settings](https://tau-gpui-816bb86c44.pages.dev/#settings-update) and a [new release comparison](bench/MILESTONE-5.md). Tauri remains the product.
+Same development seed, 1100 × 740. These are earlier real Linux captures, not a pixel-diff test or evidence for later additions. Vue was the reference for the port. See the [desktop parity matrix](PARITY.md) for the inventory, evidence levels and remaining gaps. [Milestone 4](https://tau-gpui-816bb86c44.pages.dev/#workflows) exercises isolated project, settings, attachment and file-viewer workflows on Linux. [Milestone 5](https://tau-gpui-816bb86c44.pages.dev/#soak) covers longer sessions, [updated Settings](https://tau-gpui-816bb86c44.pages.dev/#settings-update) and a [new release comparison](bench/MILESTONE-5.md).
 
 ## Apple Silicon app
 
-Follow the **[Tau GPUI.app install and use guide](mac/README.md)**. This separate app uses installed Pi and production Tau projects, sessions and metadata at normal paths, including normal trust, credentials, settings writes and SSH. Existing work and settings are real; there is no private login, profile selection or migration. Never run it alongside Tau or open the same Pi session elsewhere: there is no cross-app writer coordination. GPUI text recovery and sidebar width alone use `~/Library/Application Support/tau/gpui`; Vue and GPUI do not exchange drafts. Settings → Providers manages the local Pi account, including API keys and browser sign-in. Use Pi for MCP sign-in. Attachments and file previews are not yet enabled on Mac. Tauri remains unchanged; full parity is not claimed.
+Follow the **[Mac build and use guide](mac/README.md)**. The production-identity `Tau.app` and the separate `Tau GPUI.app` preview both use installed Pi and production Tau projects, sessions and metadata at normal paths, including normal trust, credentials, settings writes and SSH. Existing work and settings are real; there is no private login, profile selection or migration. Never run two copies of Tau or open the same Pi session elsewhere: there is no cross-app writer coordination. GPUI text recovery and sidebar width alone use `~/Library/Application Support/tau/gpui`; Vue and GPUI do not exchange drafts. Settings → Providers manages the local Pi account, including API keys and browser sign-in. Use Pi for MCP sign-in. Attachments and file previews are not yet enabled on Mac. See the parity inventory for remaining differences.
 
 ## Run the synthetic preview from the repository root
 

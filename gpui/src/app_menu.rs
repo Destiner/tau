@@ -5,17 +5,17 @@ use gpui_kit::{
 
 use crate::{Tau, bridge::Action};
 
-const APP_NAME: &str = if cfg!(feature = "app") {
+const APP_NAME: &str = if cfg!(feature = "preview") {
     "Tau GPUI"
 } else {
     "Tau"
 };
-const HIDE_LABEL: &str = if cfg!(feature = "app") {
+const HIDE_LABEL: &str = if cfg!(feature = "preview") {
     "Hide Tau GPUI"
 } else {
     "Hide Tau"
 };
-const QUIT_LABEL: &str = if cfg!(feature = "app") {
+const QUIT_LABEL: &str = if cfg!(feature = "preview") {
     "Quit Tau GPUI"
 } else {
     "Quit Tau"
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn identity_matches_the_build() {
-        let expected = if cfg!(feature = "app") {
+        let expected = if cfg!(feature = "preview") {
             ("Tau GPUI", "Hide Tau GPUI", "Quit Tau GPUI")
         } else {
             ("Tau", "Hide Tau", "Quit Tau")
@@ -408,7 +408,7 @@ mod tests {
                 .map(|menu| menu.name.as_ref())
                 .collect::<Vec<_>>(),
             [
-                if cfg!(feature = "app") {
+                if cfg!(feature = "preview") {
                     "Tau GPUI"
                 } else {
                     "Tau"

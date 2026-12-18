@@ -127,7 +127,7 @@ async function openWindow(
   exit: boolean | 'shortcut' | 'quit-anyway' = false,
 ): Promise<void> {
   if (exit === 'quit-anyway') assert.equal(env.TAU_GPUI_RUNTIME, 'isolated');
-  const app = spawn(join(target, 'debug', 'tau-gpui-spike'), [], {
+  const app = spawn(join(target, 'debug', 'tau-gpui'), [], {
     env,
     detached: true,
     stdio: ['pipe', 'pipe', 'inherit'],

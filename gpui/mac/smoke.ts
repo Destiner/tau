@@ -254,7 +254,7 @@ async function smoke(): Promise<void> {
     await new Promise<void>((accept, reject) => {
       canRemove = false;
       const timeout = window ? 60_000 : 120_000;
-      const child = spawn(join(app, 'Contents', 'MacOS', 'TauGPUI'), [mode], {
+      const child = spawn(join(app, 'Contents', 'MacOS', 'tau'), [mode], {
         cwd,
         env,
         stdio: ['ignore', 'ignore', 'pipe'],

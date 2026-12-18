@@ -4,11 +4,11 @@
 
 `.github/workflows/ci.yml` runs on [Boat GitHub Actions runners](https://docs.boat.dev/ci) (`runs-on: boat`, fresh Ubuntu VMs). It reports `check` as the aggregate gate for three parallel lanes:
 
-- `frontend`: Node 24, frozen Bun install, frontend lint, typecheck/build, Chromium with Linux dependencies, and Vitest. The rendered transcript-search projection/range tests launch headless Chromium; local `bun run test` also requires `bun x playwright install chromium` once.
+- `frontend`: Node 24, frozen Bun install, frontend lint, typecheck/build, headless GPUI controller tests, Chromium with Linux dependencies, and Vitest. The rendered transcript-search projection/range tests launch headless Chromium; local `bun run test` also requires `bun x playwright install chromium` once.
 - `browser`: Node 24, frozen Bun install, Chromium with Linux dependencies, and desktop functional tests.
 - `native`: Node 24, frozen Bun install, Linux Tauri build dependencies and SSH/shell test tools, stable Rust with rustfmt/Clippy, formatting, Vite bundle, Clippy (all targets, warnings denied), and Cargo tests. Tauri's `generate_context!` needs real `dist` assets even during checks/tests; Bun also runs the Pi stdio adapter in native tests.
 
-PR checks do not run WebKit, the iOS frontend variant, or macOS-only Rust branches. These tests remain available for explicit local validation. The signed/notarized release workflow remains on `macos-15`.
+The separate [GPUI Mac workflow](../.github/workflows/gpui-mac.yml) runs on PRs and pushes to `main` on hosted Apple Silicon. It checks the production and preview bundles, Launch Services, and the desktop runtime with a disposable workspace. It is not part of the Boat `check` aggregate. WebKit and the iOS frontend variant remain opt-in.
 
 `check` runs even if a lane fails or is skipped and succeeds only when all three succeed. PR concurrency cancels older runs for the same PR, not another PR. Installs remain frozen; Bun caches downloads by OS, architecture, and lockfile, not `node_modules`. Rust caches compiler/platform/dependency inputs; Playwright installs the locked browsers. The topology shortens the critical path to the longest lane plus the aggregate job, subject to runner and cache availability; it is not a hosted-CI speed guarantee.
 

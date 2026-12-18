@@ -1,5 +1,9 @@
 # macOS release infrastructure
 
+**GPUI:** `bun run build:macos` builds the [Mac desktop app](../gpui/mac/README.md) with the production bundle ID and an ad-hoc signature. It does not install or publish anything. The workflow and updater below still target Tauri. Do not dispatch them for a GPUI release. Developer ID signing, notarization, and an upgrade path for existing installs must be verified separately before distribution.
+
+## Tauri releases
+
 For versioning, checks, workflow dispatch, draft notes, publication approval, and post-publication verification, use the [release skill](../.agents/skills/release/SKILL.md). This document covers infrastructure setup, local builds, and recovery—not a second release procedure. The implementation lives in `.github/workflows/release.yml`, `scripts/release-preflight.sh`, `scripts/release-macos.ts`, and `scripts/updater-release.ts`.
 
 Tau distributes an Apple Silicon DMG for macOS 15+, signed with Developer ID, notarized, and stapled. Its `macos-private-api` feature suppresses WKWebView's white first paint; this private API rules out Mac App Store submission. Routine `bun tauri build` produces only an unsigned `.app`, avoiding the DMG packager's Finder AppleScript. Use `bun tauri build --bundles app,dmg` only to test packaging, or `bun run release:macos` for distribution.

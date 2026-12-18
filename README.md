@@ -1,22 +1,36 @@
 # Tau
 
-A minimal, focused interface for [Pi](https://pi.dev).
+A minimal, focused interface for [Pi](https://pi.dev). The Mac desktop app uses GPUI.
 
-[Download](https://github.com/Destiner/tau/releases/download/v0.4.1/tau-0.4.1-apple-silicon.dmg) · macOS (Apple Silicon)
+[Download](https://github.com/Destiner/tau/releases/download/v0.4.1/tau-0.4.1-apple-silicon.dmg) · macOS (Apple Silicon) · v0.4.1 (Tauri)
+
+For the GPUI build, see [Build for Mac](gpui/mac/README.md). Quit all other copies of Tau before opening it. Projects and sessions are shared, but unsent drafts do not transfer between Tauri and GPUI.
 
 <img width="1806" height="1169" alt="Screenshot 2026-09-09 at 21 45 44" src="https://github.com/user-attachments/assets/f6dc8915-b74c-40c3-b9e3-9c7600295f2d" />
 
 ## Features
 
-- Project pane with chat persistance
+- Projects with persistent sessions
 - Remote projects via SSH
 - Support for [Pi Extensions](https://pi.dev/docs/latest/extensions)
 - Archived sessions
 - Mermaid diagram rendering
 - Steering
-- File previews
+- Command palette and session search
+
+File previews and attachments are not yet enabled in the GPUI Mac app.
 
 ## Development
+
+```sh
+bun install --frozen-lockfile
+bun run gpui         # Synthetic workspace, no real Pi or Tau data
+bun run build:macos  # Apple Silicon: build gpui/target/bundle/Tau.app without installing it
+```
+
+See [GPUI development and tests](gpui/README.md). The Mac bundle uses installed Pi and real Tau data. The synthetic workspace does not.
+
+### Tauri and browser development
 
 ```sh
 bun install
@@ -29,7 +43,7 @@ same port. Use `bun tauri dev` (not `bunx tauri dev`) so the launcher manages
 the server and URL together. Other commands, including `bun tauri build`,
 pass through to the Tauri CLI unchanged.
 
-Every native dev process starts with disposable storage seeded with two sample
+Every Tauri dev process starts with disposable storage seeded with two sample
 projects (`atlas` and `notes`) and five sessions. Pi still runs normally with your
 existing auth, models, and extensions, but local transcripts and all Tau-owned
 state belong to that process. Closing the app discards them; native restarts
@@ -50,8 +64,6 @@ For a bundled build on an iPhone, see [personal iOS installation](docs/ios.md).
 
 - Search
 - File explorer
-- Keyboard shortcuts
-- Command palette
 
 ## Non goals
 

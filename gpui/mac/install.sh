@@ -35,7 +35,6 @@ fi
 
 /usr/bin/env -i HOME="$stage" PATH="$PATH" bun --no-env-file install --frozen-lockfile
 printf '%s\n' 'Building Tau GPUI. The first release build can take several minutes…'
-(cd gpui && cargo build --locked --release --features app --target-dir target)
 bash gpui/mac/package.sh "$stage/Tau GPUI.app"
 
 /bin/mkdir -p "$HOME/Applications"

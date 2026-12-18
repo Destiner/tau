@@ -1,10 +1,14 @@
 # Tau
 
-Native Tauri desktop UI for the Pi coding agent, with a Vue frontend and Rust backend.
+GPUI Mac desktop app for the Pi coding agent. The Bun controller and Rust services are shared with the Vue/Tauri app, which also supports iOS.
 
 ## Commands
 
-- `bun install` - Install frontend tooling with the Bun version pinned in `package.json`.
+- `bun install --frozen-lockfile` - Install tooling with the Bun version pinned in `package.json`.
+- `bun run gpui` - Run the synthetic GPUI workspace. Use the Rust toolchain pinned in `gpui/`.
+- `bun run test:gpui` - Typecheck and test the GPUI controller without a display.
+- `cd gpui && cargo test --locked --features app` - Test the desktop shell.
+- `bun run build:macos` - Build the ad-hoc GPUI `Tau.app` on Apple Silicon, without installing it. It uses production storage. Never run it alongside Tauri Tau or Tau GPUI; drafts are not shared with Tauri.
 - `bun tauri dev` - Run the desktop app; requires Pi on `PATH` or `TAU_PI_PATH`.
 - `bun run build` - Typecheck and build the frontend.
 - `bun run lint` - Check JS/TS with Oxlint, Vue with ESLint, styles with Stylelint, and formatting with Oxfmt in parallel. Use `bun run lint:fix` and `bun run format` for fixes.
@@ -20,14 +24,15 @@ Native Tauri desktop UI for the Pi coding agent, with a Vue frontend and Rust ba
 - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` - Lint Rust.
 - `cargo test --manifest-path src-tauri/Cargo.toml` - Run Rust tests.
 - `bun tauri build` - Validate the full native build; on macOS, produces only an unsigned `.app` without opening Finder. Use this for routine agent validation, not DMG packaging.
-- `bun run release:macos` - Build and verify the Apple Silicon, signed, notarized macOS DMG.
+- `bun run release:macos` - Legacy Tauri distribution only. Do not use it to release GPUI.
 
 Install Playwright once with `bun x playwright install chromium webkit`. Browser runs always build and own a fresh preview server; an occupied default port fails instead of reusing another server. Set `TAU_PLAYWRIGHT_PORT` to an unused port when needed, and serialize browser runs in one worktree because they share `node_modules/.cache/tau-e2e`.
 
-The standard agent macOS VM cannot currently start WebKit reliably. Use Chromium for routine local validation; reserve `test:e2e:webkit` for a working desktop or bounded diagnosis. PR CI runs on Boat Linux runners without WebKit or iOS/macOS-specific checks.
+The standard agent macOS VM cannot currently start WebKit reliably. Use Chromium for routine local validation; reserve `test:e2e:webkit` for a working desktop or bounded diagnosis. Boat PR CI runs Linux checks. The separate GPUI workflow builds and tests on Apple Silicon.
 
 ## Structure
 
+- `gpui/` - GPUI shell, Bun host, fixtures and Mac packaging. See `gpui/README.md` and `gpui/mac/README.md`.
 - `src/` - Vue UI, session state, Pi RPC client, and frontend telemetry.
 - `src-tauri/` - Tauri commands, Pi/SSH process management, storage, and native telemetry.
 - `tests/e2e/` - Browser-visible behavior and full-app scenario tests.
