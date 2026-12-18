@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import appVersion from '../src/lib/app-version';
 import {
   initialPrompt,
   steeringMessage,
@@ -42,6 +43,11 @@ async function withWindow(
 
 await withWindow('', async ({ run, expect }) => {
   await expect('id:composer', { focused: true });
+  await expect('id:app-version role:label', { label: `v${appVersion}` });
+  const [version] = await run('find id:app-version');
+  const [settings] = await run('find id:settings');
+  assert(version!.bounds.x > settings!.bounds.x + settings!.bounds.width);
+  assert(version!.bounds.x + version!.bounds.width <= 260);
   const field = async (): Promise<Element['bounds']> =>
     (await run('find id:composer'))[0]!.bounds;
   const docked = await field();

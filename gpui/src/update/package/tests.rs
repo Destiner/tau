@@ -74,6 +74,21 @@ fn archive_rejects_links_extra_roots_and_duplicate_paths_before_install() {
 }
 
 #[test]
+fn version_label_only_checks_when_an_installed_app_is_idle() {
+    use crate::update::{Status, Updates};
+    let mut updates = Updates::default();
+    assert!(!updates.can_check());
+    updates.app = Some("/Applications/Tau.app".into());
+    assert!(updates.can_check());
+    updates.status = Status::Checking { manual: false };
+    assert!(!updates.can_check());
+    updates.status = Status::Current;
+    assert!(updates.can_check());
+    updates.status = Status::Failed;
+    assert!(!updates.can_check()); // The retry button owns this action.
+}
+
+#[test]
 fn cancelled_restart_and_host_disconnect_never_consume_a_pending_update() {
     use crate::update::{Status, Updates};
     let mut record = [0u8; 42];
@@ -89,6 +104,7 @@ fn cancelled_restart_and_host_disconnect_never_consume_a_pending_update() {
         })),
         ..Updates::default()
     };
+    assert!(!updates.can_check());
     assert!(updates.take_restart(true).is_none());
     updates.restart = true;
     assert!(updates.take_restart(false).is_none());

@@ -1055,7 +1055,9 @@ impl Tau {
                                 this.dispatch(Action::ShowArchive { show: !archived }, cx)
                             })),
                     )
-                    .child(self.settings_button(theme, window, cx)),
+                    .child(self.settings_button(theme, window, cx))
+                    .child(div().flex_1())
+                    .child(self.version_label(theme, window, cx)),
             )
     }
 }

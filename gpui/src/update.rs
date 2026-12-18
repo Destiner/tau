@@ -31,6 +31,10 @@ pub struct Updates {
 }
 
 impl Updates {
+    pub fn can_check(&self) -> bool {
+        self.app.is_some() && matches!(self.status, Status::Idle | Status::Current)
+    }
+
     pub fn menu(&self) -> Option<(&'static str, bool)> {
         self.app.as_ref()?;
         Some(match self.status {
@@ -73,7 +77,7 @@ impl Tau {
         .detach();
     }
 
-    fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+    pub(super) fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
         let Some(app) = self.updates.app.clone() else {
             return;
         };
