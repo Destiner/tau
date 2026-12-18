@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, pauseClock, test } from './fixtures';
 import { releaseGate, waitForGate } from './pi-scenario-gates';
 
 const progress = 'Reloading Pi resources…';
@@ -130,6 +130,8 @@ for (const editDuringReload of [false, true]) {
 test('reload is not sent or queued during streaming or compaction', async ({
   page,
 }) => {
+  // The tape ends at settlement, before the first session replacement probe.
+  await pauseClock(page);
   await page.goto('/?test-scenario=reload-busy');
   const composer = page.getByRole('textbox', { name: 'Message Pi' });
   await waitForGate(page, 'before-streaming');

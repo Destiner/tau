@@ -40,7 +40,9 @@ interface FrontendSpanRecord {
 }
 
 type FrontendQueueRecord =
-  FrontendSpanRecord | FrontendLogRecord | FrontendMetricRecord;
+  | FrontendSpanRecord
+  | FrontendLogRecord
+  | FrontendMetricRecord;
 
 /** Converts an `[seconds, nanoseconds]` `HrTime` to a decimal
  * nanoseconds-since-epoch string without going through a JS `number`, which

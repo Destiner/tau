@@ -65,7 +65,11 @@ interface BrowserSandboxOptions {
 }
 
 type SandboxUpdateStatus =
-  'available' | 'prepared' | 'authorized' | 'installing' | 'restartNeeded';
+  | 'available'
+  | 'prepared'
+  | 'authorized'
+  | 'installing'
+  | 'restartNeeded';
 
 interface SandboxQuitRequest {
   requestId: number;

@@ -19,53 +19,18 @@
         >Models could not be read. Check the saved state before editing.</span
       >
       <UiButton
-        label="Check State"
+        label="Refresh"
         :tooltip="false"
         :disabled="busy"
         @click="checkState"
       />
     </div>
-    <div
-      v-if="opaque"
-      class="legacy"
+    <p
+      v-if="duplicates"
+      class="muted"
     >
-      <p class="muted">
-        This scope includes patterns, thinking settings, or unavailable models.
-        It is preserved until you replace it.
-      </p>
-      <UiButton
-        v-if="!confirming"
-        label="Reset Model Scope"
-        :tooltip="false"
-        :disabled="blocked"
-        @click="beginReplacement"
-      />
-      <div
-        v-else
-        class="confirmation"
-        role="group"
-        aria-label="Confirm Model Scope Reset"
-      >
-        <span
-          >Remove these rules and use all available models? You can then select
-          a new shortlist.</span
-        >
-        <div class="actions">
-          <UiButton
-            label="Yes"
-            :tooltip="false"
-            :disabled="blocked"
-            @click="replaceRules"
-          />
-          <UiButton
-            label="No"
-            :tooltip="false"
-            variant="ghost"
-            @click="dismiss"
-          />
-        </div>
-      </div>
-    </div>
+      Remove duplicate shortlist entries in Pi before editing.
+    </p>
     <div class="section-line">
       <div
         class="tabs"
@@ -103,22 +68,23 @@
       </p>
       <ol
         v-else
-        class="shortlist"
+        class="shortlist settings-list"
       >
         <li
-          v-for="(id, index) in draft"
+          v-for="({ id, name, provider, known }, index) in shortlist"
           :key="`${index}-${id}`"
-          class="row"
+          class="settings-row"
         >
           <span class="identity">
-            <strong>{{ modelByKey.get(id)?.name ?? id }}</strong>
-            <small>{{
-              modelByKey.get(id)?.provider ?? 'Preserved rule'
-            }}</small>
+            <strong>{{ name }}</strong>
+            <small>{{ provider }}</small>
           </span>
-          <div class="actions">
+          <div
+            class="actions"
+            :class="{ preserved: !known }"
+          >
             <UiIconButton
-              :label="`Move ${modelByKey.get(id)?.name ?? id} · ${modelByKey.get(id)?.provider ?? 'Preserved rule'} up`"
+              :label="`Move ${name} · ${provider} up`"
               :disabled="locked || index === 0"
               @click="() => move(index, -1)"
               ><UiIcon
@@ -126,7 +92,7 @@
                 class="model-action-icon"
             /></UiIconButton>
             <UiIconButton
-              :label="`Move ${modelByKey.get(id)?.name ?? id} · ${modelByKey.get(id)?.provider ?? 'Preserved rule'} down`"
+              :label="`Move ${name} · ${provider} down`"
               :disabled="locked || index === draft.length - 1"
               @click="() => move(index, 1)"
               ><UiIcon
@@ -134,7 +100,8 @@
                 class="model-action-icon"
             /></UiIconButton>
             <UiIconButton
-              :label="`Remove ${modelByKey.get(id)?.name ?? id} · ${modelByKey.get(id)?.provider ?? 'Preserved rule'}`"
+              v-if="known"
+              :label="`Remove ${name} · ${provider}`"
               :disabled="locked"
               @click="() => toggle(id)"
               ><UiIcon
@@ -161,7 +128,7 @@
       />
       <div
         ref="catalogueElement"
-        class="catalogue"
+        class="catalogue settings-list"
         tabindex="0"
         aria-label="Available Models"
         @keydown="catalogueKey"
@@ -173,7 +140,7 @@
           <div
             v-for="{ item, model } in virtualModels"
             :key="model.key"
-            class="row virtual-row"
+            class="settings-row interactive virtual-row"
             :style="{
               height: item.size + 'px',
               transform: 'translateY(' + item.start + 'px)',
@@ -216,7 +183,7 @@
           checking
             ? 'Checking…'
             : uncertain || checkFailed || targetChanged
-              ? 'Check State'
+              ? 'Refresh'
               : 'Retry'
         "
         :tooltip="false"
@@ -261,7 +228,6 @@ const saving = ref(false);
 const checking = ref(false);
 const failed = ref(false);
 const unknown = ref(false);
-const confirming = ref(false);
 const checkFailed = ref(false);
 const targetId = ref<string>();
 const targetChanged = computed(() =>
@@ -292,12 +258,21 @@ const blocked = computed(
     checkFailed.value ||
     targetChanged.value,
 );
-const opaque = computed(
-  () =>
-    draft.value.some((key) => !modelByKey.value.has(key)) ||
-    new Set(draft.value).size !== draft.value.length,
+const shortlist = computed(() =>
+  draft.value.map((id) => {
+    const model = modelByKey.value.get(id);
+    return {
+      id,
+      name: model?.name ?? id,
+      provider: model?.provider ?? 'Not in catalogue',
+      known: Boolean(model),
+    };
+  }),
 );
-const locked = computed(() => blocked.value || opaque.value);
+const duplicates = computed(
+  () => new Set(draft.value).size !== draft.value.length,
+);
+const locked = computed(() => blocked.value || duplicates.value);
 const dirty = computed(
   () => JSON.stringify(draft.value) !== JSON.stringify(saved.value),
 );
@@ -317,7 +292,6 @@ function adopt(snapshot: SettingsSnapshot): void {
   targetId.value = snapshot.targetId;
   saved.value = [...snapshot.enabledModels];
   draft.value = [...snapshot.enabledModels];
-  confirming.value = false;
 }
 watch(
   () => props.store.snapshot.value,
@@ -428,41 +402,10 @@ function move(index: number, delta: number): void {
   draft.value = next;
   void save();
 }
-let replacementOrigin: HTMLElement | null = null;
-function beginReplacement(): void {
-  if (blocked.value) return;
-  replacementOrigin =
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-  confirming.value = true;
-}
-function dismiss(): boolean {
-  if (!confirming.value) return false;
-  confirming.value = false;
-  void nextTick(() => {
-    if (replacementOrigin?.isConnected) replacementOrigin.focus();
-  });
-  return true;
-}
-function replaceRules(): void {
-  if (blocked.value || !confirming.value) return;
-  draft.value = [];
-  confirming.value = false;
-  void nextTick(() => {
-    if (
-      !document.activeElement?.isConnected ||
-      document.activeElement === document.body
-    )
-      document.getElementById(`${instanceId}-${activeTab.value}`)?.focus();
-  });
-  void save();
-}
 async function save(retry = false): Promise<void> {
   if (
     busy.value ||
-    blocked.value ||
-    opaque.value ||
+    locked.value ||
     !dirty.value ||
     ((failed.value || operation.value?.error) && !retry)
   )
@@ -530,7 +473,7 @@ function recover(): void {
     void checkState();
   else void save(true);
 }
-defineExpose({ dismiss, hasUnsaved: () => dirty.value });
+defineExpose({ hasUnsaved: () => dirty.value });
 </script>
 
 <style scoped>
@@ -540,22 +483,15 @@ h1 {
   font-weight: 600;
 }
 
-.legacy,
-.confirmation {
-  display: grid;
-  justify-items: start;
-  gap: 8px;
-}
-
 .models-page,
 .available-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   font-size: var(--text-sm);
 }
 
 .section-line,
-.row,
 .actions,
 .tabs {
   display: flex;
@@ -564,7 +500,7 @@ h1 {
 }
 
 .section-line,
-.row {
+.shortlist .settings-row {
   justify-content: space-between;
 }
 
@@ -578,7 +514,7 @@ h1 {
   border-radius: 0;
 }
 
-.tabs :deep([aria-selected='true']) {
+.tabs :deep(.ui-button[aria-selected='true']) {
   background: var(--hover);
   box-shadow: inset 0 -2px var(--accent);
   color: var(--text);
@@ -590,14 +526,9 @@ small {
 }
 
 .shortlist {
-  margin: 0;
+  margin-block: 0;
   padding: 0;
   list-style: none;
-}
-
-.row {
-  min-height: var(--control-md);
-  padding: 3px 0;
 }
 
 .identity {
@@ -638,15 +569,42 @@ small {
   justify-content: flex-end;
 }
 
-.catalogue .row {
-  justify-content: flex-start;
-  gap: 12px;
+.actions.preserved {
+  padding-right: calc(var(--control-md) + 8px);
+}
+
+.actions :deep(.ui-icon-button:not(:disabled)) {
+  opacity: 1;
+}
+
+.actions :deep(.ui-icon-button:hover:not(:disabled)) {
+  color: var(--text);
+}
+
+.shortlist .identity strong {
+  flex-shrink: 1;
+}
+
+.shortlist .identity small {
+  flex-shrink: 0;
 }
 
 .catalogue {
-  height: 360px;
+  height: min(360px, calc(100dvh - 275px));
+  min-height: 100px;
   overflow-y: auto;
-  scrollbar-gutter: stable;
+}
+
+.virtual-row .identity {
+  flex: 1;
+}
+
+@media (width <= 660px) {
+  .shortlist .identity {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+  }
 }
 
 .virtual-models {

@@ -35,7 +35,8 @@ type AttributeError =
   | 'too-long';
 
 type AttributeValidation =
-  { valid: true } | { valid: false; error: AttributeError };
+  | { valid: true }
+  | { valid: false; error: AttributeError };
 
 interface RecordFamily {
   name: string;

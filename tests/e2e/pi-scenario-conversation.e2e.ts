@@ -154,7 +154,8 @@ test('keeps the composer editable but blocks repeat sends during delivery', asyn
     testWindow.__TAU_PROMPT_DELIVERY__ = delivery;
     internals.invoke = async (command, args): Promise<unknown> => {
       const request = (args as Record<string, unknown> | undefined)?.request as
-        { type?: string } | undefined;
+        | { type?: string }
+        | undefined;
       if (command === 'send_pi' && request?.type === 'prompt') {
         delivery.attempts += 1;
         await new Promise<void>((resolve) => {
@@ -233,7 +234,8 @@ test('restores an immediately cleared composer when delivery fails', async ({
     testWindow.__TAU_FAILED_PROMPT_DELIVERY__ = delivery;
     internals.invoke = async (command, args): Promise<unknown> => {
       const request = (args as Record<string, unknown> | undefined)?.request as
-        { type?: string } | undefined;
+        | { type?: string }
+        | undefined;
       if (command === 'send_pi' && request?.type === 'prompt') {
         delivery.attempts += 1;
         if (delivery.attempts === 1) {

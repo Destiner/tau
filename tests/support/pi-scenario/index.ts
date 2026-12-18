@@ -256,7 +256,9 @@ type ScriptedRuntimeEvent =
     };
 
 type ScriptedPiOutput =
-  ScriptedPiResponse | ScriptedPiEvent | ScriptedRuntimeEvent;
+  | ScriptedPiResponse
+  | ScriptedPiEvent
+  | ScriptedRuntimeEvent;
 
 interface PiScenarioGate {
   kind: 'gate';
@@ -316,7 +318,9 @@ interface ResolvedRuntimeEvent {
 }
 
 type ResolvedPiOutput =
-  ResolvedPiResponse | ResolvedPiEvent | ResolvedRuntimeEvent;
+  | ResolvedPiResponse
+  | ResolvedPiEvent
+  | ResolvedRuntimeEvent;
 
 interface PiScenarioGateState {
   name: string;

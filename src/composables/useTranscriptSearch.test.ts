@@ -1,4 +1,3 @@
-/* eslint-disable vue/one-component-per-file -- minimal parent/provider fixture */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createRenderer,

@@ -19,14 +19,17 @@ SDK can leave individual pages unavailable without blocking other capabilities.
 
 The catalogue includes built-in providers/models and global `models.json`
 entries, not session-only extension registrations. Browsing uses credential
-metadata without executing command-backed keys. API Key, Account and External
-are configuration states, not proof of live provider access. Pi owns credentials;
+metadata without executing command-backed keys. Providers with stored API keys,
+accounts or external key configuration appear first under Configured. This is
+not proof of live access, and selecting a default model does not count as a
+connection. Pi owns credentials;
 Tau passes interactive answers privately over helper stdin, never RPC transcripts,
 arguments, telemetry or persistent Tau storage. OAuth links open externally.
 
 Model shortlists autosave ordered canonical IDs without changing the current
 conversation model. Existing patterns, thinking suffixes and unavailable entries
-are retained unless explicitly replaced through the legacy-scope confirmation.
+are retained when editing known models. Entries outside the catalogue can be
+reordered but not removed here. Duplicate scopes must be edited in Pi.
 Confirmed scope changes fence stale reads and update both local pickers. Auth and
 resource changes invalidate inheritance into fresh local sessions, not warm
 runtimes, SSH sessions, retained drafts or existing commands. Use a fresh session
@@ -37,8 +40,10 @@ servers. Eligible HTTP OAuth uses Pi's matching MCP manager callbacks; stdio,
 fixed headers and provider-managed servers do not get fictitious sign-in actions.
 Package browsing never installs missing sources or executes extensions. Updates,
 removal and individual extension toggles use Pi's global package/resource semantics;
-skills, prompts, themes and sibling filters are preserved. Standalone global
-extensions appear in their own disclosure without package update/removal.
+skills, prompts, themes and sibling filters are preserved. Each resolved extension
+has its own row, including disabled ones. Updates and removal apply to the entire
+source, even if search hides some of its extensions. Packages without extensions
+retain a source row. Standalone global extensions have no source actions.
 Installation, server-definition editing and project/SSH settings are out of scope.
 Legacy global npm lookup is disabled rather than running an unbounded lookup.
 

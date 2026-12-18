@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- inferred test fixtures */
+/* oxlint-disable typescript/explicit-function-return-type -- inferred test fixtures */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createRenderer,
@@ -103,10 +103,10 @@ describe('ProvidersPage credentials', () => {
     const html = await renderToString(
       createSSRApp(ProvidersPage, { store: page.store }),
     );
-    expect(html).toContain('Unknown');
+    expect(html).not.toContain('Unknown');
     expect(html).toContain('Use API Key');
     expect(html).toContain('Sign In');
-    expect(html).toContain('Check State');
+    expect(html).not.toContain('Check State');
     expect(html).not.toContain('Sign Out');
     expect(page.mutate).not.toHaveBeenCalled();
     expect(page.store.refresh).not.toHaveBeenCalled();
@@ -120,6 +120,31 @@ describe('ProvidersPage credentials', () => {
       provider: 'p',
       method: 'account',
     });
+  });
+  it('puts saved accounts, keys and external configuration before the rest without changing the catalogue', async () => {
+    const page = setup();
+    const statuses = [
+      'none',
+      'oauth',
+      'unknown',
+      'external',
+      'apiKey',
+    ] as const;
+    const entries = statuses.map((status) => ({
+      id: status,
+      name: status,
+      status,
+      methods: [],
+    }));
+    page.snapshot.value!.providers = entries;
+    const html = await renderToString(
+      createSSRApp(ProvidersPage, { store: page.store }),
+    );
+    expect(html).toMatch(
+      /Configured.*id="oauth".*id="external".*id="apiKey".*Other Providers.*id="none".*id="unknown"/s,
+    );
+    expect(entries.map((p) => p.id)).toEqual(statuses);
+    expect(page.store.refresh).not.toHaveBeenCalled();
   });
   it('clears the private key on cancel and successful save', async () => {
     const { api, mutate } = setup();

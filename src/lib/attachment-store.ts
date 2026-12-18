@@ -382,7 +382,8 @@ class AttachmentDraftStore {
 let activeStore: AttachmentDraftStore | undefined;
 let stopWatching: WatchStopHandle | undefined;
 let identityFor:
-  ((controller: SessionController) => DraftIdentity | undefined) | undefined;
+  | ((controller: SessionController) => DraftIdentity | undefined)
+  | undefined;
 let observedControllers: (() => SessionController[]) | undefined;
 
 function installAttachmentDraftStorage(storage: AttachmentStorage): {

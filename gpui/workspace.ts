@@ -9,7 +9,13 @@ type WorkspaceAction = {
   type: 'workspace';
   target: string;
   operation:
-    'open' | 'remove' | 'close' | 'retry' | 'choose' | 'edit' | 'confirm';
+    | 'open'
+    | 'remove'
+    | 'close'
+    | 'retry'
+    | 'choose'
+    | 'edit'
+    | 'confirm';
   token: string;
   path: string;
   value: string;

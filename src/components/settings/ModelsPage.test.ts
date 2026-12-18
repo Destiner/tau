@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- inferred test fixtures */
+/* oxlint-disable typescript/explicit-function-return-type -- inferred test fixtures */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRenderer, nextTick, reactive, ref, ssrContextKey } from 'vue';
 
@@ -121,9 +121,6 @@ function setup(enabled?: string[], scopeError = false) {
     locked: boolean;
     toggle: (key: string) => void;
     move: (index: number, delta: number) => void;
-    beginReplacement: () => void;
-    dismiss: () => void;
-    replaceRules: () => void;
     recover: () => void;
     checkState: () => void;
     dirty: boolean;
@@ -178,24 +175,27 @@ describe('ModelsPage', () => {
     await flush();
   });
 
-  it('preserves legacy rules on open and cancel, replacing only after confirmation', async () => {
-    const page = setup(['a/*', 'b/same', 'a/same:high', 'missing/model']);
+  it('edits known models without dropping patterns, thinking suffixes or aliases', async () => {
+    const preserved = ['a/*', 'a/same:high', 'missing/model'];
+    const page = setup([...preserved, 'b/same']);
+    expect(page.api.locked).toBe(false);
+    await page.act(() => page.api.toggle('missing/model'));
     expect(page.mutate).not.toHaveBeenCalled();
-    expect(page.shortlist()).toEqual([
-      'a/*',
-      'Beta',
-      'a/same:high',
-      'missing/model',
-    ]);
-    expect(page.api.locked).toBe(true);
-    await page.act(page.api.beginReplacement);
-    await page.act(page.api.dismiss);
-    expect(page.mutate).not.toHaveBeenCalled();
-    await page.act(page.api.beginReplacement);
-    await page.act(page.api.replaceRules);
-    expect(page.writes[0]!.models).toEqual([]);
+    await page.act(() => page.api.toggle('b/same'));
+    expect(page.writes[0]!.models).toEqual(preserved);
     page.writes[0]!.finish(true);
+    await page.act(() => page.api.toggle('a/third'));
+    expect(page.writes[1]!.models).toEqual([...preserved, 'a/third']);
+    page.writes[1]!.finish(true);
     await flush();
+    expect(page.shortlist()).toEqual([...preserved, 'Third']);
+  });
+
+  it('never silently deduplicates an existing shortlist', async () => {
+    const page = setup(['a/same', 'a/same']);
+    expect(page.api.locked).toBe(true);
+    await page.act(() => page.api.toggle('a/third'));
+    expect(page.mutate).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -212,7 +212,7 @@ describe('ModelsPage', () => {
       expect(page.shortlist()).toEqual(expected);
       expect(page.api.dirty).toBe(false);
       expect(page.mutate).not.toHaveBeenCalled();
-      expect(page.api.locked).toBe(_kind === 'legacy');
+      expect(page.api.locked).toBe(false);
     },
   );
 

@@ -4,10 +4,10 @@ Native Tauri desktop UI for the Pi coding agent, with a Vue frontend and Rust ba
 
 ## Commands
 
-- `bun install` - Install frontend tooling.
+- `bun install` - Install frontend tooling with the Bun version pinned in `package.json`.
 - `bun tauri dev` - Run the desktop app; requires Pi on `PATH` or `TAU_PI_PATH`.
 - `bun run build` - Typecheck and build the frontend.
-- `bun run format` / `bun run lint` - Format or run all frontend linters.
+- `bun run lint` - Check JS/TS with Oxlint, Vue with ESLint, styles with Stylelint, and formatting with Oxfmt in parallel. Use `bun run lint:fix` and `bun run format` for fixes.
 - `bun run typecheck` - Check Vue and Node TypeScript.
 - `bun run test` - Run Vitest unit tests.
 - `bun run test:e2e` - Run Chromium functional Playwright tests (the default, including when `CI=1`).

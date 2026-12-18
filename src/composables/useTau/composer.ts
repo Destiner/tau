@@ -40,7 +40,7 @@ import {
 
 import controllerTelemetryScope from './telemetry-scope';
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+// oxlint-disable-next-line typescript/explicit-function-return-type
 function createComposer(
   unarchiveSession: (
     project: ProjectSummary,

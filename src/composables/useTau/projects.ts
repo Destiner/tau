@@ -49,7 +49,7 @@ function mergeImportedProject(
 
 let localOpening = false;
 
-// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+// oxlint-disable-next-line typescript/explicit-function-return-type
 function createProjects(
   selectSession: (
     project: ProjectSummary,
