@@ -1,5 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
-
 import {
   abortAcknowledgeDelay,
   abortProbeTimers,
@@ -29,6 +27,7 @@ import { flushAttachmentDrafts } from '../../attachment-store';
 import { hasAttachmentWork } from '../../attachments';
 import { errorCopy, rpcFailureCopy } from '../../error-copy';
 import isIosTarget from '../../native-target';
+import { invoke } from '../../native-transport';
 import { invokeTraced, startRpcSpan } from '../../telemetry';
 import { PiRpcMethod, PiRpcOutcome } from '../../telemetry/attributes';
 import { TraceContext } from '../../telemetry/trace-context';
@@ -503,6 +502,8 @@ function captureRpcDispatchSnapshot(
     sessionId: controller.sessionId,
     sessionPath: controller.sessionPath,
     messagesHydrationSequence: controller.messagesHydrationSequence,
+    streamSequence: controller.streamSequence,
+    replacementProbeRequestId: controller.replacementProbeRequestId,
     sessionNameRevision: controller.sessionNameRevision,
     materializationBarrierRequestId: controller.materializationBarrierRequestId,
     materializationStateRequestId: controller.materializationStateRequestId,
@@ -592,12 +593,8 @@ function cleanupRejectedRpcDispatch(
     controller.historyRequestId = '';
     setHistoryLoading(controller, false);
   }
-  if (controller.pendingSettingRequestId === requestId) {
-    controller.pendingSettingRequestId = '';
-    controller.pendingEffort = '';
-    clearSettingRequestWatch(controller);
-  }
-
+  // Setting dispatchers clear their own pending ID alongside feedback. Clearing
+  // it here would make a current failure indistinguishable from a stale one.
   const pending = snapshot.pendingPrompt;
   const rejectsPendingPrompt = Boolean(
     pending &&
@@ -975,6 +972,8 @@ function watchSettingRequest(controller: SessionController): void {
     setTimeout(() => {
       settingRequestTimers.delete(controller.key);
       if (!controller.pendingSettingRequestId) return;
+      controller.unconfirmedSettingRequestId =
+        controller.pendingSettingRequestId;
       controller.pendingSettingRequestId = '';
       controller.pendingEffort = '';
       setControllerError(controller, errorCopy.settingConfirmation);
@@ -983,6 +982,7 @@ function watchSettingRequest(controller: SessionController): void {
 }
 
 function clearSettingRequestWatch(controller: SessionController): void {
+  controller.unconfirmedSettingRequestId = undefined;
   const timer = settingRequestTimers.get(controller.key);
   if (!timer) return;
   settingRequestTimers.delete(controller.key);
@@ -1096,7 +1096,8 @@ async function probeSessionReplacement(
   try {
     await rpc(controller, { id: requestId, type: 'get_state' });
   } catch {
-    controller.replacementProbeRequestId = '';
+    if (controller.replacementProbeRequestId === requestId)
+      controller.replacementProbeRequestId = '';
   }
 }
 

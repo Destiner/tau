@@ -177,6 +177,57 @@ describe('ordinary user event projection', () => {
 });
 
 describe('hydrateTranscript', () => {
+  it.each([false, true])(
+    'does not carry interrupted provenance across a user turn (recovery projected: %s)',
+    (projected) => {
+      const user = (text: string): unknown => ({ role: 'user', content: text });
+      const assistant = (text: string): unknown => ({
+        role: 'assistant',
+        content: [{ type: 'text', text }],
+      });
+      const previous = hydrateTranscript([
+        user('original'),
+        assistant('Reply for '),
+        ...(projected
+          ? [user('recovery'), assistant('Reply for recovery')]
+          : []),
+      ]);
+      const interrupted = previous[1]!;
+      previous.splice(2, 0, {
+        id: 'interruption',
+        kind: 'notice',
+        text: 'The remote connection was interrupted.',
+        noticeType: 'warning',
+        anchor: 2,
+        boundary: { ...interrupted.source!, offset: 10 },
+      });
+      const history = [
+        user('original'),
+        user('recovery'),
+        assistant('Reply for recovery'),
+      ];
+      let current = previous;
+      for (let i = 0; i < 3; i++) {
+        current = mergeLocalEntries(
+          hydrateTranscript(history, current),
+          [],
+          current,
+        );
+        expect(current.map((entry) => [entry.kind, entry.text])).toEqual([
+          ['user', 'original'],
+          ['notice', 'The remote connection was interrupted.'],
+          ['user', 'recovery'],
+          ['assistant', 'Reply for recovery'],
+        ]);
+        expect(current[3]!.source?.message).not.toBe(
+          interrupted.source!.message,
+        );
+        expect(current[3]!.id).not.toBe(interrupted.id);
+        if (projected) expect(current[3]!.id).toBe(previous[4]!.id);
+      }
+    },
+  );
+
   it('keeps assistant content order and resolves tool outcomes', () => {
     const result = hydrateTranscript([
       { role: 'user', content: 'Inspect the project' },

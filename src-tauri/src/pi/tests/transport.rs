@@ -6,17 +6,18 @@ fn fake_pi_round_trips_jsonl_and_cleans_up_after_successful_exit() {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let fixture = NativePiFixture::new(None);
+    let _gpui = EnvironmentGuard::set(&[
+        ("TAU_GPUI_RUNTIME", Some(OsStr::new("app"))),
+        ("TAU_GPUI_NATIVE_PARENT", Some(OsStr::new("42"))),
+    ]);
     let (app, events) = fixture.app_and_events();
     let handle = app.handle().clone();
     let state = handle.state::<PiState>();
-    let telemetry = handle.state::<Telemetry>();
     claim_for_test(&state, "owner-a");
 
     let generation = start_pi_with(
         handle.clone(),
         &state,
-        &telemetry,
-        None,
         "owner-a".into(),
         "native-main".into(),
         fixture.project_string(),
@@ -117,14 +118,11 @@ fn fake_pi_malformed_stdout_is_dropped_and_lifecycle_is_cleaned_up() {
     let (app, events) = fixture.app_and_events();
     let handle = app.handle().clone();
     let state = handle.state::<PiState>();
-    let telemetry = handle.state::<Telemetry>();
     claim_for_test(&state, "owner-a");
 
     let generation = start_pi_with(
         handle.clone(),
         &state,
-        &telemetry,
-        None,
         "owner-a".into(),
         "native-malformed".into(),
         fixture.project_string(),
@@ -149,7 +147,6 @@ fn private_startup_evidence_is_not_forwarded_as_a_pi_event() {
     let (app, events) = fixture.app_and_events();
     let handle = app.handle().clone();
     let state = handle.state::<PiState>();
-    let telemetry = handle.state::<Telemetry>();
     claim_for_test(&state, "owner-a");
     let mut command = Command::new("/bin/sh");
     command.args(["-c", r#"
@@ -162,8 +159,6 @@ printf '{"type":"response","id":"after-evidence"}\n'
     let generation = spawn_command(
         handle.clone(),
         &state,
-        &telemetry,
-        None,
         "owner-a".into(),
         "private-frame".into(),
         command,
@@ -185,14 +180,11 @@ fn fake_pi_nonzero_exit_forwards_bounded_failure_and_cleans_up() {
     let (app, events) = fixture.app_and_events();
     let handle = app.handle().clone();
     let state = handle.state::<PiState>();
-    let telemetry = handle.state::<Telemetry>();
     claim_for_test(&state, "owner-a");
 
     let generation = start_pi_with(
         handle.clone(),
         &state,
-        &telemetry,
-        None,
         "owner-a".into(),
         "native-failure".into(),
         fixture.project_string(),

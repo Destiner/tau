@@ -81,43 +81,51 @@ function createProjects(
     else void newSession(target);
   }
 
-  async function addLocalProject(): Promise<void> {
-    if (isIosTarget || projectActionsDisabled.value || localOpening) return;
+  async function addLocalProject(path?: string | MouseEvent): Promise<boolean> {
+    if (isIosTarget || projectActionsDisabled.value || localOpening)
+      return false;
+    const suppliedPath = typeof path === 'string' ? path : undefined;
     const intent = beginNavigation();
     localOpening = true;
     let selection: string | null;
     try {
-      selection = await open({
-        directory: true,
-        multiple: false,
-        title: 'Choose a Project Folder',
-      });
+      selection =
+        suppliedPath ??
+        (await open({
+          directory: true,
+          multiple: false,
+          title: 'Choose a Project Folder',
+        }));
     } catch {
       if (isCurrentNavigation(intent))
         setWorkspaceError(errorCopy.folderPicker);
-      return;
+      return false;
     } finally {
       localOpening = false;
     }
-    if (!selection || !isCurrentNavigation(intent)) return;
+    if (!selection || !isCurrentNavigation(intent)) return false;
     try {
       const imported = await writeWorkspace<ProjectSummary>('import_project', {
         path: selection,
       });
-      if (!isCurrentNavigation(intent)) return;
+      if (!isCurrentNavigation(intent)) return false;
       if (state.workspace && !state.workspace.piPath) {
         const workspace = await invokeTraced<WorkspaceSnapshot>(
           'load_workspace',
           {},
         );
-        if (!isCurrentNavigation(intent)) return;
+        if (!isCurrentNavigation(intent)) return false;
         if (state.workspace) state.workspace.piPath = workspace.piPath;
       }
       const project = mergeImportedProject(imported);
-      if (project) activateProject(project);
+      if (!project) return false;
+      activateProject(project);
+      return true;
     } catch {
+      if (suppliedPath) throw new Error(errorCopy.importProject);
       if (isCurrentNavigation(intent))
         setWorkspaceError(errorCopy.importProject);
+      return false;
     }
   }
 

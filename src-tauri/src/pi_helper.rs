@@ -35,49 +35,57 @@ fn private_directory(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn verify(path: &Path) -> std::io::Result<()> {
+fn verify(path: &Path, source: &str) -> std::io::Result<()> {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
     options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let mut file = options.open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() != SOURCE.len() as u64 {
+    if !metadata.is_file() || metadata.len() != source.len() as u64 {
         return Err(std::io::Error::other("unexpected helper file"));
     }
     #[cfg(unix)]
-    if metadata.mode() & 0o777 != 0o400 || metadata.uid() != unsafe { libc::geteuid() } {
+    if metadata.mode() & 0o777 != 0o400
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.nlink() != 1
+    {
         return Err(std::io::Error::other(
             "helper file is not private and immutable",
         ));
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    if bytes != SOURCE.as_bytes() {
+    if bytes != source.as_bytes() {
         return Err(std::io::Error::other("helper contents differ"));
     }
     Ok(())
 }
 
 pub fn provision(data_dir: &Path) -> Result<PathBuf, String> {
-    provision_inner(data_dir).map_err(|_| FAILURE.to_string())
+    provision_inner(data_dir, &revision(), "tau-reload.ts", SOURCE).map_err(|_| FAILURE.to_string())
 }
 
-fn provision_inner(data_dir: &Path) -> std::io::Result<PathBuf> {
+fn provision_inner(
+    data_dir: &Path,
+    revision: &str,
+    name: &str,
+    source: &str,
+) -> std::io::Result<PathBuf> {
     fs::create_dir_all(data_dir)?;
     if !fs::symlink_metadata(data_dir)?.is_dir() {
         return Err(std::io::Error::other("unexpected storage directory type"));
     }
     let root = data_dir.join("pi-helpers");
     private_directory(&root)?;
-    let directory = root.join(revision());
+    let directory = root.join(revision);
     private_directory(&directory)?;
-    let destination = directory.join("tau-reload.ts");
+    let destination = directory.join(name);
     match fs::symlink_metadata(&destination) {
-        Ok(_) => verify(&destination)?,
+        Ok(_) => verify(&destination, source)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut staging = tempfile::NamedTempFile::new_in(&directory)?;
-            staging.write_all(SOURCE.as_bytes())?;
+            staging.write_all(source.as_bytes())?;
             #[cfg(unix)]
             staging
                 .as_file()
@@ -88,7 +96,7 @@ fn provision_inner(data_dir: &Path) -> std::io::Result<PathBuf> {
                 Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => (),
                 Err(error) => return Err(error.error),
             }
-            verify(&destination)?;
+            verify(&destination, source)?;
         }
         Err(error) => return Err(error),
     }
@@ -239,6 +247,18 @@ mod tests {
                 0o700
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_hardlinked_reload_helper() {
+        let home = tempfile::tempdir().unwrap();
+        let path = provision(home.path()).unwrap();
+        let link = home.path().join("linked.ts");
+        fs::hard_link(&path, &link).unwrap();
+        assert!(provision(home.path()).is_err());
+        fs::remove_file(link).unwrap();
+        assert_eq!(provision(home.path()).unwrap(), path);
     }
 
     #[cfg(unix)]

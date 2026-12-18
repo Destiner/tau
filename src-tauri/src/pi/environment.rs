@@ -36,6 +36,15 @@ pub(super) struct LoginShellEnvironment {
     path: Option<OsString>,
     pub(super) agent_dir: Option<OsString>,
 }
+#[cfg(tau_isolated)]
+pub fn resolve_pi_binary() -> Option<PathBuf> {
+    // Never fall back to an installed Pi if the isolated launcher disappears.
+    env::var_os("TAU_PI_PATH")
+        .map(PathBuf::from)
+        .filter(|path| is_executable_file(path))
+}
+
+#[cfg(not(tau_isolated))]
 pub fn resolve_pi_binary() -> Option<PathBuf> {
     resolve_executable(
         "TAU_PI_PATH",
@@ -200,7 +209,7 @@ pub(crate) fn login_shell_pi_agent_dir() -> Option<&'static OsString> {
 fn query_login_shell_environment() -> LoginShellEnvironment {
     // Windows processes already inherit a usable environment, and none of
     // these flags mean anything to its shells.
-    if !crate::host_process::SUPPORTED || cfg!(windows) {
+    if !crate::host_process::SUPPORTED || cfg!(any(windows, tau_isolated, test)) {
         return LoginShellEnvironment::default();
     }
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
@@ -256,7 +265,7 @@ fn marked_shell_value(output: &str, start: &str, end: &str) -> Option<OsString> 
     (!value.is_empty()).then(|| OsString::from(value))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-app"))]
 pub(super) fn parse_login_shell_path(output: &str) -> Option<OsString> {
     parse_login_shell_environment(output)?.path
 }
@@ -418,7 +427,7 @@ fn capture_child_stdout(
     receiver.recv_timeout(remaining).ok().flatten()
 }
 
-#[cfg(any(test, not(unix)))]
+#[cfg(any(all(feature = "tauri-app", test), not(unix)))]
 pub(super) fn read_bounded_stdout(mut stdout: impl Read, limit: usize) -> Option<Vec<u8>> {
     read_bounded_stdout_with(|buffer| stdout.read(buffer), limit)
 }

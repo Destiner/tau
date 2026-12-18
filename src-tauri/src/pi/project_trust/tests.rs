@@ -1,9 +1,11 @@
 use super::*;
+use crate::pi::environment::resolve_node_binary;
 use serde_json::json;
 use std::{
     fs,
     os::unix::fs::{symlink, PermissionsExt},
     path::PathBuf,
+    sync::Arc,
 };
 
 const NONCE: &str = "d6a5042a-2216-4653-9ec1-a008cd0c7710";
@@ -506,16 +508,17 @@ fn inspections_are_exact_single_use_and_bound_to_the_registered_connection() {
         ),
         Err(TrustError::Mismatch)
     ));
-    assert!(state
+    let inspection = state
         .take(
             &token,
             "project",
             &original,
             &target.folder,
             &runtime(),
-            &target
+            &target,
         )
-        .is_ok());
+        .unwrap();
+    assert_eq!(inspection.session_revision, 0);
     assert!(matches!(
         state.take(
             &token,
@@ -558,7 +561,7 @@ fn inspections_are_exact_single_use_and_bound_to_the_registered_connection() {
 
 #[test]
 fn native_binding_checks_the_managed_process_and_pins_startup_identity() {
-    use super::super::{
+    use crate::pi::{
         ownership::PiOwnership,
         process::{spawn_child, PiProcess},
     };
@@ -567,7 +570,7 @@ fn native_binding_checks_the_managed_process_and_pins_startup_identity() {
     let runtime = runtime();
     let cwd = "/workspace";
     let location = Location::Local(cwd.into());
-    let mut launch = TrustLaunch::new(location.clone(), None);
+    let mut launch = TrustLaunch::new(location.clone());
     let report = |nonce: &str, session: &str, identity: Value| {
         serde_json::to_vec(&json!({
             "nonce": nonce, "cwd": cwd, "sessionId": session,
@@ -641,11 +644,8 @@ fn native_binding_checks_the_managed_process_and_pins_startup_identity() {
     let returned = bind(&runtime).unwrap();
     assert_eq!(returned.identity, startup);
     assert_ne!(returned.session_revision, first.session_revision);
-    super::super::ownership::stop_runtime_process(
-        &mut manager.lock().unwrap(),
-        &runtime.runtime_id,
-    )
-    .unwrap();
+    crate::pi::ownership::stop_runtime_process(&mut manager.lock().unwrap(), &runtime.runtime_id)
+        .unwrap();
     assert_eq!(bind(&runtime), Err(TrustError::Mismatch));
 }
 

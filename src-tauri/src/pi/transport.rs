@@ -1,15 +1,13 @@
-use crate::telemetry::Telemetry;
-use opentelemetry::Value as TelemetryValue;
+use super::host::{DiagnosticValue, Host, Observation};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     process::ChildStdin,
     sync::{mpsc, Arc, Mutex},
     thread,
 };
-use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 pub(super) const MAX_RPC_LINE_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const STDERR_TAIL_LINES: usize = 8;
@@ -40,27 +38,8 @@ pub(super) struct PiEvent<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) code: Option<i32>,
 }
-/// Emits a `pi-event`, recording (and force-flushing) a `pi.reader`
-/// telemetry log if the emission itself fails — e.g. the webview is gone.
-/// `app.emit`'s own error is never recorded: only the bounded, reviewed
-/// event kind that failed to reach the frontend.
-pub(super) fn emit_pi_event<R: Runtime>(app: &AppHandle<R>, event: PiEvent<'_>) {
-    let runtime_id = event.runtime_id.to_string();
-    let generation = event.generation;
-    let kind = event.kind;
-    if app.emit("pi-event", event).is_err() {
-        let telemetry = app.state::<Telemetry>();
-        telemetry.record_reader_event(
-            "pi.event.emit_failed",
-            &runtime_id,
-            Some(generation),
-            &[(
-                "tau.event.kind",
-                TelemetryValue::String(kind.to_string().into()),
-            )],
-        );
-        telemetry.force_flush_logs();
-    }
+pub(super) fn emit_pi_event<H: Host>(host: &H, event: PiEvent<'_>) {
+    host.emit(event);
 }
 
 /// Maps an `io::ErrorKind` a Pi stdout/stderr reader can observe to the
@@ -87,6 +66,65 @@ pub(super) fn line_drop_reason(bytes: &[u8]) -> Option<&'static str> {
         _ => Some("malformed"),
     }
 }
+
+// Cap allocation before parsing. Never let an oversized line's suffix become
+// a new RPC event or expose fragments of a private frame through stderr.
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<usize> {
+    bytes.clear();
+    let len = reader
+        .by_ref()
+        .take(limit as u64)
+        .read_until(b'\n', bytes)?;
+    if len == limit && !bytes.ends_with(b"\n") {
+        reader.skip_until(b'\n')?;
+    }
+    Ok(len)
+}
+
+pub(super) fn read_rpc_line(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<usize> {
+    // Reserve both CR and LF: a truncated prefix ending in CR must still
+    // exceed the limit after trimming. Zero bytes read means EOF, not a blank.
+    let len = read_bounded_line(reader, bytes, limit + 2)?;
+    if bytes.ends_with(b"\n") {
+        bytes.pop();
+    }
+    if bytes.ends_with(b"\r") {
+        bytes.pop();
+    }
+    Ok(len)
+}
+
+fn read_stderr_line<'a>(
+    reader: &mut impl BufRead,
+    bytes: &'a mut Vec<u8>,
+) -> std::io::Result<Option<&'a str>> {
+    // Include at least one extra scalar for the truncation marker.
+    const LIMIT: usize = (STDERR_LINE_CHARS + 1) * 4;
+    let len = read_bounded_line(reader, bytes, LIMIT + 1)?;
+    // Validate only the retained prefix. Ignore an incomplete final scalar
+    // only when there is evidence the cut itself may have split it.
+    bytes.truncate(LIMIT);
+    if len == 0 {
+        return Ok(None);
+    }
+    let line = match std::str::from_utf8(bytes) {
+        Ok(line) => line,
+        Err(error) if len > LIMIT && error.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default()
+        }
+        Err(error) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error)),
+    };
+    Ok(Some(line.trim_end_matches(['\n', '\r'])))
+}
+
 pub(super) fn spawn_stdin_writer(mut stdin: ChildStdin) -> Result<PiWriter, String> {
     let (writer, mut receiver) = writer_queue();
     thread::Builder::new()
@@ -106,8 +144,8 @@ pub(super) fn spawn_stdin_writer(mut stdin: ChildStdin) -> Result<PiWriter, Stri
         })?;
     Ok(writer)
 }
-pub(super) fn spawn_stderr_reader<R: Runtime>(
-    app: AppHandle<R>,
+pub(super) fn spawn_stderr_reader<H: Host>(
+    app: H,
     runtime_id: String,
     generation: u64,
     stderr: impl std::io::Read + Send + 'static,
@@ -115,12 +153,11 @@ pub(super) fn spawn_stderr_reader<R: Runtime>(
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
+        let mut bytes = Vec::new();
         loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = line.trim_end_matches(['\n', '\r']);
+            match read_stderr_line(&mut reader, &mut bytes) {
+                Ok(None) => break,
+                Ok(Some(line)) => {
                     if line.is_empty()
                         || line
                             .as_bytes()
@@ -148,17 +185,16 @@ pub(super) fn spawn_stderr_reader<R: Runtime>(
                     );
                 }
                 Err(error) => {
-                    let telemetry = app.state::<Telemetry>();
-                    telemetry.record_reader_event(
-                        "pi.reader.failed",
-                        &runtime_id,
-                        Some(generation),
-                        &[(
+                    app.observe(Observation::Reader {
+                        event: "pi.reader.failed",
+                        runtime_id: &runtime_id,
+                        generation,
+                        attributes: &[(
                             "tau.reader.error_kind",
-                            TelemetryValue::String(io_error_kind_category(error.kind()).into()),
+                            DiagnosticValue::String(io_error_kind_category(error.kind())),
                         )],
-                    );
-                    telemetry.force_flush_logs();
+                    });
+                    app.observe(Observation::FlushLogs);
                     break;
                 }
             }
@@ -189,5 +225,77 @@ pub(super) fn pi_exit_message(code: Option<i32>, stderr: &str) -> String {
         summary
     } else {
         format!("{summary} {stderr}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_prefix_is_bounded_and_rpc_suffix_is_not_a_new_event() {
+        let input = std::io::repeat(b'x')
+            .take(1024 * 1024)
+            .chain(&b"{\"injected\":true}\n{}\r\n[]\nend"[..]);
+        let mut reader = BufReader::with_capacity(7, input);
+        let mut bytes = Vec::new();
+        for expected in [b"xxxx".as_slice(), b"{}\r\n", b"[]\n", b"end", b""] {
+            let len = read_bounded_line(&mut reader, &mut bytes, 4).unwrap();
+            assert_eq!(len, expected.len());
+            assert_eq!(bytes, expected);
+        }
+    }
+
+    #[test]
+    fn rpc_limit_excludes_only_the_line_ending() {
+        for end in ["", "\n", "\r\n"] {
+            for n in [7, 8, 9, 10, 11] {
+                let input = format!("{}{end}", "x".repeat(n));
+                let mut reader = input.as_bytes();
+                let mut bytes = Vec::new();
+                assert_ne!(read_rpc_line(&mut reader, &mut bytes, 8).unwrap(), 0);
+                assert_eq!(bytes.len() > 8, n > 8);
+                assert!(reader.is_empty());
+            }
+        }
+        let mut reader = b"\n\r\n123456789\rmore\n{}\n".as_slice();
+        let mut bytes = Vec::new();
+        for expected in [0, 0, 9, 2] {
+            assert_ne!(read_rpc_line(&mut reader, &mut bytes, 8).unwrap(), 0);
+            assert_eq!(bytes.len(), expected);
+        }
+        assert_eq!(read_rpc_line(&mut reader, &mut bytes, 8).unwrap(), 0);
+    }
+
+    #[test]
+    fn long_stderr_stays_utf8_and_private_fragments_are_drained() {
+        let mut input = super::super::project_trust::PRIVATE_FRAME.to_vec();
+        input.extend("🚲".repeat(STDERR_LINE_CHARS * 2).as_bytes());
+        input.extend(format!("\na{}\nnext\r\n", "🚲".repeat(STDERR_LINE_CHARS * 2)).as_bytes());
+        input.push(0xff);
+        let mut invalid = vec![b'x'; (STDERR_LINE_CHARS + 1) * 4 - 1];
+        invalid.push(0xc2);
+        assert!(read_stderr_line(&mut invalid.as_slice(), &mut Vec::new()).is_err());
+        let mut reader = BufReader::with_capacity(19, input.as_slice());
+        let mut bytes = Vec::new();
+        let private = read_stderr_line(&mut reader, &mut bytes).unwrap().unwrap();
+        assert!(private
+            .as_bytes()
+            .starts_with(super::super::project_trust::PRIVATE_FRAME));
+        let line = read_stderr_line(&mut reader, &mut bytes).unwrap().unwrap();
+        assert_eq!(
+            truncate_stderr_line(line),
+            format!("a{}…", "🚲".repeat(STDERR_LINE_CHARS - 1))
+        );
+        assert_eq!(
+            read_stderr_line(&mut reader, &mut bytes).unwrap(),
+            Some("next")
+        );
+        assert_eq!(
+            read_stderr_line(&mut reader, &mut bytes)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
     }
 }

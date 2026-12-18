@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdtempSync,
   mkdirSync,
   renameSync,
@@ -108,6 +109,7 @@ async function fixture(t, options = {}) {
     }
     withLock(scope, fn) {
       assert.equal(scope, 'global');
+      options.beforeSettingsLock?.(path('settings.json'));
       const current = readFileSyncOrMissing(path('settings.json'));
       const next = fn(current);
       if (next !== undefined) put(path('settings.json'), next);
@@ -294,6 +296,8 @@ async function fixture(t, options = {}) {
       options.validateMcpServerConfig ?? (() => undefined),
     ...options.internals,
   };
+  const previousFixtureRoot = process.env.TAU_AGENT_SETTINGS_FIXTURE_ROOT;
+  if (options.isolated) process.env.TAU_AGENT_SETTINGS_FIXTURE_ROOT = root;
   const boundary = await createBoundary({
     launcher: join(root, 'never-run-launcher'),
     agentDir,
@@ -307,6 +311,12 @@ async function fixture(t, options = {}) {
       if (options.prompt) return options.prompt(interaction, signal);
       throw 'cancelled';
     },
+  }).finally(() => {
+    if (options.isolated) {
+      if (previousFixtureRoot === undefined)
+        delete process.env.TAU_AGENT_SETTINGS_FIXTURE_ROOT;
+      else process.env.TAU_AGENT_SETTINGS_FIXTURE_ROOT = previousFixtureRoot;
+    }
   });
   const request = async (change) => {
     const snapshot = await boundary.snapshot();
@@ -1223,6 +1233,87 @@ test('helper executes when its argv path traverses a symlinked temporary root', 
     error: { code: 'failed' },
   });
   assert.ok(child.stdout.endsWith('\n'));
+});
+
+test('isolated configuration reads reject redirected and unbounded files', async (t) => {
+  for (const kind of ['symlink', 'hardlink', 'directory', 'oversized']) {
+    await t.test(kind, async (t) => {
+      const f = await fixture(t, {
+        isolated: true,
+        files: { 'settings.json': {}, 'models.json': {} },
+      });
+      const settings = f.path('settings.json');
+      rmSync(settings);
+      const outside = join(f.root, 'synthetic.json');
+      put(outside, {});
+      if (kind === 'symlink') symlinkSync(outside, settings);
+      if (kind === 'hardlink') linkSync(outside, settings);
+      if (kind === 'directory') mkdirSync(settings);
+      if (kind === 'oversized')
+        writeFileSync(settings, Buffer.alloc(1024 * 1024 + 1));
+      await rejectsCode(f.boundary.snapshot(), 'invalidConfig');
+      assert.deepEqual(get(outside), {});
+    });
+  }
+});
+
+test('isolated configuration rejects parent redirection and resource metadata', async (t) => {
+  const f = await fixture(t, {
+    isolated: true,
+    files: { 'settings.json': {}, 'models.json': {} },
+  });
+  const resources = f.path('extensions');
+  mkdirSync(resources);
+  put(join(resources, 'synthetic.js'), '// never execute');
+  await rejectsCode(f.boundary.snapshot(), 'unsupported');
+  rmSync(resources, { recursive: true });
+  const physical = join(f.root, 'moved-agent');
+  renameSync(dirname(f.path('settings.json')), physical);
+  symlinkSync(physical, dirname(f.path('settings.json')));
+  await rejectsCode(f.boundary.snapshot(), 'conflict');
+});
+
+test('isolated writes revalidate config while the settings lock is held', async (t) => {
+  let redirect = false;
+  let outside;
+  const f = await fixture(t, {
+    isolated: true,
+    files: { 'settings.json': {}, 'models.json': {} },
+    beforeSettingsLock(path) {
+      if (!redirect) return;
+      redirect = false;
+      rmSync(path);
+      symlinkSync(outside, path);
+    },
+  });
+  outside = join(f.root, 'untouched.json');
+  put(outside, {});
+  const before = await f.boundary.snapshot();
+  redirect = true;
+  await rejectsCode(
+    f.boundary.execute({
+      kind: 'setModels',
+      targetId: before.targetId,
+      revision: before.revision,
+      models: ['demo/one'],
+    }),
+    'invalidConfig',
+  );
+  assert.deepEqual(get(outside), {});
+});
+
+test('isolated helper retains model editing without permitting provider actions', async (t) => {
+  const f = await fixture(t, {
+    isolated: true,
+    files: { 'settings.json': {}, 'models.json': {} },
+  });
+  const after = await f.request({ kind: 'setModels', models: ['demo/one'] });
+  assert.deepEqual(after.enabledModels, ['demo/one']);
+  await rejectsCode(
+    f.request({ kind: 'providerLogin', provider: 'demo', method: 'api_key' }),
+    'unsupported',
+  );
+  assert.equal(f.calls.login.length, 0);
 });
 
 test('private SDK stdout/stderr and exception text cannot escape helper JSONL', (t) => {

@@ -4,6 +4,7 @@ import commandListScrolling from './command-list-scrolling';
 import crossProjectSidebarMetadataActions from './cross-project-sidebar-metadata-actions';
 import delayedSuccessorVerification from './delayed-successor-verification';
 import emptyWorkspace from './empty-workspace';
+import extensionSuccess from './extension-success';
 import {
   fixtureModels,
   fixtureThinkingLevels,
@@ -26,6 +27,7 @@ import savedSessionCompactionNotifications from './saved-session-compaction-noti
 import compactionQueueScenarios, {
   compactionQueueNativeProfile,
 } from './saved-session-compaction-queue';
+import savedSessionDelayedHydration from './saved-session-delayed-hydration';
 import savedSessionExtensionPrompt, {
   emptySessionExtensionPrompt,
   escapeCancellationPrompt,
@@ -231,6 +233,7 @@ const scenarios = [
   ...attachmentScenarios,
   savedSessionAutoRetry,
   savedSessionConversation,
+  savedSessionDelayedHydration,
   savedSessionCompaction,
   savedSessionCompactionNotifications,
   savedSessionNoticeBoundaries,
@@ -256,6 +259,7 @@ const scenarios = [
   savedSessionHistory,
   savedSessionShortHistory,
   savedSessionLongHistory,
+  extensionSuccess,
   savedSessionExtensionPrompt,
   savedSessionExtensionPromptProjectSwitching,
   savedSessionExtensionPromptCycling,

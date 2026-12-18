@@ -1,10 +1,13 @@
 use serde_json::Value;
 use std::{
     ffi::OsStr,
-    fs::{self, File},
-    io::{BufRead, BufReader},
+    fs,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
+
+#[cfg(any(test, not(tau_isolated)))]
+use std::fs::File;
 
 const MAX_SESSION_LINE_BYTES: usize = 64 * 1024 * 1024;
 pub(super) fn discover_local_session(
@@ -41,7 +44,14 @@ pub(super) fn discover_local_session(
 }
 
 fn regular_session_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+    #[cfg(not(tau_isolated))]
+    {
+        fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+    }
+    #[cfg(tau_isolated)]
+    {
+        super::registry::open_isolated_file(path).is_ok_and(|file| file.is_some())
+    }
 }
 
 pub(super) struct ParsedSession {
@@ -64,14 +74,57 @@ impl ParsedSession {
 }
 
 pub(super) fn parse_session_file(path: &Path) -> Result<Option<ParsedSession>, String> {
+    parse_session_file_with_limit(path, MAX_SESSION_LINE_BYTES)
+}
+
+// Bound allocation before read_until grows its destination, then discard an
+// oversized line in bounded chunks so later metadata remains discoverable.
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<Option<usize>> {
+    bytes.clear();
+    let count = (&mut *reader)
+        .take((limit as u64).saturating_add(1))
+        .read_until(b'\n', bytes)?;
+    if count <= limit {
+        return Ok(Some(count));
+    }
+    if bytes.last() != Some(&b'\n') {
+        loop {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                break;
+            }
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let consumed = newline.map_or(available.len(), |position| position + 1);
+            reader.consume(consumed);
+            if newline.is_some() {
+                break;
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn parse_session_file_with_limit(
+    path: &Path,
+    limit: usize,
+) -> Result<Option<ParsedSession>, String> {
+    #[cfg(not(tau_isolated))]
     let file =
         File::open(path).map_err(|error| format!("Could not read a saved Pi session: {error}"))?;
+    #[cfg(tau_isolated)]
+    let Some(file) = super::registry::open_isolated_file(path)?
+    else {
+        return Ok(None);
+    };
     let mut reader = BufReader::new(file);
     let mut bytes = Vec::new();
-    let count = reader
-        .read_until(b'\n', &mut bytes)
-        .map_err(|error| format!("Could not read a saved Pi session: {error}"))?;
-    if count == 0 || bytes.len() > MAX_SESSION_LINE_BYTES {
+    let count = read_bounded_line(&mut reader, &mut bytes, limit)
+        .map_err(|_| "Could not read a saved Pi session.")?;
+    if count.is_none_or(|count| count == 0) {
         return Ok(None);
     }
     let Ok(header) = serde_json::from_slice::<Value>(&bytes) else {
@@ -96,15 +149,13 @@ pub(super) fn parse_session_file(path: &Path) -> Result<Option<ParsedSession>, S
         last_user_message_at: 0,
     };
     loop {
-        bytes.clear();
-        let count = reader
-            .read_until(b'\n', &mut bytes)
-            .map_err(|error| format!("Could not read a saved Pi session: {error}"))?;
+        let Some(count) = read_bounded_line(&mut reader, &mut bytes, limit)
+            .map_err(|_| "Could not read a saved Pi session.")?
+        else {
+            continue;
+        };
         if count == 0 {
             break;
-        }
-        if bytes.len() > MAX_SESSION_LINE_BYTES {
-            continue;
         }
         let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
@@ -189,6 +240,78 @@ mod tests {
     use super::*;
     use crate::models::{RemoteProjectRecord, RemoteSessionRecord};
     use std::io::Write;
+    #[test]
+    fn oversized_unterminated_lines_are_bounded_before_allocation() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("session.jsonl");
+        fs::write(&path, vec![b'x'; 4096]).unwrap();
+        assert!(parse_session_file_with_limit(&path, 64).unwrap().is_none());
+        let mut bytes = Vec::new();
+        let mut reader = std::io::Cursor::new(vec![b'x'; 4096]);
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut bytes, 64).unwrap(),
+            None
+        );
+        assert_eq!(bytes.len(), 65);
+        assert_eq!(reader.position(), 4096);
+        let mut contents = b"{\"type\":\"session\",\"id\":\"saved\"}\n".to_vec();
+        contents.extend(vec![b'x'; 4096]);
+        contents.extend(b"\n{\"type\":\"session_info\",\"name\":\"Still available\"}\n");
+        fs::write(&path, contents).unwrap();
+        let parsed = parse_session_file_with_limit(&path, 64).unwrap().unwrap();
+        assert_eq!(parsed.name, "Still available");
+    }
+
+    #[cfg(not(tau_isolated))]
+    #[test]
+    fn production_discovery_accepts_verified_transcripts_outside_default_directory() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let directory = root.join("default-sessions");
+        let elsewhere = root.join("workflow-sessions");
+        fs::create_dir(&elsewhere).unwrap();
+        let path = elsewhere.join("saved.jsonl");
+        fs::write(&path, b"{\"type\":\"session\",\"id\":\"saved\"}\n").unwrap();
+        assert_eq!(
+            discover_local_session(&directory, path.to_str().unwrap(), "saved").unwrap(),
+            Some(path.clone())
+        );
+        assert!(
+            discover_local_session(&directory, path.to_str().unwrap(), "different")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!directory.exists());
+    }
+
+    #[cfg(all(unix, tau_isolated))]
+    #[test]
+    fn isolated_discovery_rejects_hardlinked_candidates() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let source = root.join("source");
+        let candidate = root.join("saved.jsonl");
+        fs::write(&source, b"{\"type\":\"session\",\"id\":\"saved\"}\n").unwrap();
+        fs::hard_link(&source, &candidate).unwrap();
+        assert!(!regular_session_file(&candidate));
+        assert!(parse_session_file(&candidate).is_err());
+        assert!(
+            discover_local_session(&root, candidate.to_str().unwrap(), "saved")
+                .unwrap()
+                .is_none()
+        );
+        fs::remove_file(&source).unwrap();
+        assert!(
+            discover_local_session(&root, candidate.to_str().unwrap(), "saved")
+                .unwrap()
+                .is_some()
+        );
+    }
+
     #[test]
     fn parses_session_identity_and_title() {
         let directory = tempfile::tempdir().expect("temporary directory");

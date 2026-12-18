@@ -287,6 +287,7 @@ async function handleBridgeEvent(event: PiBridgeEvent): Promise<void> {
     );
     controller.bootstrapStateRequestId = '';
     controller.bootstrapSessionPath = '';
+    controller.activeStream = undefined;
     controller.runStateRequestId = '';
     controller.startMessagesRequestId = '';
     controller.commandPromptRequestId = '';
@@ -341,6 +342,10 @@ async function handleRpc(
     return;
   }
   if (type === 'agent_start') {
+    controller.activeStream = {
+      firstSequence: controller.streamSequence,
+      promptId: controller.submittedPrompt?.optimisticId,
+    };
     confirmSubmittedPrompt(controller);
     // Pi can announce B's run before its state response reveals that A was
     // replaced. Keep A's completed-message barrier and settled evidence until
@@ -592,6 +597,17 @@ async function handleRpc(
     return;
   }
   if (type === 'agent_settled') {
+    // The settlement starts its own refresh. A read from before this run
+    // cannot describe it, even if another queued run starts before the reply.
+    if (
+      controller.activeStream &&
+      !controller.startMessagesRequestId &&
+      !controller.commandMessagesRequestId &&
+      !controller.pendingPrompt &&
+      !controller.compactionReconciliationPending
+    )
+      controller.messagesHydrationSequence++;
+    controller.activeStream = undefined;
     flushStreamAggregate(controller.runtimeId, controller.generation);
     clearMaterializationVerificationWatch(controller);
     controller.postSettlementHydration = true;

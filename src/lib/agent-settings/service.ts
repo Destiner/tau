@@ -1,3 +1,4 @@
+import { invoke } from '../native-transport';
 import { piOwnerArgs } from '../pi/ownership';
 import { invokeTraced } from '../telemetry';
 
@@ -19,6 +20,11 @@ interface SettingsService {
     operationId: string,
     promptId: string,
     value: string,
+  ): Promise<void>;
+  openAuth?(
+    ownerId: string,
+    operationId: string,
+    promptId: string,
   ): Promise<void>;
   cancel(ownerId: string, operationId: string): Promise<void>;
   close(ownerId: string): Promise<void>;
@@ -85,6 +91,13 @@ const agentSettingsService: SettingsService = {
       operationId,
       promptId,
       value,
+    }),
+  openAuth: (ownerId, operationId, promptId) =>
+    invoke('agent_settings_auth_open', {
+      ...piOwnerArgs(),
+      settingsId: ownerId,
+      operationId,
+      promptId,
     }),
   cancel: (ownerId, operationId) =>
     invokeTraced('agent_settings_cancel', {

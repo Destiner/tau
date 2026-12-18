@@ -12,6 +12,8 @@
     "test-results",
     "src-tauri/gen",
     "src-tauri/target",
+    "gpui/target",
+    "gpui/Cargo.toml",
     "src-tauri/Cargo.lock",
     "bun.lock",
     "src-tauri/Cargo.toml"

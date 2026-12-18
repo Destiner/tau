@@ -252,6 +252,39 @@ function mergeReconnectedStream(
   ];
 }
 
+// A settled read can arrive after a new run has already emitted user,
+// assistant and tool events. Merge by source/row identity, never by text.
+function reconcileActiveStream(
+  controller: SessionController,
+  hydrated: TranscriptEntry[],
+  previous: TranscriptEntry[],
+  dispatchedAt: number,
+): TranscriptEntry[] {
+  const run = controller.activeStream;
+  const lastTurn = hydrated
+    .filter((entry) => entry.kind === 'user' || entry.kind === 'skill')
+    .at(-1);
+  if (lastTurn && !previous.some((entry) => entry.id === lastTurn.id))
+    return hydrated;
+
+  const live = previous.filter((entry) => {
+    if (
+      controller.streamMessage &&
+      entry.source?.message === controller.streamMessage
+    )
+      return true;
+    if (!run) return false;
+    // Admission consumes the optimistic flag before the user event.
+    if (entry.id === run.promptId) return true;
+    const sequence = streamEntrySequence(entry);
+    return (
+      sequence !== undefined &&
+      sequence >= Math.max(run.firstSequence, dispatchedAt)
+    );
+  });
+  return live.length ? mergeReconnectedStream(hydrated, live, true) : hydrated;
+}
+
 function reanchorCompactionLocalEntries(
   reconciled: TranscriptEntry[],
   previous: TranscriptEntry[],
@@ -422,6 +455,7 @@ export {
   applyHistoryTail,
   mergeLiveStreamSuffix,
   mergeReconnectedStream,
+  reconcileActiveStream,
   reanchorCompactionLocalEntries,
   revealCachedHistory,
   anchorFields,

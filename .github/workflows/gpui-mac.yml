@@ -1,0 +1,103 @@
+name: Tau GPUI · Apple Silicon
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify hosted Apple Silicon and toolchains
+        id: tools
+        working-directory: gpui
+        run: |
+          test "${{ runner.environment }}" = github-hosted
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          echo "xcode=$(xcodebuild -version | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            gpui/target/release
+          key: gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpui/rust-toolchain.toml', 'gpui/Cargo.lock') }}-${{ steps.tools.outputs.xcode }}-${{ github.sha }}
+          restore-keys: |
+            gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpui/rust-toolchain.toml', 'gpui/Cargo.lock') }}-${{ steps.tools.outputs.xcode }}-
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Build the production-identity GPUI app and check Launch Services
+        env:
+          TAU_MAC_HOST: ${{ runner.environment }}
+        run: |
+          bun install --frozen-lockfile
+          bun run build:macos
+          codesign --verify --deep --strict gpui/target/bundle/Tau.app
+          swift gpui/mac/launch-check.swift
+          test ! -e "$HOME/Library/Application Support/tau"
+      - name: Install the separate preview on the fresh hosted runner
+        run: bash gpui/mac/install.sh
+      - name: Verify separate bundle, occupied destination and normal Launch Services startup
+        timeout-minutes: 5
+        env:
+          TAU_MAC_HOST: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          app="$HOME/Applications/Tau GPUI.app"
+          codesign --verify --deep --strict "$app"
+          test ! -e "$HOME/Library/Application Support/Tau GPUI"
+          test ! -e "$HOME/Library/Application Support/Tau GPUI Tools"
+          test ! -e "$HOME/Library/Application Support/tau"
+          if bash gpui/mac/install.sh; then exit 1; fi
+          swift gpui/mac/launch-check.swift --preview
+          test ! -e "$HOME/Library/Application Support/tau"
+      - name: Exercise the production paths with a disposable existing Tau workspace and Pi
+        run: |
+          set -euo pipefail
+          # Only the probe binary contains synthetic input. Use the production
+          # bundle's controller and Bun without modifying the signed app.
+          (cd gpui && cargo build --locked --release --features smoke)
+          scratch="$(mktemp -d)"
+          app="$PWD/gpui/target/bundle/Tau.app"
+          probe="$scratch/Tau.app"
+          mkdir -p "$probe/Contents/MacOS"
+          cp "$app/Contents/Info.plist" "$probe/Contents/Info.plist"
+          cp gpui/target/release/tau-gpui "$probe/Contents/MacOS/tau"
+          ln -s "$app/Contents/Resources" "$probe/Contents/Resources"
+          ln -s "$app/Contents/MacOS/bun" "$probe/Contents/MacOS/bun"
+          npm install --prefix "$scratch" --ignore-scripts --no-audit --no-fund --no-save @earendil-works/pi-coding-agent@1.10.0
+          entry="$scratch/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+          for mode in '' '--window' '--busy' '--crash'; do
+            "$app/Contents/MacOS/bun" --no-env-file gpui/mac/smoke.ts "$probe" "$entry" ${mode:+"$mode"}
+          done
+          codesign --verify --deep --strict "$app"
+          test ! -e "$HOME/Library/Application Support/tau"
+      - name: Check the native shell and production desktop backend
+        working-directory: gpui
+        run: |
+          export TMPDIR="$(cd "$TMPDIR" && pwd -P)"
+          cargo test --locked --release --features app
+          cargo test --manifest-path ../src-tauri/Cargo.toml --locked --release --no-default-features --features gpui-app --lib --target-dir target

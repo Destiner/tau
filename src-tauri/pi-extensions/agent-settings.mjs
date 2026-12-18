@@ -2,6 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   accessSync,
   constants,
+  closeSync,
+  fstatSync,
+  openSync,
+  readSync,
+  readdirSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -63,8 +68,8 @@ function bytes(path) {
     throw 'invalidConfig';
   }
 }
-function json(path, transform = (value) => value) {
-  const b = bytes(path);
+function json(path, transform = (value) => value, read = bytes) {
+  const b = read(path);
   if (b === null) return {};
   try {
     const value = JSON.parse(
@@ -76,17 +81,161 @@ function json(path, transform = (value) => value) {
     throw 'invalidConfig';
   }
 }
-function digestFiles(agentDir, selected = files) {
+function digestFiles(agentDir, selected = files, read = bytes) {
   return id(
     ...selected.map((f) => {
       const path = join(agentDir, f);
-      const b = bytes(path);
+      const b = read(path);
       if (b === null) return null;
       const physical = realpathSync(path);
       const s = statSync(physical, { bigint: true });
       return [physical, String(s.dev), String(s.ino), hash(b)];
     }),
   );
+}
+
+const defaultBytes = bytes;
+const defaultJson = json;
+const defaultDigestFiles = digestFiles;
+
+function fixtureReader(agentDir) {
+  const root = process.env.TAU_AGENT_SETTINGS_FIXTURE_ROOT;
+  if (root === undefined) return null;
+  const limit = 1024 * 1024;
+  const directories = [];
+  if (!isAbsolute(root) || agentDir !== join(root, 'agent'))
+    throw 'unsupported';
+  try {
+    for (let path = agentDir; ; path = dirname(path)) {
+      const s = lstatSync(path);
+      if (!s.isDirectory() || realpathSync(path) !== path) throw 'unsupported';
+      directories.push([path, s.dev, s.ino]);
+      if (path === dirname(path)) break;
+    }
+  } catch (error) {
+    throw codes.has(error) ? error : 'invalidConfig';
+  }
+  const verify = () => {
+    for (const [path, dev, ino] of directories) {
+      const s = lstatSync(path);
+      if (
+        !s.isDirectory() ||
+        s.dev !== dev ||
+        s.ino !== ino ||
+        realpathSync(path) !== path
+      )
+        throw 'conflict';
+    }
+    for (const name of ['extensions', 'skills', 'prompts', 'themes']) {
+      const path = join(agentDir, name);
+      let s;
+      try {
+        s = lstatSync(path);
+      } catch (e) {
+        if (e?.code === 'ENOENT') continue;
+        throw 'invalidConfig';
+      }
+      if (
+        !s.isDirectory() ||
+        realpathSync(path) !== path ||
+        readdirSync(path).length
+      )
+        throw 'unsupported';
+    }
+  };
+  return (path) => {
+    let fd;
+    try {
+      verify();
+      if (dirname(path) !== agentDir || !files.includes(basename(path)))
+        throw 'unsupported';
+      let initial;
+      try {
+        initial = lstatSync(path);
+      } catch (e) {
+        if (
+          e?.code === 'ENOENT' &&
+          !['settings.json', 'models.json'].includes(basename(path))
+        )
+          return null;
+        throw e;
+      }
+      if (!initial.isFile() || initial.nlink !== 1 || initial.size > limit)
+        throw 'invalidConfig';
+      fd = openSync(
+        path,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      const before = fstatSync(fd);
+      if (
+        !before.isFile() ||
+        before.nlink !== 1 ||
+        before.size > limit ||
+        before.dev !== initial.dev ||
+        before.ino !== initial.ino
+      )
+        throw 'invalidConfig';
+      const buffer = Buffer.alloc(limit + 1);
+      let length = 0;
+      while (length < buffer.length) {
+        const count = readSync(
+          fd,
+          buffer,
+          length,
+          buffer.length - length,
+          null,
+        );
+        if (!count) break;
+        length += count;
+      }
+      const after = fstatSync(fd);
+      const current = lstatSync(path);
+      verify();
+      if (
+        length > limit ||
+        length !== after.size ||
+        after.size !== before.size ||
+        after.mtimeMs !== before.mtimeMs ||
+        after.ctimeMs !== before.ctimeMs ||
+        after.nlink !== 1 ||
+        current.nlink !== 1 ||
+        current.dev !== after.dev ||
+        current.ino !== after.ino ||
+        current.size !== after.size ||
+        current.mtimeMs !== after.mtimeMs ||
+        current.ctimeMs !== after.ctimeMs ||
+        !current.isFile()
+      )
+        throw 'conflict';
+      const data = buffer.subarray(0, length);
+      if (
+        ['auth.json', 'mcp.json', 'mcp-auth.json'].includes(basename(path)) &&
+        (length > 3 || data.toString().trim() !== '{}')
+      )
+        throw 'unsupported';
+      if (basename(path) === 'settings.json') {
+        const config = JSON.parse(data.toString('utf8'));
+        if (!record(config)) throw 'invalidConfig';
+        for (const key of [
+          'packages',
+          'extensions',
+          'skills',
+          'prompts',
+          'themes',
+        ])
+          if (
+            config[key] !== undefined &&
+            (!Array.isArray(config[key]) || config[key].length)
+          )
+            throw 'unsupported';
+      }
+      return data;
+    } catch (e) {
+      throw codes.has(e) ? e : 'invalidConfig';
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  };
 }
 
 // Only a manifest-bound Node entry is accepted. Shell wrappers are deliberately not interpreted.
@@ -370,6 +519,12 @@ export async function createBoundary({
   const install = installation ?? installationFor(launcher, node);
   if (!isAbsolute(agentDir) || !isAbsolute(cwd)) throw 'unsupported';
   if (install.identity() !== install.fingerprint) throw 'conflict';
+  const isolatedRead = fixtureReader(agentDir);
+  const bytes = isolatedRead ?? defaultBytes;
+  const json = (path, transform) => defaultJson(path, transform, bytes);
+  const digestFiles = (directory, selected) =>
+    defaultDigestFiles(directory, selected, bytes);
+  if (isolatedRead) digestFiles(agentDir);
   const canonical = initializeAgentDirectory(agentDir);
   const stat = statSync(canonical);
   const targetId = id(install.fingerprint, canonical, stat.dev, stat.ino);
@@ -412,8 +567,8 @@ export async function createBoundary({
     )),
   };
   if (
-    !sdk.SettingsManager?.fromStorage ||
     !sdk.ModelRuntime?.create ||
+    !sdk.SettingsManager?.fromStorage ||
     !sdk.DefaultPackageManager ||
     !internal.FileSettingsStorage ||
     !internal.FileAuthStorageBackend ||
@@ -440,10 +595,21 @@ export async function createBoundary({
     {
       withLock(scope, fn) {
         if (scope !== 'global') return fn(undefined);
+        if (isolatedRead) digestFiles(canonical);
         return rawStorage.withLock(scope, (current) => {
+          if (isolatedRead) {
+            digestFiles(canonical);
+            const checked = bytes(join(canonical, 'settings.json'));
+            if (
+              (checked?.toString('utf8') ?? undefined) !==
+              (current ?? undefined)
+            )
+              throw 'conflict';
+          }
           if (writing) guard();
           const next = fn(current);
           if (writing && next !== undefined) guard();
+          if (isolatedRead) digestFiles(canonical);
           return next;
         });
       },
@@ -693,7 +859,7 @@ export async function createBoundary({
   }
   async function snapshot() {
     verifyTarget();
-    if (typeof settings.reload === 'function') await settings.reload();
+    if (typeof settings?.reload === 'function') await settings.reload();
     const before = digestFiles(canonical);
     const result = {
       targetId,
@@ -1276,6 +1442,8 @@ export async function createBoundary({
       try {
         if (!record(request) || typeof request.kind !== 'string')
           throw 'unsupported';
+        if (isolatedRead && !['read', 'setModels'].includes(request.kind))
+          throw 'unsupported';
         const before = await snapshot();
         if (request.kind === 'read') return before;
         if (
@@ -1395,10 +1563,11 @@ export async function runCli() {
   });
   try {
     const request = await initial;
+    const [launcher, node, ...extra] = process.argv.slice(2);
+    if (extra.length) throw 'unsupported';
     interactive =
       request?.kind === 'providerLogin' || request?.kind === 'mcpLogin';
     if (interactive && lines.closed) throw 'cancelled';
-    const [launcher, node] = process.argv.slice(2);
     const boundary = await createBoundary({
       launcher,
       node,

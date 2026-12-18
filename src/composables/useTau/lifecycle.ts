@@ -1,8 +1,8 @@
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 
 import { stopAttachmentDraftObservation } from '../../lib/attachment-store';
 import { errorCopy } from '../../lib/error-copy';
-import type { PiBridgeEvent } from '../../lib/pi/bridge';
+import { listenPi } from '../../lib/native-transport';
 import { frontendOwnership, OwnershipClaimError } from '../../lib/pi/ownership';
 import {
   clearAbortWatch,
@@ -92,28 +92,25 @@ function createLifecycle(
     operation: InitializationOperation,
   ): Promise<void> {
     if (!unlisten) {
-      const nextUnlisten = await listen<PiBridgeEvent>(
-        'pi-event',
-        ({ payload }) => {
-          void handleBridgeEvent(payload).catch(() => {
-            const controller = controllerByRuntimeId(payload.runtimeId);
-            if (
-              !controller ||
-              controller.generation !== payload.generation ||
-              controller.runtimeDisconnected
-            ) {
-              return;
-            }
-            setControllerLifecycle(
-              controller,
-              { syncing: false },
-              'bridge_event_failed',
-            );
-            setControllerError(controller, errorCopy.bridgeEvent);
-            releaseOrCacheRuntime(controller);
-          });
-        },
-      );
+      const nextUnlisten = await listenPi((payload) => {
+        void handleBridgeEvent(payload).catch(() => {
+          const controller = controllerByRuntimeId(payload.runtimeId);
+          if (
+            !controller ||
+            controller.generation !== payload.generation ||
+            controller.runtimeDisconnected
+          ) {
+            return;
+          }
+          setControllerLifecycle(
+            controller,
+            { syncing: false },
+            'bridge_event_failed',
+          );
+          setControllerError(controller, errorCopy.bridgeEvent);
+          releaseOrCacheRuntime(controller);
+        });
+      });
       if (operation.lifecycle !== currentLifecycle()) {
         nextUnlisten();
         return;

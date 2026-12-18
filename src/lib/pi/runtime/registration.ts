@@ -230,21 +230,19 @@ async function registerMaterializedPredecessor(
 ): Promise<boolean> {
   const mutation = beginRegistrationMutation(identity);
   const archivedAtDispatch = registrationArchiveSnapshot(identity);
+  const current = (): boolean =>
+    controllerIdentityMatches(controller, identity) &&
+    registrationMutationIsCurrent(mutation);
   try {
     const session = await registerSession(identity, true);
-    if (
-      !controllerIdentityMatches(controller, identity) ||
-      !registrationMutationIsCurrent(mutation)
-    ) {
-      return false;
-    }
+    if (!current()) return false;
     if (
       mergeRegisteredSession(identity.projectPath, session, archivedAtDispatch)
     )
       return true;
     return failPredecessorRegistration(controller);
   } catch {
-    return failPredecessorRegistration(controller);
+    return current() && failPredecessorRegistration(controller);
   } finally {
     finishRegistrationMutation(mutation);
   }

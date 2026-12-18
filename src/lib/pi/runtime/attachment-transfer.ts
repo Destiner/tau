@@ -1,8 +1,7 @@
-import { invoke } from '@tauri-apps/api/core';
-
 import type { SessionController } from '../../../composables/state';
 import { parseAttachmentReferences } from '../../attachment-references';
 import type { AttachmentDraft } from '../../attachments';
+import { invoke } from '../../native-transport';
 import { TAU_ATTACHMENTS_COMMAND } from '../extension-command';
 import { piOwnerArgs } from '../ownership';
 

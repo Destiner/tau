@@ -334,9 +334,11 @@ function removeAttachmentDirectory(path: string): void {
   }
 }
 
+const parentGuard = Symbol.for('tau.gpui.parent.guard');
 const attachmentKey = Symbol.for('tau.attachments.v1');
 const processState = globalThis as typeof globalThis & {
   [attachmentKey]?: AttachmentState;
+  [parentGuard]?: boolean;
 };
 
 function attachmentState(): AttachmentState {
@@ -672,7 +674,21 @@ type ReloadAPI = {
 };
 
 export default function (pi: ReloadAPI): void {
-  // Event support is required for the attachment companion contract.
+  if (process.env.TAU_GPUI_RUNTIME === 'app') {
+    const parent = Number(process.env.TAU_GPUI_NATIVE_PARENT);
+    if (Number.isInteger(parent) && parent > 1 && !processState[parentGuard]) {
+      processState[parentGuard] = true;
+      setInterval(() => {
+        // A launcher shim may remain Pi's immediate parent.
+        if (process.ppid === parent) return;
+        try {
+          process.kill(parent, 0);
+        } catch {
+          process.exit(1);
+        }
+      }, 1000).unref();
+    }
+  }
   if (pi.on) registerAttachments(pi);
   const nonce = process.env.TAU_PROJECT_TRUST_NONCE;
   const privateNonce =

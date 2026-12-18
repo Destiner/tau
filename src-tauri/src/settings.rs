@@ -1,12 +1,11 @@
 #[cfg(not(target_os = "ios"))]
 use crate::ssh::run_remote_command;
-use crate::{
-    ssh::remote_login_shell_command,
-    storage::pi_agent_dir,
-    telemetry::{trace_context::TraceContext, Telemetry},
-};
+#[cfg(feature = "tauri-app")]
+use crate::telemetry::{trace_context::TraceContext, Telemetry};
+use crate::{ssh::remote_login_shell_command, storage::pi_agent_dir};
 use serde::Deserialize;
 use std::fs;
+#[cfg(feature = "tauri-app")]
 use tauri::State;
 
 /// Prints Pi's global settings, which is where `/scoped-models` stores the
@@ -26,6 +25,7 @@ struct PiSettings {
     enabled_models: Option<Vec<String>>,
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub fn read_model_scope(
     telemetry: State<'_, Telemetry>,
@@ -34,12 +34,17 @@ pub fn read_model_scope(
     let _span = telemetry_context
         .as_ref()
         .and_then(|context| telemetry.start_command_span(context, "read_model_scope"));
+    read_model_scope_inner()
+}
+
+pub(crate) fn read_model_scope_inner() -> Result<Vec<String>, String> {
     let path = pi_agent_dir()?.join("settings.json");
     Ok(fs::read_to_string(path)
         .map(|settings| parse_model_scope(&settings))
         .unwrap_or_default())
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn read_remote_model_scope(
     telemetry: State<'_, Telemetry>,
@@ -49,17 +54,29 @@ pub async fn read_remote_model_scope(
     let _span = telemetry_context
         .as_ref()
         .and_then(|context| telemetry.start_command_span(context, "read_remote_model_scope"));
-    let command = remote_settings_command();
     #[cfg(target_os = "ios")]
-    let stdout =
-        crate::ssh::embedded::setup::read_remote_stdout(&connection_string, &command).await?;
+    {
+        let command = remote_settings_command();
+        let stdout =
+            crate::ssh::embedded::setup::read_remote_stdout(&connection_string, &command).await?;
+        Ok(parse_remote_model_scope(&stdout))
+    }
     #[cfg(not(target_os = "ios"))]
-    let stdout = tauri::async_runtime::spawn_blocking(move || {
-        run_remote_command(&connection_string, &command).map(|output| output.stdout)
-    })
-    .await
-    .map_err(|error| format!("Could not read the remote Pi settings: {error}"))??;
-    Ok(parse_remote_model_scope(&stdout))
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            read_remote_model_scope_inner(&connection_string)
+        })
+        .await
+        .map_err(|error| format!("Could not read the remote Pi settings: {error}"))?
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn read_remote_model_scope_inner(
+    connection_string: &str,
+) -> Result<Vec<String>, String> {
+    let output = run_remote_command(connection_string, &remote_settings_command())?;
+    Ok(parse_remote_model_scope(&output.stdout))
 }
 
 pub(super) fn parse_remote_model_scope(output: &[u8]) -> Vec<String> {
@@ -124,6 +141,9 @@ mod tests {
             )
             .expect("Pi settings");
             let output = std::process::Command::new(shell)
+                .env_clear()
+                .env("HOME", directory.path())
+                .env("PATH", "/usr/bin:/bin")
                 .args(["-c", &remote_settings_command()])
                 .env("SHELL", shell)
                 .env("PI_CODING_AGENT_DIR", directory.path())

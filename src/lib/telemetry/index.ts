@@ -4,7 +4,8 @@ import {
   type Span,
   type Tracer,
 } from '@opentelemetry/api';
-import { invoke } from '@tauri-apps/api/core';
+
+import { invoke } from '../native-transport';
 
 import {
   ACTION_MILESTONE,

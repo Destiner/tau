@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
 import { computed, shallowRef, watch, type Ref } from 'vue';
 
+import { invoke } from '../lib/native-transport';
 import { piOwnerArgs } from '../lib/pi/ownership';
 import {
   effectiveProjectTrust,

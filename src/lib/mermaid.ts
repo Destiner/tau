@@ -1,22 +1,9 @@
 import { shallowRef } from 'vue';
 
+import OPTIONS from './diagram-options';
 import { scopeDiagramSvg } from './diagram-svg';
 
 type DiagramRenderer = typeof import('pele').render;
-
-const OPTIONS = {
-  fontFamily: 'Inter Variable',
-  fontFamilyMono: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-  fontSize: 14,
-  padding: 12,
-  responsive: false,
-  autoDirection: false,
-  links: false,
-  images: false,
-  limit: 8_000,
-  outputLimit: 4_000_000,
-  maxEdges: 5_000,
-} as const;
 
 const MAX_CACHED = 50;
 const cache = new Map<string, string>();

@@ -12,6 +12,7 @@
     ".worktrees/**",
     "dist/**",
     "src-tauri/**",
+    "gpui/target/**",
     "test-results/**",
     "**/node_modules/**",
     "**/*.vue"

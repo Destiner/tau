@@ -25,7 +25,13 @@ const restrictedControls = nativeControlRules.map(([element, message]) => ({
 
 export default defineConfig([
   {
-    ignores: ['.worktrees/**', 'dist/**', 'src-tauri/**', 'test-results/**'],
+    ignores: [
+      '.worktrees/**',
+      'dist/**',
+      'src-tauri/**',
+      'gpui/target/**',
+      'test-results/**',
+    ],
   },
   {
     files: ['**/*.vue'],

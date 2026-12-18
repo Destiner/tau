@@ -180,6 +180,8 @@ interface RpcDispatchSnapshot {
   sessionId: string;
   sessionPath: string;
   messagesHydrationSequence: number;
+  streamSequence: number;
+  replacementProbeRequestId: string;
   sessionNameRevision: number;
   materializationBarrierRequestId: string;
   materializationStateRequestId: string;
