@@ -6,11 +6,14 @@ use std::{
 use anyhow::{Result, anyhow, ensure};
 use async_channel::{Receiver, TryRecvError};
 
+use crate::attachments::Op;
 use crate::bridge::{Action, Host, View};
+use crate::files::FilesAction;
 use crate::smoke_window::{self, Probe};
 
 const PROMPT: &str = "Smoke prompt";
-const REPLY: &str = "Smoke reply";
+const REPLY: &str = "Smoke reply [sample](sample.txt)";
+const SAMPLE: &str = "trial checkout content";
 const DRAFT: &str = "Smoke saved draft";
 const PROVIDER: &str = "openai";
 const SYNTHETIC_KEY: &str = "tau-smoke-provider-key-synthetic-only";
@@ -178,6 +181,7 @@ fn run() -> Result<()> {
     view = wait(&mut host, &frames, "models", |v| {
         live(v) && !v.settings.open
     })?;
+    view = attach_sample(&mut host, &frames, view)?;
     edit(&mut host, &view, PROMPT, "edit")?;
     view = wait(&mut host, &frames, "edited", |view| {
         live(view) && view.draft == PROMPT
@@ -192,6 +196,35 @@ fn run() -> Result<()> {
     view = wait(&mut host, &frames, "reply", |view| {
         live(view) && history(view) && view.draft.is_empty()
     })?;
+    let path = format!("{}/sample.txt", view.project);
+    ensure!(
+        view.files.enabled && view.attachments.files.is_empty(),
+        "sent"
+    );
+    let open = FilesAction {
+        target: view.target.clone(),
+        path: path.clone(),
+        token: String::new(),
+        verb: "open".into(),
+    };
+    send(&mut host, Action::Files(open), &view, "open-file")?;
+    view = wait(&mut host, &frames, "file-preview", |v| {
+        v.files
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.status == "text" && p.text == SAMPLE && p.path == path)
+    })?;
+    let close = FilesAction {
+        target: view.target.clone(),
+        path,
+        token: view.files.preview.as_ref().unwrap().token.clone(),
+        verb: "close".into(),
+    };
+    send(&mut host, Action::Files(close), &view, "close-file")?;
+    view = wait(&mut host, &frames, "file-closed", |v| {
+        live(v) && v.files.preview.is_none()
+    })?;
+    view = attach_sample(&mut host, &frames, view)?;
     edit(&mut host, &view, DRAFT, "draft")?;
     wait(&mut host, &frames, "saved", |view| {
         live(view) && history(view) && view.draft == DRAFT
@@ -202,7 +235,7 @@ fn run() -> Result<()> {
 
     let (mut host, frames) = Host::start().map_err(|_| anyhow!("restart"))?;
     let mut view = wait(&mut host, &frames, "restored", |view| {
-        live(view) && history(view) && view.draft == DRAFT
+        live(view) && history(view) && view.draft == DRAFT && attached(view)
     })?;
     ensure!(
         view.projects.len() == 1 && view.projects[0].name == "Existing project",
@@ -289,6 +322,20 @@ fn run() -> Result<()> {
     finish(&mut host, "refinish")?;
     drop(host);
     Ok(())
+}
+
+fn attached(view: &View) -> bool {
+    matches!(view.attachments.files.as_slice(), [file]
+        if !file.pending && file.error.is_empty() && file.name == "sample.txt"
+        && file.size == SAMPLE.len() as u64 && file.excerpt == SAMPLE)
+}
+
+fn attach_sample(host: &mut Host, frames: &Receiver<View>, view: View) -> Result<View> {
+    ensure!(view.attachments.can_attach, "attach");
+    let mut action = view.attachments.action(Op::Add, "");
+    action.paths.push(format!("{}/sample.txt", view.project));
+    send(host, Action::Attachments(action), &view, "attach")?;
+    wait(host, frames, "attached", |v| live(v) && attached(v))
 }
 
 fn provider(view: &View, configured: bool) -> bool {
@@ -380,7 +427,7 @@ fn history(view: &View) -> bool {
             if first.text == "Earlier prompt"
                 && second.text == "Earlier reply"
                 && user.kind == "user"
-                && user.text == PROMPT
+                && user.details.display.as_deref() == Some(PROMPT)
                 && assistant.kind == "assistant"
                 && assistant.text == REPLY
                 && activity.iter().all(|message| message.kind == "tool")

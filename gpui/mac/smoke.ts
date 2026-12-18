@@ -43,6 +43,9 @@ const stages = new Set([
   'project',
   'focused',
   'edited',
+  'attached',
+  'file-preview',
+  'file-closed',
   'drained',
   'timeout',
   'saved',
@@ -105,7 +108,7 @@ async function smoke(): Promise<void> {
   let requests = 0;
   let replied = 0;
   let modelFailed = false;
-  const fixture = window ? undefined : sharedFixture(poison);
+  const fixture = window ? undefined : sharedFixture(poison, temporary);
   const server = createServer((request, response) => {
     if (fixture) {
       fixture.handle(request, response);
@@ -336,6 +339,9 @@ async function smoke(): Promise<void> {
               'shortlist-saved',
               'provider-form',
               'provider-saved',
+              'attached',
+              'file-preview',
+              'file-closed',
               'restored',
               'shortlist-restored',
               'provider-restored',

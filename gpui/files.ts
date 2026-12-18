@@ -14,6 +14,7 @@ import { computed, shallowRef, watch, type ComputedRef } from 'vue';
 
 import type useTau from '../src/composables/useTau';
 import { classifyFilePreview } from '../src/lib/file-preview';
+import { invoke } from '../src/lib/native-transport';
 
 type Tau = ReturnType<typeof useTau>;
 interface FileLink {
@@ -49,6 +50,7 @@ interface Scope {
   target: string;
   root: string;
   project: string;
+  runtime: 'app' | 'isolated';
 }
 interface Snapshot {
   bytes: Buffer;
@@ -63,11 +65,15 @@ function targetOf(tau: Tau): string {
 }
 
 function scopeOf(tau: Tau): Scope | undefined {
-  if (process.env.TAU_GPUI_RUNTIME !== 'isolated') return;
-  const root = process.env.TAU_GPUI_TEST_ROOT;
+  const runtime = process.env.TAU_GPUI_RUNTIME;
+  if (runtime !== 'isolated' && runtime !== 'app') return;
+  const root = runtime === 'isolated' ? process.env.TAU_GPUI_TEST_ROOT : '';
   const project = tau.activeProject.value;
   const controller = tau.activeController.value;
-  if (!root || !isAbsolute(root) || resolve(root) !== root || root === '/')
+  if (
+    runtime === 'isolated' &&
+    (!root || !isAbsolute(root) || resolve(root) !== root || root === '/')
+  )
     return;
   if (
     !project ||
@@ -77,18 +83,21 @@ function scopeOf(tau: Tau): Scope | undefined {
     controller.projectPath !== project.path
   )
     return;
-  const projects = join(root, 'workspace', 'tau', 'projects');
   const path = project.workingDirectory;
   // Explicit static inspection is not Pi execution trust (matching Vue's viewer).
   if (
     project.path !== path ||
     !isAbsolute(path) ||
     resolve(path) !== path ||
-    dirname(path) !== projects
+    path === '/' ||
+    (runtime === 'isolated' &&
+      dirname(path) !== join(root!, 'workspace', 'tau', 'projects'))
   )
     return;
   const target = targetOf(tau);
-  return target ? { target, root, project: path } : undefined;
+  return target
+    ? { target, root: root ?? '', project: path, runtime }
+    : undefined;
 }
 
 // Credentials and private runtime metadata are never file-preview candidates.
@@ -100,7 +109,7 @@ function safeComponents(path: string): boolean {
         part === '..' ||
         part === '.' ||
         !part ||
-        /^(?:\.env(?:\..*)?|\.git(?:-credentials|config)?|\.bash_history|\.zsh_history|\.ssh|\.aws|\.azure|\.gnupg|\.config|\.docker|\.kube|\.npmrc|\.netrc|\.pypirc|credentials(?:\..*)?|secrets?(?:\..*)?|id_(?:rsa|ed25519|ecdsa)(?:\..*)?)$/i.test(
+        /^(?:\.env.*|\.git(?:-credentials|config)?|\.bash_history|\.zsh_history|\.pi|\.ssh|\.aws|\.azure|\.gnupg|\.config|\.docker|\.kube|\.npmrc|\.netrc|\.pypirc|credentials(?:\..*)?|secrets?(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\..*)?)$/i.test(
           part,
         ) ||
         /\.(?:key|pem|p12|pfx|keystore)$/i.test(part),
@@ -166,8 +175,37 @@ function sameScope(a: Scope | undefined, b: Scope | undefined): boolean {
     !!b &&
     a.target === b.target &&
     a.root === b.root &&
-    a.project === b.project
+    a.project === b.project &&
+    a.runtime === b.runtime
   );
+}
+
+/** Native broker owns filesystem access on the Mac; Bun only validates the bounded envelope. */
+async function readNativeSnapshot(
+  project: string,
+  path: string,
+  limit: number,
+): Promise<Snapshot> {
+  const result = await invoke<unknown>('gpui_file_preview', {
+    project,
+    path,
+    limit,
+  });
+  if (!result || typeof result !== 'object')
+    throw new Error('Preview unavailable');
+  const snapshot = result as { bytes?: unknown; truncated?: unknown };
+  if (
+    typeof snapshot.bytes !== 'string' ||
+    typeof snapshot.truncated !== 'boolean' ||
+    snapshot.bytes.length > 4 * Math.ceil(limit / 3) ||
+    snapshot.bytes.length % 4 !== 0 ||
+    /[^A-Za-z0-9+/=]/.test(snapshot.bytes)
+  )
+    throw new Error('Preview unavailable');
+  const bytes = Buffer.from(snapshot.bytes, 'base64');
+  if (bytes.length > limit || bytes.toString('base64') !== snapshot.bytes)
+    throw new Error('Preview unavailable');
+  return { bytes, truncated: snapshot.truncated };
 }
 
 /**
@@ -500,7 +538,15 @@ function createFiles(
         preview.value.status !== 'error')
     )
       return;
-    const path = previewPath(active.project, action.path);
+    // The renderer returns the absolute projected path. Only the link itself
+    // has Markdown spelling restrictions, not its trusted project prefix.
+    const prefix = active.project + '/';
+    const path = previewPath(
+      active.project,
+      action.path.startsWith(prefix)
+        ? action.path.slice(prefix.length)
+        : action.path,
+    );
     if (!path || reader) return;
     if (action.verb === 'open') {
       // Only references currently present in assistant messages authorize a read.
@@ -535,7 +581,7 @@ function createFiles(
       const kind = classifyFilePreview(current.filename);
       let result: Partial<Preview>;
       if (
-        process.platform !== 'linux' ||
+        (active.runtime === 'isolated' && process.platform !== 'linux') ||
         (kind.kind !== 'text' &&
           !(kind.kind === 'image' && kind.mediaType === 'image/png'))
       )
@@ -543,13 +589,17 @@ function createFiles(
       else {
         const cancellation = new AbortController();
         abort = cancellation;
-        const pending = readFileSnapshot(
-          active.root,
-          active.project,
-          path,
-          kind.kind === 'text' ? textLimit : imageLimit,
-          cancellation.signal,
-        );
+        const limit = kind.kind === 'text' ? textLimit : imageLimit;
+        const pending =
+          active.runtime === 'app'
+            ? readNativeSnapshot(active.project, path, limit)
+            : readFileSnapshot(
+                active.root,
+                active.project,
+                path,
+                limit,
+                cancellation.signal,
+              );
         reader = pending;
         // Keep a single reader slot occupied until cleanup finishes, even after a UI timeout.
         void pending

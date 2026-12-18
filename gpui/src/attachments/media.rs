@@ -5,6 +5,7 @@ use gpui_kit::{Image, RenderImage};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde::Serialize;
 
+// Keep the whole base64-encoded action comfortably below the 32 MiB bridge line limit.
 const PASTE_BYTES: usize = 2 * 1024 * 1024;
 const FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 8192;

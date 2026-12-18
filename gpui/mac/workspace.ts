@@ -91,7 +91,9 @@ export default async function workspace(
     projects: [{ path: project, name: 'Existing project', collapsed: false }],
   };
   await save(join(data, 'projects.json'), projects);
-  await writeFile(join(project, 'sample.txt'), 'trial checkout content');
+  await writeFile(join(project, 'sample.txt'), 'trial checkout content', {
+    mode: 0o600,
+  });
   await save(join(agent, 'models.json'), {
     providers: {
       'tau-replay': {

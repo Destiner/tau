@@ -18,7 +18,7 @@ For the GPUI build, see [Build for Mac](gpui/mac/README.md). Quit all other copi
 - Steering
 - Command palette and session search
 
-File previews and attachments are not yet enabled in the GPUI Mac app.
+The development build supports [attachments and local file previews](gpui/mac/README.md#attachments-and-previews). These are not included in v0.5.0.
 
 ## Development
 

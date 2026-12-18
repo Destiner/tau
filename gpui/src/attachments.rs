@@ -28,7 +28,7 @@ pub struct AttachmentsView {
     sending: Option<Sending>,
     error: String,
     pub reading: bool,
-    #[serde(deserialize_with = "isolated_capability")]
+    #[serde(deserialize_with = "intake_capability")]
     pub can_attach: bool,
     pub can_send: bool,
     can_retry: bool,
@@ -100,13 +100,13 @@ pub struct AttachmentsAction {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    paths: Vec<String>,
+    pub(crate) paths: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pasted: Vec<media::Pasted>,
 }
 
 impl AttachmentsView {
-    fn action(&self, op: Op, id: &str) -> AttachmentsAction {
+    pub(crate) fn action(&self, op: Op, id: &str) -> AttachmentsAction {
         AttachmentsAction {
             target: self.target.clone(),
             owner: self.owner.clone(),
@@ -159,12 +159,23 @@ impl AttachmentsUi {
     }
 }
 
-fn isolated_capability<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(bool::deserialize(d)? && isolated())
+fn intake_capability<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(bool::deserialize(d)? && intake_enabled())
 }
 
-fn isolated() -> bool {
-    env::var("TAU_GPUI_RUNTIME").as_deref() == Ok("isolated")
+fn intake_enabled_for(app: bool, runtime: Option<&str>) -> bool {
+    app || runtime == Some("isolated")
+}
+
+fn intake_enabled() -> bool {
+    intake_enabled_for(
+        cfg!(feature = "app"),
+        env::var("TAU_GPUI_RUNTIME").ok().as_deref(),
+    )
+}
+
+fn fixture_picker_allowed(app: bool, runtime: Option<&str>, driver: Option<&str>) -> bool {
+    !app && runtime == Some("isolated") && driver == Some("stdin")
 }
 
 fn driver() -> bool {
@@ -211,7 +222,7 @@ impl Tau {
             && a.target == self.view.target
             && a.owner == self.view.owner
             && !a.revision.is_empty()
-            && isolated()
+            && intake_enabled()
     }
 
     fn attachment_intake(&self) -> bool {
@@ -261,7 +272,11 @@ impl Tau {
         self.attachments_ui.trigger.focus(window, cx);
         let action = self.view.attachments.action(Op::Add, "");
         if driver() {
-            if env::var("GPUI_KIT_DRIVER").as_deref() != Ok("stdin") || !isolated() {
+            if !fixture_picker_allowed(
+                cfg!(feature = "app"),
+                env::var("TAU_GPUI_RUNTIME").ok().as_deref(),
+                env::var("GPUI_KIT_DRIVER").ok().as_deref(),
+            ) {
                 return;
             }
             let paths = env::var("TAU_GPUI_PICK_FILES")
@@ -287,7 +302,7 @@ impl Tau {
             let _ = this.update(cx, |this, cx| {
                 this.attachments_ui.picker = None;
                 cx.notify();
-                if !this.attachment_intake() || this.view.target != action.target {
+                if !this.attachment_intake() || !this.attachment_action_current(&action) {
                     return;
                 }
                 match result {
@@ -301,6 +316,12 @@ impl Tau {
             });
         }));
         cx.notify();
+    }
+
+    fn attachment_action_current(&self, action: &AttachmentsAction) -> bool {
+        action.target == self.view.target
+            && action.owner == self.view.owner
+            && action.revision == self.view.attachments.revision
     }
 
     fn add_attachment_paths(
@@ -321,7 +342,7 @@ impl Tau {
         let action = self.view.attachments.action(Op::Add, "");
         zone.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(rgb(theme.accent).opacity(0.12)))
             .on_drop(cx.listener(move |this, files: &ExternalPaths, window, cx| {
-                if this.attachment_intake() && this.view.target == action.target {
+                if this.attachment_intake() && this.attachment_action_current(&action) {
                     cx.stop_propagation();
                     this.add_attachment_paths(action.clone(), files.paths(), cx);
                     this.focus_editor(window, cx);
@@ -372,7 +393,8 @@ impl Tau {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        if !self.view.attachments.can_attach && !(self.view.attachments.reading && isolated()) {
+        if !self.view.attachments.can_attach && !(self.view.attachments.reading && intake_enabled())
+        {
             return None;
         }
         let disabled = !self.attachment_intake();
@@ -404,6 +426,31 @@ impl Tau {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_and_isolated_intake_keep_driver_fixtures_separate() {
+        assert!(intake_enabled_for(true, None));
+        assert!(intake_enabled_for(true, Some("app")));
+        assert!(intake_enabled_for(false, Some("isolated")));
+        assert!(!intake_enabled_for(false, None));
+        assert!(!intake_enabled_for(false, Some("app")));
+        assert!(fixture_picker_allowed(
+            false,
+            Some("isolated"),
+            Some("stdin")
+        ));
+        assert!(!fixture_picker_allowed(
+            true,
+            Some("isolated"),
+            Some("stdin")
+        ));
+        assert!(!fixture_picker_allowed(false, Some("app"), Some("stdin")));
+        assert!(!fixture_picker_allowed(
+            false,
+            Some("isolated"),
+            Some("other")
+        ));
+    }
 
     #[test]
     fn attachment_excerpt_is_optional_for_existing_projections() {

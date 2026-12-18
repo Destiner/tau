@@ -14,7 +14,6 @@ pub(crate) use invoke::invoke;
 
 pub(crate) use registry::default_session_dir;
 pub use registry::pi_agent_dir;
-#[cfg(any(tau_isolated, feature = "tauri-app"))]
 pub(crate) use registry::registered_project;
 #[cfg(feature = "tauri-app")]
 pub(crate) use registry::remote_project;

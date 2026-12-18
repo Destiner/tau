@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { InvokeArgs } from '@tauri-apps/api/core';
 import { computed, shallowRef } from 'vue';
 
 import {
@@ -24,6 +25,7 @@ import {
   beginAttachmentSend,
   settleAttachmentSend,
 } from '../src/lib/attachments';
+import { installNativeTransport } from '../src/lib/native-transport';
 
 import { attachmentDraftLimits } from './attachment-drafts';
 import {
@@ -44,6 +46,18 @@ import { previewAttachment } from './attachments/preview';
 const root = await realpath(
   await mkdtemp(join(tmpdir(), 'tau-attachments-check-')),
 );
+let nativeRead: (
+  args: Record<string, unknown>,
+) => Promise<unknown> = async () => {
+  throw new Error('unexpected native input');
+};
+installNativeTransport({
+  invoke: async <T>(command: string, args?: InvokeArgs) => {
+    assert.equal(command, 'gpui_attachment_input');
+    return (await nativeRead((args ?? {}) as Record<string, unknown>)) as T;
+  },
+  listen: () => (): void => {},
+});
 const originalRuntime = process.env.TAU_GPUI_RUNTIME;
 const originalRoot = process.env.TAU_GPUI_TEST_ROOT;
 process.env.TAU_GPUI_RUNTIME = 'isolated';
@@ -215,13 +229,13 @@ try {
   });
   assert.equal(controller.attachments.length, 0);
 
-  const outside = join(root, 'outside.txt');
-  await writeFile(outside, 'Synthetic outside');
-  await symlink(outside, join(project.workingDirectory, 'symlink.txt'));
-  await link(outside, join(project.workingDirectory, 'hardlink.txt'));
+  const isolatedOutside = join(root, 'outside.txt');
+  await writeFile(isolatedOutside, 'Synthetic outside');
+  await symlink(isolatedOutside, join(project.workingDirectory, 'symlink.txt'));
+  await link(isolatedOutside, join(project.workingDirectory, 'hardlink.txt'));
   await symlink(root, join(project.workingDirectory, 'directory-link'));
   for (const denied of [
-    outside,
+    isolatedOutside,
     join(project.workingDirectory, 'symlink.txt'),
     join(project.workingDirectory, 'hardlink.txt'),
     join(project.workingDirectory, 'directory-link/outside.txt'),
@@ -417,6 +431,139 @@ try {
     0,
     'Late selected-file reads cannot reroute',
   );
+
+  process.env.TAU_GPUI_RUNTIME = 'app';
+  delete process.env.TAU_GPUI_TEST_ROOT;
+  selected.value = controller;
+  controller.attachmentError = '';
+  const outside = '/Users/synthetic/Downloads/outside space.bin';
+  const empty = '/Users/synthetic/Downloads/empty';
+  let nativeCalls = 0;
+  nativeRead = async (args): Promise<unknown> => {
+    nativeCalls++;
+    assert([outside, empty].includes(String(args.path)));
+    assert.equal(args.limit, 16 * 1024 ** 2);
+    const bytes =
+      args.path === empty ? Buffer.alloc(0) : Buffer.from([0, 255, 128]);
+    return { size: bytes.length, base64: bytes.toString('base64') };
+  };
+  const production = createAttachments(tau, true);
+  try {
+    assert.equal(production.view.value.canAttach, true);
+    await production.dispatch({
+      type: 'attachments',
+      op: 'add',
+      target: attachmentTarget(controller),
+      revision: production.view.value.revision,
+      paths: [outside, empty],
+    });
+    assert.equal(nativeCalls, 2);
+    assert.deepEqual(
+      controller.attachments.map((item) => [item.name, item.size]),
+      [
+        ['outside space.bin', 3],
+        ['empty', 0],
+      ],
+    );
+    assert.deepEqual(
+      new Uint8Array(await controller.attachments[0]!.blob!.arrayBuffer()),
+      new Uint8Array([0, 255, 128]),
+    );
+    assert.equal(production.view.value.canSend, true);
+    assert.equal(sandbox.view.value.canSend, false);
+    const send = {
+      target: attachmentTarget(controller),
+      owner: controller.key,
+      text: controller.draft,
+      attachmentRevision: production.view.value.revision,
+    };
+    assert.equal(production.validateSend(send), true);
+    assert.equal(
+      production.validateSend({ ...send, attachmentRevision: 'stale' }),
+      false,
+    );
+    const remoteTau = {
+      ...tau,
+      activeProject: computed(() => ({
+        ...project,
+        connectionString: 'user@remote',
+        workingDirectory: '/remote/project',
+      })),
+    };
+    const remote = createAttachments(remoteTau, true);
+    assert.equal(
+      remote.validateSend(send),
+      true,
+      'SSH uses the same verified Pi transfer',
+    );
+    remote.dispose();
+    const calls = nativeCalls;
+    await production.dispatch({
+      type: 'attachments',
+      op: 'add',
+      target: send.target,
+      revision: 'stale',
+      paths: [outside],
+    });
+    assert.equal(
+      nativeCalls,
+      calls,
+      'Stale native selections never open files',
+    );
+    await assert.rejects(selectedAttachmentFiles(false, [outside], []));
+    await assert.rejects(selectedAttachmentFiles(true, ['/a/../b'], []));
+    nativeRead = async (): Promise<unknown> => ({ size: 1, base64: '====' });
+    await assert.rejects(selectedAttachmentFiles(true, [outside], []));
+    nativeRead = async (): Promise<unknown> => ({
+      size: 16 * 1024 ** 2 + 1,
+      base64: '',
+    });
+    await assert.rejects(selectedAttachmentFiles(true, [outside], []));
+    controller.attachments = [];
+    controller.attachmentError = '';
+    let resolveRead!: (value: unknown) => void;
+    nativeRead = (): Promise<unknown> =>
+      new Promise((resolve) => {
+        resolveRead = resolve;
+      });
+    const late = production.dispatch({
+      type: 'attachments',
+      op: 'add',
+      target: send.target,
+      paths: [outside],
+    });
+    assert.equal(production.view.value.reading, true);
+    assert.equal(
+      production.validateSend(send),
+      false,
+      'Native input blocks submission',
+    );
+    selected.value = second;
+    resolveRead({ size: 0, base64: '' });
+    await late;
+    assert.equal(controller.attachments.length, 0);
+    assert.equal(second.attachments.length, 0);
+    selected.value = controller;
+    const changed = production.dispatch({
+      type: 'attachments',
+      op: 'add',
+      target: attachmentTarget(controller),
+      paths: [outside],
+    });
+    controller.attachments = [
+      { id: 'new', name: 'new', size: 0, blob: new Blob([]) },
+    ];
+    resolveRead({ size: 0, base64: '' });
+    await changed;
+    assert.equal(
+      controller.attachments[0]!.id,
+      'new',
+      'Late native input preserves newer selection',
+    );
+    assert.match(controller.attachmentError, /selection changed/);
+  } finally {
+    production.dispose();
+  }
 } finally {
   attachments.dispose();
   sandbox.dispose();

@@ -1,7 +1,13 @@
 //! GPUI dispatches the same Pi and storage operations as the Tauri wrappers.
 //! Only the fixture build includes the preview's filesystem and SSH policies.
+#[cfg(not(tau_isolated))]
+mod attachment_input;
+#[cfg(not(tau_isolated))]
+mod attachment_store;
 #[cfg(tau_isolated)]
 pub(crate) mod loopback;
+#[cfg(not(tau_isolated))]
+mod preview;
 #[cfg(tau_isolated)]
 mod projects;
 
@@ -16,6 +22,8 @@ pub struct Runtime {
     root: PathBuf,
     #[cfg(tau_isolated)]
     loopback: Option<loopback::Loopback>,
+    #[cfg(not(tau_isolated))]
+    attachments: attachment_store::Store,
     _lease: std::fs::File,
 }
 
@@ -50,7 +58,7 @@ fn local_session_path_is_safe(root: &std::path::Path, command: &str, value: &Val
 }
 
 impl Runtime {
-    /// Only window preferences and the native draft journal are GPUI-specific.
+    /// GPUI-specific window preferences, text drafts and attachment checkpoints.
     #[cfg(not(tau_isolated))]
     pub fn desktop_directory() -> Result<PathBuf, String> {
         Ok(profile::current()?.data_dir().join("gpui"))
@@ -72,6 +80,7 @@ impl Runtime {
         Ok(Self {
             pi: pi::RuntimeHost::new(emit),
             root,
+            attachments: attachment_store::Store::default(),
             _lease: lease,
         })
     }
@@ -192,6 +201,12 @@ impl Runtime {
     #[cfg(not(tau_isolated))]
     pub fn invoke(&self, command: &str, args: Value) -> Result<Value, Value> {
         match command {
+            "gpui_attachment_input" => attachment_input::invoke(args),
+            "gpui_attachment_store" => {
+                self.attachments
+                    .invoke_leased(&self.root, &self._lease, args)
+            }
+            "gpui_file_preview" => preview::invoke(args),
             "read_pi_frontend_revision"
             | "claim_pi_frontend"
             | "start_pi"

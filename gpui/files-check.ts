@@ -17,6 +17,10 @@ import { deflateSync } from 'node:zlib';
 import { computed, reactive, shallowRef } from 'vue';
 
 import type useTau from '../src/composables/useTau';
+import {
+  installNativeTransport,
+  type NativeTransport,
+} from '../src/lib/native-transport';
 
 import {
   createFiles,
@@ -90,11 +94,18 @@ async function main(): Promise<void> {
       'src/demo.ts#L1',
       '.env',
       '.env.local',
+      '.envrc',
+      '.pi/agent/auth.json',
+      'id_dsa',
       '.ssh/id_ed25519',
       'src/credentials.json',
       'src/private.key',
     ])
       assert.equal(previewPath(project, invalid), undefined);
+    assert.equal(
+      previewPath(project, '.gitignore'),
+      join(project, '.gitignore'),
+    );
     assert.equal(
       previewPath(project, './src/demo.ts'),
       join(project, 'src/demo.ts'),
@@ -392,10 +403,193 @@ async function main(): Promise<void> {
     await rm(root, { recursive: true, force: true });
   }
 }
+async function nativeChecks(): Promise<void> {
+  const previous = process.env.TAU_GPUI_RUNTIME;
+  process.env.TAU_GPUI_RUNTIME = 'app';
+  const project = '/Users/example/Project with spaces';
+  const controller = reactive({
+    key: 'local',
+    projectPath: project,
+    generation: 1,
+    sessionId: 'session',
+    disposed: false,
+  });
+  const selected = shallowRef({
+    path: project,
+    workingDirectory: project,
+    connectionString: '',
+  });
+  const messages = shallowRef([
+    {
+      kind: 'assistant',
+      text: '[Text](file.txt) [PNG](pixel.png) [PDF](opaque.pdf) [Secret](.env) [Missing](missing.txt)',
+    },
+  ]);
+  const tau = {
+    activeController: computed(() => controller),
+    activeProject: selected,
+    messages,
+  } as unknown as Tau;
+  let calls = 0;
+  let reply: (path: string) => Promise<unknown> = async () => ({
+    bytes: Buffer.from('native text').toString('base64'),
+    truncated: false,
+  });
+  installNativeTransport({
+    invoke: async <T>(
+      command: string,
+      value?: Parameters<NativeTransport['invoke']>[1],
+    ): Promise<T> => {
+      const args = value as Record<string, unknown> | undefined;
+      assert.equal(command, 'gpui_file_preview');
+      assert.equal(args?.project, project);
+      assert.equal(typeof args?.path, 'string');
+      assert([512 * 1024, 4 * 1024 * 1024].includes(args?.limit as number));
+      calls++;
+      return (await reply(args!.path as string)) as T;
+    },
+    listen: (): (() => void) => (): void => {},
+  });
+  const files = createFiles(tau, true);
+  const preview = (): ReturnType<
+    typeof createFiles
+  >['view']['value']['preview'] => files.view.value.preview;
+  const target = (): string =>
+    JSON.stringify([
+      controller.key,
+      controller.generation,
+      controller.sessionId,
+    ]);
+  const open = (path: string, owner = target()): Promise<void> =>
+    files.dispatch({
+      type: 'files',
+      verb: 'open',
+      target: owner,
+      path,
+      token: '',
+    });
+  const close = async (): Promise<void> => {
+    const current = preview()!;
+    await files.dispatch({
+      type: 'files',
+      verb: 'close',
+      target: target(),
+      path: current.path,
+      token: current.token,
+    });
+    assert.equal(preview(), null);
+  };
+  try {
+    assert(files.view.value.enabled);
+    assert.equal(fileLinks(tau, messages.value[0]!.text).length, 4);
+    assert.equal(calls, 0); // Projection alone never reads model-authored references.
+    for (const path of [
+      'unmentioned.txt',
+      '.env',
+      '../outside.txt',
+      '/etc/passwd',
+    ])
+      await open(path);
+    await open('file.txt', 'stale');
+    assert.equal(calls, 0);
+    await open(fileLinks(tau, messages.value[0]!.text)[0]!.path);
+    assert.equal(preview()?.status, 'text');
+    assert.equal(preview()?.text, 'native text');
+    assert.equal(calls, 1);
+    await close();
+    reply = async (): Promise<unknown> => ({
+      bytes: png().toString('base64'),
+      truncated: false,
+    });
+    await open('pixel.png');
+    assert.equal(preview()?.image, 'ff008080');
+    await close();
+    const beforeUnsupported = calls;
+    await open('opaque.pdf');
+    assert.equal(preview()?.status, 'unsupported');
+    assert.equal(calls, beforeUnsupported);
+    await close();
+    for (const invalid of [
+      null,
+      { bytes: '!!!!', truncated: false },
+      { bytes: 'Zg==', truncated: 'false' },
+      { bytes: 'Zg=', truncated: false },
+      { bytes: 'Zh==', truncated: false },
+      {
+        bytes: Buffer.alloc(512 * 1024 + 1).toString('base64'),
+        truncated: false,
+      },
+    ]) {
+      reply = async (): Promise<unknown> => invalid;
+      await open('file.txt');
+      assert.equal(preview()?.status, 'error');
+      await close();
+    }
+    reply = async (): Promise<unknown> => ({
+      bytes: Buffer.alloc(512 * 1024, 65).toString('base64'),
+      truncated: true,
+    });
+    await open('file.txt');
+    assert.equal(preview()?.text.length, 512 * 1024);
+    assert.equal(preview()?.truncated, true);
+    await close();
+    reply = async (): Promise<unknown> => {
+      throw new Error('private backend details');
+    };
+    await open('missing.txt');
+    assert.equal(preview()?.status, 'error');
+    assert(!preview()?.error.includes('private'));
+    const failed = preview()!;
+    reply = async (): Promise<unknown> => ({
+      bytes: Buffer.from('retried').toString('base64'),
+      truncated: false,
+    });
+    await files.dispatch({
+      type: 'files',
+      verb: 'retry',
+      target: target(),
+      path: failed.path,
+      token: failed.token,
+    });
+    assert.equal(preview()?.text, 'retried');
+    await close();
+    let finish!: (value: unknown) => void;
+    reply = (): Promise<unknown> =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const pending = open('file.txt');
+    assert.equal(preview()?.status, 'loading');
+    controller.generation++;
+    finish({
+      bytes: Buffer.from('stale contents').toString('base64'),
+      truncated: false,
+    });
+    await pending;
+    assert.equal(preview(), null);
+    const closing = open('file.txt');
+    await close();
+    finish({
+      bytes: Buffer.from('closed contents').toString('base64'),
+      truncated: false,
+    });
+    await closing;
+    assert.equal(preview(), null);
+    selected.value = { ...selected.value, connectionString: 'remote' };
+    assert.equal(files.view.value.enabled, false);
+    assert.equal(fileLinks(tau, '[Text](file.txt)').length, 0);
+  } finally {
+    files.dispose();
+    if (previous === undefined) delete process.env.TAU_GPUI_RUNTIME;
+    else process.env.TAU_GPUI_RUNTIME = previous;
+  }
+}
+
 try {
-  await main();
+  if (process.platform === 'linux') await main();
+  await nativeChecks();
   console.log(
-    'ok isolated file snapshots, projections, PNG and stale target guards',
+    'ok isolated/native file snapshots, projections, PNG and stale target guards',
   );
 } catch (error) {
   const frame =

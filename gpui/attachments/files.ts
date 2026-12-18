@@ -3,6 +3,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { selectionError } from '../../src/lib/attachment-input';
 import type { Attachment } from '../../src/lib/attachments';
 import { classifyFilePreview } from '../../src/lib/file-preview';
+import { invoke } from '../../src/lib/native-transport';
 import { readFileSnapshot } from '../files';
 
 const FILE_LIMIT = 16 * 1024 ** 2;
@@ -10,6 +11,42 @@ const TOTAL_LIMIT = 32 * 1024 ** 2;
 
 function isolatedAttachmentProfile(native: boolean): boolean {
   return native && process.env.TAU_GPUI_RUNTIME === 'isolated';
+}
+
+function productionAttachmentProfile(native: boolean): boolean {
+  return native && process.env.TAU_GPUI_RUNTIME === 'app';
+}
+
+async function productionFile(path: string, limit: number): Promise<File> {
+  // One bounded file per response: a 16 MiB snapshot fits the 32 MiB JSON line.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const snapshot = await Promise.race([
+    invoke<{ size: number; base64: string }>('gpui_attachment_input', {
+      path,
+      limit,
+    }),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('selection')), 15_000);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  if (
+    !snapshot ||
+    !Number.isSafeInteger(snapshot.size) ||
+    snapshot.size < 0 ||
+    snapshot.size > limit ||
+    typeof snapshot.base64 !== 'string' ||
+    snapshot.base64.length !== Math.ceil(snapshot.size / 3) * 4
+  )
+    throw new Error('selection');
+  const bytes = Buffer.from(snapshot.base64, 'base64');
+  if (
+    bytes.length !== snapshot.size ||
+    bytes.toString('base64') !== snapshot.base64
+  )
+    throw new Error('selection');
+  return new File([bytes], basename(path), {
+    type: classifyFilePreview(basename(path)).mediaType,
+  });
 }
 
 // Share the preview broker's descriptor walk, inode validation and deadline.
@@ -60,34 +97,40 @@ async function selectedAttachmentFiles(
   existing: Attachment[],
 ): Promise<File[]> {
   const testRoot = process.env.TAU_GPUI_TEST_ROOT;
+  const production = productionAttachmentProfile(native);
   if (
-    process.platform !== 'linux' ||
-    !isolatedAttachmentProfile(native) ||
-    !testRoot ||
-    !isAbsolute(testRoot) ||
-    resolve(testRoot) !== testRoot ||
-    testRoot === '/' ||
+    (!production &&
+      (process.platform !== 'linux' ||
+        !isolatedAttachmentProfile(native) ||
+        !testRoot ||
+        !isAbsolute(testRoot) ||
+        resolve(testRoot) !== testRoot ||
+        testRoot === '/')) ||
     !Array.isArray(paths) ||
     paths.length < 1 ||
     paths.length > 8 ||
     paths.some(
       (path) =>
-        typeof path !== 'string' || path.length > 4096 || path.includes('\0'),
+        typeof path !== 'string' ||
+        !isAbsolute(path) ||
+        path.length > 4096 ||
+        path.includes('\0') ||
+        path
+          .slice(1)
+          .split('/')
+          .some((part) => !part || part === '.' || part === '..'),
     )
   )
     throw new Error('selection');
-  const root = join(testRoot, 'workspace/tau/projects');
+  const root = join(testRoot ?? '', 'workspace/tau/projects');
   const files: File[] = [];
   let total = existingBytes(existing);
   for (const path of paths) {
     if (existing.length + files.length >= 8) throw new Error('selection');
     const remaining = Math.min(FILE_LIMIT, TOTAL_LIMIT - total);
-    const file = await selectedFile(
-      testRoot,
-      root,
-      path,
-      Math.max(1, remaining),
-    );
+    const file = production
+      ? await productionFile(path, remaining)
+      : await selectedFile(testRoot!, root, path, Math.max(1, remaining));
     total += file.size;
     if (total > TOTAL_LIMIT) throw new Error('selection');
     files.push(file);
@@ -144,6 +187,7 @@ function pastedAttachmentFiles(
 
 export {
   isolatedAttachmentProfile,
+  productionAttachmentProfile,
   selectedAttachmentFiles,
   pastedAttachmentFiles,
 };
