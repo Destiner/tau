@@ -1,5 +1,119 @@
 use super::*;
 
+struct Chunks<'a> {
+    bytes: &'a [u8],
+    chunk: usize,
+}
+
+impl Read for Chunks<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = buffer.len().min(self.chunk).min(self.bytes.len());
+        buffer[..count].copy_from_slice(&self.bytes[..count]);
+        self.bytes = &self.bytes[count..];
+        Ok(count)
+    }
+}
+
+#[test]
+fn download_progress_tracks_chunks_without_duplicate_percentages() {
+    let bytes = vec![7; 1000];
+    let mut events = Vec::new();
+    let data = read_download(
+        Chunks {
+            bytes: &bytes,
+            chunk: 1,
+        },
+        Some(1000),
+        1000,
+        |event| events.push(event),
+    )
+    .unwrap();
+    assert_eq!(data, bytes);
+    assert_eq!(
+        events,
+        (0..=100)
+            .map(|p| Progress::Downloading(Some(p)))
+            .collect::<Vec<_>>()
+    );
+
+    let mut events = Vec::new();
+    read_download(
+        Chunks {
+            bytes: &bytes,
+            chunk: 300,
+        },
+        Some(500),
+        1000,
+        |event| events.push(event),
+    )
+    .unwrap();
+    assert_eq!(events, [0, 60, 100].map(|p| Progress::Downloading(Some(p))));
+}
+
+#[test]
+fn unknown_or_zero_download_size_stays_indeterminate() {
+    for size in [None, Some(0)] {
+        let mut events = Vec::new();
+        assert_eq!(
+            read_download(
+                Chunks {
+                    bytes: b"abc",
+                    chunk: 1
+                },
+                size,
+                3,
+                |event| events.push(event),
+            )
+            .unwrap(),
+            b"abc"
+        );
+        assert_eq!(events, [Progress::Downloading(None)]);
+    }
+}
+
+#[test]
+fn download_limits_reject_empty_declared_and_streamed_oversize_bodies() {
+    let mut events = Vec::new();
+    let mut reader = std::io::Cursor::new(b"abcdef");
+    assert!(read_download(&mut reader, Some(6), 3, |event| events.push(event)).is_err());
+    assert_eq!(reader.position(), 0);
+    assert!(events.is_empty());
+
+    for size in [None, Some(0), Some(3)] {
+        let mut reader = std::io::Cursor::new(b"abcdef");
+        assert!(read_download(&mut reader, size, 3, |_| {}).is_err());
+        assert_eq!(reader.position(), 4);
+        assert!(read_download(std::io::empty(), size, 3, |_| {}).is_err());
+    }
+    for chunk in [1, 2, 4] {
+        assert!(
+            read_download(
+                Chunks {
+                    bytes: b"abcd",
+                    chunk
+                },
+                None,
+                3,
+                |_| {}
+            )
+            .is_err()
+        );
+        assert_eq!(
+            read_download(
+                Chunks {
+                    bytes: b"abc",
+                    chunk
+                },
+                Some(3),
+                3,
+                |_| {}
+            )
+            .unwrap(),
+            b"abc"
+        );
+    }
+}
+
 fn manifest(version: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "version":version,
@@ -74,18 +188,27 @@ fn archive_rejects_links_extra_roots_and_duplicate_paths_before_install() {
 }
 
 #[test]
-fn version_label_only_checks_when_an_installed_app_is_idle() {
+fn only_installed_apps_without_a_pending_update_can_check() {
     use crate::update::{Status, Updates};
     let mut updates = Updates::default();
     assert!(!updates.can_check());
     updates.app = Some("/Applications/Tau.app".into());
     assert!(updates.can_check());
-    updates.status = Status::Checking { manual: false };
+    updates.status = Status::Checking;
     assert!(!updates.can_check());
+    for progress in [
+        Progress::Downloading(None),
+        Progress::Downloading(Some(42)),
+        Progress::Verifying,
+    ] {
+        updates.status = Status::Progress(progress);
+        assert!(!updates.can_check());
+        assert!(!updates.menu().unwrap().1);
+    }
     updates.status = Status::Current;
     assert!(updates.can_check());
     updates.status = Status::Failed;
-    assert!(!updates.can_check()); // The retry button owns this action.
+    assert!(updates.can_check());
 }
 
 #[test]

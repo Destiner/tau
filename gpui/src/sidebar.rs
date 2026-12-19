@@ -1007,10 +1007,6 @@ impl Tau {
         } else {
             "Show Archived Sessions"
         };
-        #[cfg(feature = "app")]
-        let update = self.update_button(theme, window, cx);
-        #[cfg(not(feature = "app"))]
-        let update: Option<AnyElement> = None;
         div()
             .relative()
             .w(px(self.sidebar_ui.width))
@@ -1029,7 +1025,6 @@ impl Tau {
             )
             .child(list)
             .child(self.sidebar_resize_handle(theme, window, cx))
-            .children(update)
             .child(
                 div()
                     .p(px(6.))

@@ -19,7 +19,7 @@ This creates `gpui/target/bundle/Tau.app` with the production identity `com.dest
 
 ### Updates
 
-The signed release in `/Applications` or `~/Applications` checks for updates automatically. Click the version in the sidebar or choose **Tau → Check for Updates…** to check manually. Once an update is verified, choose **Restart to update** in the sidebar. Tau saves drafts before installing. If the folder is not writable, install the new DMG manually. Source builds and previews do not update automatically.
+The signed release in `/Applications` or `~/Applications` checks for updates automatically. Click the version in the sidebar to see update status, download progress, or **Check for Updates**. You can also choose **Tau → Check for Updates…**. An accent dot marks a verified update. Click the version and choose **Restart** to install it. Tau saves drafts before installing. If the folder is not writable, install the new DMG manually. Source builds and previews do not update automatically.
 
 ## Install a separate preview
 

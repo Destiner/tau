@@ -39,6 +39,7 @@ mod transcript;
 mod ui;
 #[cfg(feature = "app")]
 mod update;
+mod update_ui;
 mod viewer;
 mod workspace;
 
@@ -92,6 +93,7 @@ struct Tau {
     quit_ui: quit::QuitUi,
     #[cfg(feature = "app")]
     updates: update::Updates,
+    update_ui: update_ui::UpdateUi,
     feedback_ui: feedback::FeedbackUi,
     extension_ui: extension::ExtensionUi,
     composer_ui: composer::ComposerUi,
@@ -215,6 +217,7 @@ impl Tau {
             quit_ui: quit::QuitUi::new(window, cx),
             #[cfg(feature = "app")]
             updates: Default::default(),
+            update_ui: update_ui::UpdateUi::new(cx),
             feedback_ui: feedback::FeedbackUi::new(cx),
             extension_ui: Default::default(),
             composer_ui: Default::default(),
@@ -343,6 +346,7 @@ impl Tau {
         self.sidebar_ui.stop_resize();
         self.sidebar_ui.cancel_drag();
         self.settings_ui.drop_provider_input();
+        self.update_ui.open = false;
         self.view = View::default();
         #[cfg(feature = "app")]
         let update = self.updates.take_restart(quit);
@@ -581,6 +585,7 @@ impl Tau {
             || self.settings_key(event, window, cx)
             || self.attachments_key(event, window, cx)
             || self.files_key(event, window, cx)
+            || self.update_key(event, window, cx)
             || self.viewer_key(event, window, cx)
             || self.menu_key(event, window, cx)
             || self.projects_key(event, window, cx)
