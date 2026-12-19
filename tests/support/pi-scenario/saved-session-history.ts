@@ -30,11 +30,13 @@ function historyMessages(turns: number): readonly PiMessage[] {
   return messages;
 }
 
-function historySteps(turns: number): readonly PiScenarioStep[] {
+function historySteps(
+  messages: readonly PiMessage[],
+): readonly PiScenarioStep[] {
   return successfulBootstrapSteps(runtime, 'bootstrap', mainSessionState).map(
     (step) =>
       step.kind === 'response' && step.command === 'get_messages'
-        ? { ...step, data: { messages: historyMessages(turns) } }
+        ? { ...step, data: { messages } }
         : step,
   );
 }
@@ -47,7 +49,7 @@ const savedSessionHistory = definePiScenario({
     schemaVersion: 1,
   },
   runtimes: [{ key: runtime, generation: 2 }],
-  steps: historySteps(12),
+  steps: historySteps(historyMessages(12)),
 });
 
 const savedSessionShortHistory = definePiScenario({
@@ -59,7 +61,7 @@ const savedSessionShortHistory = definePiScenario({
     schemaVersion: 1,
   },
   runtimes: [{ key: runtime, generation: 2 }],
-  steps: historySteps(1),
+  steps: historySteps(historyMessages(1)),
 });
 
 const savedSessionLongHistory = definePiScenario({
@@ -70,10 +72,64 @@ const savedSessionLongHistory = definePiScenario({
     schemaVersion: 1,
   },
   runtimes: [{ key: runtime, generation: 2 }],
-  steps: historySteps(60),
+  steps: historySteps(historyMessages(60)),
+});
+
+const savedSessionCompactedHistory = definePiScenario({
+  metadata: {
+    name: 'saved-session-compacted-history',
+    purpose:
+      'Hold an earlier-history read while the compacted divider is visible.',
+    qualityRule: 'Transcript visual stability',
+    schemaVersion: 1,
+  },
+  runtimes: [{ key: runtime, generation: 2 }],
+  steps: [
+    ...historySteps([
+      { role: 'compactionSummary', summary: 'Previous work' },
+      ...historyMessages(1),
+    ]),
+    {
+      kind: 'request',
+      runtime,
+      capture: 'history',
+      match: { type: 'get_entries' },
+    },
+    { kind: 'gate', name: 'history-loading', required: true },
+    {
+      kind: 'response',
+      request: 'history',
+      command: 'get_entries',
+      data: {
+        entries: [
+          {
+            type: 'message',
+            id: 'old',
+            parentId: null,
+            message: { role: 'user', content: 'Earlier question' },
+          },
+          {
+            type: 'message',
+            id: 'current',
+            parentId: 'old',
+            message: historyMessages(1)[0]!,
+          },
+          {
+            type: 'compaction',
+            id: 'summary',
+            parentId: 'current',
+            firstKeptEntryId: 'current',
+            summary: 'Previous work',
+          },
+        ],
+        leafId: 'summary',
+      },
+    },
+  ],
 });
 
 export {
+  savedSessionCompactedHistory,
   savedSessionHistory,
   savedSessionLongHistory,
   savedSessionShortHistory,

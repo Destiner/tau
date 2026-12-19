@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import type { Driver } from './driver';
+import type { Driver, Element } from './driver';
 
 async function dragTranscript(
   { run, expect }: Driver,
@@ -187,6 +187,54 @@ export default async function checkWorkflows(
       );
       await run('key escape');
       await expect('id:composer', { value: 'Miss the compaction start' });
+    },
+  );
+
+  await withWindow(
+    'saved-session-compacted-history',
+    async ({ run, expect, until }) => {
+      const divider = 'id:load-history';
+      await expect(divider, { label: 'Load Earlier Messages', disabled: null });
+      const bounds = async (): Promise<Element['bounds']> =>
+        (await run(`find ${divider}`))[0]!.bounds;
+      const initial = await bounds();
+      await run(`move ${divider}`);
+      await expect('id:tooltip', { label: 'Load Earlier Messages' });
+      await expect('id:tooltip-shortcut');
+      assert.deepEqual(await bounds(), initial);
+      await run(`click ${divider}`);
+      await expect(divider, {
+        label: 'Loading Earlier Messages',
+        disabled: true,
+      });
+      await expect('id:tooltip', null);
+      assert.deepEqual(await bounds(), initial);
+      await run('key secondary-shift-b');
+      const center = initial.x + initial.width / 2;
+      let previous: [number, number] | undefined;
+      await until(async () => {
+        const [left] = await run('find id:history-pulse-left');
+        const [right] = await run('find id:history-pulse-right');
+        if (!left || !right) return false;
+        const leftEdge = left.bounds.x + left.bounds.width;
+        const rightEdge = right.bounds.x;
+        if (
+          leftEdge > center ||
+          rightEdge < center ||
+          left.bounds.x < initial.x ||
+          rightEdge + right.bounds.width > initial.x + initial.width
+        ) {
+          return false;
+        }
+        const last = previous;
+        previous = [leftEdge, rightEdge];
+        return !!last && leftEdge < last[0] && rightEdge > last[1];
+      }, 'both pulses travel away from the compacted label');
+      await run('key f8');
+      await expect(divider, null);
+      await expect('id:history-pulse-left', null);
+      await expect('id:history-pulse-right', null);
+      await expect('role:paragraph label:"Earlier question"');
     },
   );
 

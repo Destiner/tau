@@ -1,8 +1,12 @@
 use std::{cell::Cell, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    ClipboardItem, Context, Div, FontWeight, ListState, Pixels, Role, Task, TestSupportExt, Window,
-    base::Button, div, list, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, ClipboardItem, Context, Div, FontWeight, ListState, Pixels, Role,
+    Task, TestSupportExt, Window,
+    base::{Button, Easing},
+    div, list,
+    prelude::*,
+    px, relative, rgb, rgba,
 };
 
 use crate::{
@@ -355,28 +359,74 @@ fn notice(id: &str, message: &Message, theme: Theme) -> Div {
         .child(rich_text(id, &message.text, message_theme))
 }
 
-fn divider(label: &'static str, theme: Theme) -> Div {
-    let rule = || {
+const PULSE_WIDTH: f32 = 0.3;
+
+fn divider(label: &'static str, theme: Theme, highlighted: bool, pulse: Option<f32>) -> Div {
+    let rule = |left: bool| {
         div()
             .flex_1()
             .min_w(px(12.))
             .h(px(1.))
-            .bg(theme.border)
-            .opacity(0.72)
+            .overflow_hidden()
+            .bg(if highlighted {
+                rgb(theme.muted).opacity(0.55)
+            } else {
+                theme.border.opacity(0.72)
+            })
+            .when_some(pulse, |rail, offset| {
+                // Measure both pulses from the label, not from the left edge.
+                rail.child(
+                    div()
+                        .id(if left {
+                            "history-pulse-left"
+                        } else {
+                            "history-pulse-right"
+                        })
+                        .test_support()
+                        .absolute()
+                        .h_full()
+                        .w(relative(PULSE_WIDTH))
+                        .when(left, |bar| bar.right(relative(offset)))
+                        .when(!left, |bar| bar.left(relative(offset)))
+                        .bg(rgb(theme.muted).opacity(0.7)),
+                )
+            })
     };
     div()
         .w_full()
         .h(px(22.))
         .flex()
         .items_center()
-        .gap(px(10.))
+        .gap(px(12.))
         .font_family(MONO)
         .text_size(px(10.))
         .line_height(px(12.5))
-        .text_color(rgb(theme.faint))
-        .child(rule())
+        .text_color(rgb(if highlighted {
+            theme.muted
+        } else {
+            theme.faint
+        }))
+        .child(rule(true))
         .child(label)
-        .child(rule())
+        .child(rule(false))
+}
+
+fn loading_divider(theme: Theme, reduced: bool) -> impl IntoElement {
+    div().w_full().with_animations(
+        "history-loading",
+        vec![
+            Animation::new(Duration::from_millis(180)).with_steps(1),
+            Animation::new(Duration::from_millis(850))
+                .repeat()
+                .with_easing(|t| Easing::EaseInOut.sample(t)),
+        ],
+        move |row, stage, progress| {
+            // Start and finish beyond the clipped ends so the loop resets invisibly.
+            let offset = PULSE_WIDTH * (5.5 * progress - 1.1);
+            let pulse = (stage == 1).then_some(if reduced { 0. } else { offset });
+            row.child(divider("compacted", theme, false, pulse))
+        },
+    )
 }
 
 impl Tau {
@@ -429,30 +479,52 @@ impl Tau {
                 }
             });
         if !available {
-            return row.child(divider("compacted", theme));
+            return row.child(divider("compacted", theme, false, None));
         }
         let action = Action::LoadHistory {
             target: self.view.target.clone(),
             id: message.id.clone(),
         };
         let label = "Load Earlier Messages";
-        let button = theme
-            .button("load-history", label)
+        let disabled = loading || self.view.projects_disabled || self.host.is_none();
+        let focus =
+            window.use_keyed_state(format!("history-focus-{id}"), cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx).clone();
+        let hover = window.use_keyed_state(format!("history-hover-{id}"), cx, |_, _| false);
+        let highlighted = !disabled
+            && (*hover.read(cx) || (window.last_input_was_keyboard() && focus.is_focused(window)));
+        let button = Button::new("load-history")
+            .accessibility_label(if loading {
+                "Loading Earlier Messages"
+            } else {
+                label
+            })
             .w_full()
             .h(px(22.))
-            .disabled(loading || self.view.projects_disabled || self.host.is_none())
-            .focus_visible(move |s| s.shadow(vec![theme.focus_ring()]))
-            .child(divider(
-                if loading { "loading…" } else { "compacted" },
-                theme,
-            ))
+            .flex_shrink_0()
+            .disabled(disabled)
+            .when(disabled, |b| b.opacity(0.45))
+            .when(loading, |b| {
+                b.child(loading_divider(theme, cx.reduce_motion()))
+            })
+            .when(!loading, |b| {
+                b.child(
+                    divider("compacted", theme, highlighted, None)
+                        .id("history-divider")
+                        .on_hover(cx.listener(move |_, entered: &bool, _, cx| {
+                            hover.update(cx, |value, _| *value = *entered);
+                            cx.notify();
+                        })),
+                )
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.dispatch(action.clone(), cx);
                 this.focus_editor(window, cx);
             }));
-        row.child(self.hints.button(
+        row.child(self.hints.attach(
             button,
             &format!("history-{id}"),
+            focus,
             Hint::new(label).shortcut("⌘⇧B", "Ctrl+Shift+B"),
             window,
             cx,
@@ -622,7 +694,7 @@ impl Tau {
                     .w_full()
                     .px(px(12.))
                     .py(px(16.))
-                    .child(divider("compacting", theme)),
+                    .child(divider("compacting", theme, false, None)),
             );
         }
         if let Some(prompt) = &self.view.prompt {
