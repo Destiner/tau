@@ -3,7 +3,8 @@ type PiReadMethod =
   | 'get_available_models'
   | 'get_commands'
   | 'get_available_thinking_levels'
-  | 'get_messages';
+  | 'get_messages'
+  | 'get_entries';
 
 type PiRequestMatcher =
   | { type: PiReadMethod | 'abort' }
@@ -94,7 +95,21 @@ type PiMessage =
       content: readonly { type: 'text'; text: string }[];
     };
 
+interface HistoryEntries {
+  entries: readonly ({ id: string; parentId: string | null } & (
+    | { type: 'message'; message: PiMessage }
+    | { type: 'compaction'; firstKeptEntryId: string; summary: string }
+  ))[];
+  leafId: string;
+}
+
 type ScriptedPiResponse =
+  | {
+      kind: 'response';
+      request: string;
+      command: 'get_entries';
+      data: HistoryEntries;
+    }
   | {
       kind: 'response';
       request: string;
@@ -282,6 +297,7 @@ interface ResolvedRuntime {
 
 type PiResponseData =
   | PiState
+  | HistoryEntries
   | { models: readonly PiModel[] }
   | { commands: readonly PiCommand[] }
   | { levels: readonly string[] }
@@ -384,6 +400,7 @@ const RPC_METHODS = new Set<PiRpcMethod>([
   'get_commands',
   'get_available_thinking_levels',
   'get_messages',
+  'get_entries',
   'set_model',
   'set_thinking_level',
   'set_session_name',
@@ -442,6 +459,7 @@ function matcherFromRequest(
     type === 'get_commands' ||
     type === 'get_available_thinking_levels' ||
     type === 'get_messages' ||
+    type === 'get_entries' ||
     type === 'abort'
   ) {
     return { type };
