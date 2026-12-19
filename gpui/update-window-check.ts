@@ -5,6 +5,15 @@ import appVersion from '../src/lib/app-version';
 import { withDriver, type Element } from './driver';
 
 async function checkUpdatePopover(): Promise<void> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.TAU_GPUI_RUNTIME;
+  delete env.TAU_GPUI_SCENARIO;
+  delete env.TAU_GPUI_UPDATE_PROBE;
+  let labelWidth: number;
+  await withDriver(env, async ({ run, expect }) => {
+    await expect('id:app-version role:label', { label: `v${appVersion}` });
+    labelWidth = (await run('find id:app-version'))[0]!.bounds.width;
+  });
   let footer: Element['bounds'] | undefined;
   for (const [phase, title, action, progress] of [
     ['ready', 'Update ready', 'Restart'],
@@ -14,13 +23,8 @@ async function checkUpdatePopover(): Promise<void> {
     ['verifying', 'Verifying update', null, 'Verifying update'],
     ['failed', 'Update failed', 'Retry'],
   ] as const) {
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      TAU_GPUI_UPDATE_PROBE: phase,
-    };
-    delete env.TAU_GPUI_RUNTIME;
-    delete env.TAU_GPUI_SCENARIO;
-    await withDriver(env, async ({ run, expect }) => {
+    const probe = { ...env, TAU_GPUI_UPDATE_PROBE: phase };
+    await withDriver(probe, async ({ run, expect }) => {
       const bounds = async (id: string): Promise<Element['bounds']> =>
         (await run(`find id:${id}`))[0]!.bounds;
       await expect('id:composer', { focused: true });
@@ -31,6 +35,11 @@ async function checkUpdatePopover(): Promise<void> {
         progress || phase === 'ready' ? { label: title } : null,
       );
       const trigger = await bounds('app-version');
+      assert.equal(
+        trigger.width,
+        labelWidth,
+        'No extra space for the update dot',
+      );
       footer ??= trigger;
       assert.deepEqual(trigger, footer);
       const settings = await bounds('settings');
