@@ -140,6 +140,20 @@ async function main(): Promise<void> {
       await withDriver(profile.env, async (driver) => {
         await driver.expect('id:session-title', { label: workspace });
         await driver.expect('id:composer', { value: '', focused: true });
+        stage = 'attach files precedes the model selector';
+        await driver.expect('id:attach-files', { disabled: null });
+        const [composer] = await driver.run('find id:composer');
+        const [attach] = await driver.run('find id:attach-files');
+        const [model] = await driver.run('find id:model');
+        assert.equal(attach!.bounds.x, composer!.bounds.x);
+        assert.equal(
+          model!.bounds.x,
+          attach!.bounds.x + attach!.bounds.width + 2,
+        );
+        await driver.run('key tab');
+        await driver.expect('id:attach-files', { focused: true });
+        await driver.run('key tab');
+        await driver.expect('id:model', { focused: true });
       });
       profile.env.TAU_GPUI_RESUME = '1';
       const registry = record(
