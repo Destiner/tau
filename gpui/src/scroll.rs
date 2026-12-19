@@ -410,7 +410,7 @@ impl Tau {
                 div()
                     .absolute()
                     .bottom(px(12.))
-                    .right(px(20.))
+                    .left(px(20.))
                     .block_mouse_except_scroll()
                     .child(self.hints.button(
                         button,
