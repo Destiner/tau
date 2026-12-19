@@ -5,54 +5,6 @@ use gpui_kit::{
 
 use crate::{Tau, spinner::Spinner, theme::Theme};
 
-const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-
-impl Tau {
-    pub(super) fn version_label(
-        &self,
-        theme: Theme,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
-        #[cfg(feature = "app")]
-        if self.updates.can_check() && self.settings_available() {
-            use crate::{
-                theme::{Size, Tone},
-                tooltip::Hint,
-            };
-            let hint = Hint::new("Check for Updates");
-            let button = theme
-                .action("app-version", VERSION, Tone::Ghost, Size::Sm, false)
-                .accessibility_label(concat!(
-                    "Tau ",
-                    env!("CARGO_PKG_VERSION"),
-                    ", Check for Updates"
-                ));
-            return self
-                .hints
-                .button(button, "app-version", hint, _window, _cx)
-                .on_click(_cx.listener(|this, _, _, cx| {
-                    // A download may have finished since render. This control never restarts Tau.
-                    if this.updates.can_check() && this.settings_available() {
-                        this.check_updates(true, cx);
-                    }
-                }))
-                .into_any_element();
-        }
-        div()
-            .id("app-version")
-            .test_support()
-            .role(Role::Label)
-            .aria_label(VERSION)
-            .px(px(8.))
-            .line_height(px(22.))
-            .text_size(px(10.))
-            .text_color(rgb(theme.muted))
-            .child(VERSION)
-            .into_any_element()
-    }
-}
-
 impl Render for Tau {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_window(window, cx);
@@ -63,6 +15,9 @@ impl Render for Tau {
         self.prepare_project_drag(window);
         self.sync_diagrams(theme, window, cx);
         self.hints.begin(window, cx);
+        if !self.update_available() {
+            self.update_ui.open = false;
+        }
         let mut root = div()
             .track_focus(&self.root_focus)
             .relative()
@@ -132,10 +87,6 @@ impl Render for Tau {
                                 .child("No projects yet"),
                         ),
                 );
-            #[cfg(feature = "app")]
-            if let Some(status) = self.update_button(theme, window, cx) {
-                root = root.child(div().flex().justify_center().pb(px(12.)).child(status));
-            }
         } else {
             root = root.child(self.sidebar(theme, window, cx));
             if self.view.owner.is_empty() {

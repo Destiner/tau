@@ -16,6 +16,7 @@ import checkOptions from './options-check';
 import checkPolish from './polish-check';
 import checkSelection from './selection-check';
 import checkTables from './table-check';
+import checkUpdatePopover from './update-window-check';
 import checkWorkflows from './workflow-check';
 
 async function focusWithTab(
@@ -716,6 +717,7 @@ await withWindow('saved-session-steering-boundary', async ({ run, expect }) => {
   await expect('id:activity-details', null);
 });
 
+await checkUpdatePopover();
 await checkWorkflows(withWindow);
 await checkPolish(withWindow);
 await checkOptions(withWindow);

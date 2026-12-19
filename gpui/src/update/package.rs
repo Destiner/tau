@@ -69,17 +69,61 @@ fn verify(bytes: &[u8], signature: &str, key: &PublicKey) -> Result<()> {
     Ok(key.verify(bytes, &signature, false)?)
 }
 
-fn fetch(client: &Client, url: &str, limit: u64, seconds: u64) -> Result<Vec<u8>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Progress {
+    Downloading(Option<u8>),
+    Verifying,
+}
+
+fn read_download(
+    reader: impl Read,
+    size: Option<u64>,
+    limit: u64,
+    mut progress: impl FnMut(Progress),
+) -> Result<Vec<u8>> {
+    ensure!(size.unwrap_or(0) <= limit);
+    let size = size.filter(|&size| size > 0);
+    let mut last = size.map(|_| 0);
+    progress(Progress::Downloading(last));
+    let mut reader = reader.take(limit + 1);
+    let mut data = Vec::new();
+    let mut chunk = [0; 16 * 1024];
+    loop {
+        let count = match reader.read(&mut chunk) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if count == 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..count]);
+        ensure!(data.len() as u64 <= limit);
+        if let Some(size) = size {
+            let percent = ((data.len() as u128 * 100 / u128::from(size)).min(100)) as u8;
+            if last != Some(percent) {
+                last = Some(percent);
+                progress(Progress::Downloading(last));
+            }
+        }
+    }
+    ensure!(!data.is_empty());
+    Ok(data)
+}
+
+fn fetch(
+    client: &Client,
+    url: &str,
+    limit: u64,
+    seconds: u64,
+    progress: impl FnMut(Progress),
+) -> Result<Vec<u8>> {
     let response = client
         .get(url)
         .timeout(Duration::from_secs(seconds))
         .send()?
         .error_for_status()?;
-    ensure!(response.content_length().unwrap_or(0) <= limit);
-    let mut data = Vec::new();
-    response.take(limit + 1).read_to_end(&mut data)?;
-    ensure!(!data.is_empty() && data.len() as u64 <= limit);
-    Ok(data)
+    let size = response.content_length();
+    read_download(response, size, limit, progress)
 }
 
 pub(super) fn installed() -> Option<PathBuf> {
@@ -114,7 +158,7 @@ pub(crate) struct Ready {
     key: PublicKey,
 }
 
-pub(super) fn check(app: PathBuf) -> Result<Option<Ready>> {
+pub(super) fn check(app: PathBuf, mut progress: impl FnMut(Progress)) -> Result<Option<Ready>> {
     let key = public_key(
         &fs::read_to_string(app.join("Contents/Resources/updater.pub"))?,
         PIN,
@@ -134,13 +178,14 @@ pub(super) fn check(app: PathBuf) -> Result<Option<Ready>> {
         }))
         .build()?;
     let Some((version, asset)) = newer(
-        &fetch(&client, FEED, 64 * 1024, 20)?,
+        &fetch(&client, FEED, 64 * 1024, 20, |_| {})?,
         env!("CARGO_PKG_VERSION"),
     )?
     else {
         return Ok(None);
     };
-    let data = fetch(&client, &asset.url, MAX_DOWNLOAD, 600)?;
+    let data = fetch(&client, &asset.url, MAX_DOWNLOAD, 600, &mut progress)?;
+    progress(Progress::Verifying);
     verify(&data, &asset.signature, &key)?;
     // A valid signature alone does not bind the version advertised by the feed.
     // Reject a replay or damaged bundle before offering to interrupt a session.
