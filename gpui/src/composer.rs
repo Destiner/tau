@@ -431,7 +431,8 @@ impl Tau {
             .items_center()
             .gap(px(2.))
             .h(px(22.))
-            .flex_shrink_0();
+            .flex_shrink_0()
+            .children(self.attach_button(theme, window, cx));
         for (id, label, picker, options, width) in [
             ("model", &view.model, Picker::Models, &view.models, 210.),
             ("effort", &view.effort, Picker::Efforts, &view.efforts, 110.),
@@ -490,9 +491,6 @@ impl Tau {
                 )
             },
         ));
-        if let Some(button) = self.attach_button(theme, window, cx) {
-            toolbar = toolbar.child(button);
-        }
         if !view.streaming
             || !self.editor.read(cx).value().trim().is_empty()
             || !view.attachments.files.is_empty()
