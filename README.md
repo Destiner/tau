@@ -2,7 +2,7 @@
 
 A minimal, focused interface for [Pi](https://pi.dev). The Mac desktop app uses GPUI.
 
-[Download](https://github.com/Destiner/tau/releases/download/v0.5.0/tau-0.5.0-apple-silicon.dmg) · macOS (Apple Silicon) · v0.5.0 (GPUI)
+[Download](https://github.com/Destiner/tau/releases/download/v0.5.1/tau-0.5.1-apple-silicon.dmg) · macOS (Apple Silicon) · v0.5.1 (GPUI)
 
 For the GPUI build, see [Build for Mac](gpui/mac/README.md). Quit all other copies of Tau before opening it. Projects and sessions are shared, but unsent drafts do not transfer between Tauri and GPUI.
 
@@ -17,8 +17,7 @@ For the GPUI build, see [Build for Mac](gpui/mac/README.md). Quit all other copi
 - Mermaid diagram rendering
 - Steering
 - Command palette and session search
-
-The development build supports [attachments and local file previews](gpui/mac/README.md#attachments-and-previews). These are not included in v0.5.0.
+- [Attachments and local file previews](gpui/mac/README.md#attachments-and-previews)
 
 ## Development
 
