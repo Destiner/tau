@@ -1,6 +1,6 @@
 use gpui_kit::{
-    AnyElement, Context, FontWeight, HighlightStyle, ImageSource, Overflow, StyleRefinement,
-    Window,
+    AnyElement, Context, FontWeight, HighlightStyle, ImageCacheError, ImageSource, Overflow,
+    StyleRefinement, Window,
     base::text::{SelectionFormat, TextView, TextViewStyle},
     div,
     prelude::*,
@@ -18,18 +18,9 @@ mod table;
 pub use literal::{literal, styled as styled_literal};
 use selection::Selection;
 
-fn has_image(text: &str) -> bool {
-    text.contains("![") && (text.contains("](") || text.contains("][") || text.contains("]:"))
-}
-
 // Only a routing hint. Let Kit parse the whole document, including nested
 // blocks, reference definitions and incomplete fences during streaming.
 fn needs_markdown(text: &str) -> bool {
-    // Leave image references readable without requesting local or remote
-    // assets. Avoid mistaking ordinary Rust macros like vec![1] for images.
-    if has_image(text) {
-        return false;
-    }
     text.contains('`')
         || text.contains("~~")
         || text.contains("](")
@@ -248,12 +239,6 @@ pub fn thinking_text(
         });
     }
     let display = cache.read(cx).1.as_deref().unwrap_or(text);
-    if has_image(display) {
-        return div()
-            .text_size(theme.prose_size)
-            .child(rich_text(id, display, theme))
-            .into_any_element();
-    }
     markdown_view(id, display, false, theme, 6.)
         .line_height(px(18.))
         .into_any_element()
@@ -274,7 +259,14 @@ fn style_markdown(view: TextView, user: bool, theme: Theme, gap: f32) -> TextVie
         .selection_format(SelectionFormat::Plain)
         // Nested and streamed fallback code should not acquire a language header.
         .code_block_actions(|_, _, _| div())
-        .image_source(|_| ImageSource::Custom(std::sync::Arc::new(|_, _| None)))
+        // Fail locally so Kit shows the alt text. None means still loading.
+        .image_source(|_| {
+            ImageSource::Custom(std::sync::Arc::new(|_, _| {
+                Some(Err(ImageCacheError::Asset(
+                    "Embedded images disabled".into(),
+                )))
+            }))
+        })
         .link(|link, _| web_link(&link.url).then(|| link.clone()))
         .style(prose_style(theme, user).with_paragraph_gap(rems(gap / 16.)))
         .min_w_0()
@@ -547,7 +539,7 @@ mod tests {
             "a_b_c.rs\n\n42.1",
             "5 * 3",
             "λ\n\n🙂",
-            "![alt](https://example.org/image)",
+            "vec![1]",
         ] {
             assert!(!needs_markdown(text), "{text}");
         }
@@ -595,6 +587,10 @@ mod tests {
             "[web](https://example.org)",
             "Use `x`",
             "`vec![1]`",
+            "Implemented **B**.\n\n![Updated composer](sandbox:/mnt/data/composer.png)",
+            "**Before** ![alt](https://example.org/image) *after*",
+            "![alt][ref] and [docs][ref]\n\n[ref]: https://example.org",
+            "`vec![1]` and [docs](https://example.org)",
             "Before\n\n```rust\nfn main() {",
             "| a | b |\n| --- | --- |",
         ] {
@@ -616,10 +612,10 @@ mod tests {
     }
 
     #[test]
-    fn image_bearing_tables_remain_readable_without_loading_assets() {
+    fn image_bearing_tables_still_use_markdown() {
         let source = "| Image |\n| --- |\n| ![alt](https://example.invalid/image) |";
         assert!(structured(source));
-        assert!(!needs_markdown(source));
+        assert!(needs_markdown(source));
     }
 
     #[test]

@@ -144,6 +144,27 @@ export default async function checkSelection(
   });
 
   await withWindow('', async (driver) => {
+    const source =
+      'Implemented **B — 2px gap, no divider**.\n\n![Updated composer](sandbox:/mnt/data/composer.png)\n\nAll checks passed.';
+    await message(driver, source);
+    const [, reply] = await driver.run('find role:paragraph');
+    assert(reply && reply.label.includes(source));
+    const { x, y, width } = reply.bounds;
+    // Selection copies rendered text; Copy Message preserves the image source.
+    const firstLine = await copy(
+      driver,
+      [x + 12, y + 10],
+      [x + width - 12, y + 10],
+    );
+    assert(firstLine.endsWith('Implemented B — 2px gap, no divider.'));
+    await driver.run('move role:paragraph nth=1');
+    await driver.run('click id:copy-message nth=1');
+    await driver.run('click id:composer');
+    await driver.run('key secondary-v');
+    await driver.expect('id:composer', { value: reply.label });
+  });
+
+  await withWindow('', async (driver) => {
     const phrase = 'Wrapped lines must stay selected, including café and λ. ';
     const source = phrase.repeat(3).trimEnd() + '\n\nEnd of message.';
     const { x, y, width, height } = await message(driver, source);
