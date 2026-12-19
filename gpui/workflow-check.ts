@@ -15,7 +15,7 @@ async function dragTranscript(
   await expect('id:jump-to-latest');
   const [jump] = await run('find id:jump-to-latest');
   const button = jump!.bounds;
-  assert.equal(x + width - button.x - button.width, 20);
+  assert.equal(button.x - x, 20);
   assert.equal(y + height - button.y - button.height, 12);
   await expect('role:paragraph label:"History prompt 0"');
   const center = `${button.x + button.width / 2} ${button.y + button.height / 2}`;
