@@ -192,7 +192,6 @@ impl Tau {
             .disabled(!self.update_available())
             .h(px(23.))
             .px(px(6.))
-            .gap(px(6.))
             .font_family(MONO)
             .text_size(px(10.))
             .line_height(px(12.5))
@@ -203,16 +202,21 @@ impl Tau {
                 b.bg(rgba(theme.hover)).text_color(rgb(theme.text))
             })
             .child(VERSION)
-            .child(div().size(px(5.)).children(indicator.map(|color| {
-                div()
-                    .id("update-indicator")
-                    .size_full()
-                    .rounded_full()
-                    .bg(rgb(color))
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label(phase.copy().0)
-            })));
+            .when_some(indicator, |b, color| {
+                b.child(
+                    div()
+                        .id("update-indicator")
+                        .absolute()
+                        .top(px(2.))
+                        .right(px(2.))
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(rgb(color))
+                        .test_support()
+                        .role(Role::Status)
+                        .aria_label(phase.copy().0),
+                )
+            });
         if !open {
             trigger = self.hints.attach(
                 trigger,
