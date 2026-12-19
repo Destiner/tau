@@ -90,6 +90,7 @@ interface PiState {
 type PiMessage =
   | { role: 'user'; content: string }
   | { role: 'compactionSummary'; summary: string }
+  | { role: 'bashExecution'; command: string; output: string; exitCode: number }
   | {
       role: 'assistant';
       content: readonly { type: 'text'; text: string }[];

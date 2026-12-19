@@ -75,6 +75,41 @@ const savedSessionLongHistory = definePiScenario({
   steps: historySteps(historyMessages(60)),
 });
 
+const detailLines = Array.from({ length: 90 }, (_, i) => `Detail line ${i}`);
+const activityScrollScenarios = (['tool', 'skill'] as const).map((kind) =>
+  definePiScenario({
+    metadata: {
+      name: `saved-session-${kind}-scroll`,
+      purpose: `Scroll expanded ${kind} details inside a scrollable transcript.`,
+      qualityRule: 'Transcript visual stability',
+      schemaVersion: 1,
+    },
+    runtimes: [{ key: runtime, generation: 2 }],
+    steps: historySteps([
+      ...historyMessages(kind === 'tool' ? 12 : 60),
+      kind === 'tool'
+        ? {
+            role: 'bashExecution',
+            command: 'list',
+            output: detailLines.join('\n'),
+            exitCode: 0,
+          }
+        : {
+            role: 'user',
+            content: [
+              '<skill name="review" location="/fixture/SKILL.md">',
+              '| File | Description |',
+              '| --- | --- |',
+              `| Main | ${'Wide column '.repeat(20)} |`,
+              '',
+              detailLines.join('\n\n'),
+              '</skill>',
+            ].join('\n'),
+          },
+    ]),
+  }),
+);
+
 const savedSessionCompactedHistory = definePiScenario({
   metadata: {
     name: 'saved-session-compacted-history',
@@ -129,6 +164,7 @@ const savedSessionCompactedHistory = definePiScenario({
 });
 
 export {
+  activityScrollScenarios,
   savedSessionCompactedHistory,
   savedSessionHistory,
   savedSessionLongHistory,

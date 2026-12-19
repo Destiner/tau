@@ -42,6 +42,7 @@ import {
   savedSessionExtensionInputNavigation,
 } from './saved-session-extension-text-prompt-navigation';
 import {
+  activityScrollScenarios,
   savedSessionCompactedHistory,
   savedSessionHistory,
   savedSessionLongHistory,
@@ -237,6 +238,7 @@ const scenarios = [
   savedSessionDelayedHydration,
   savedSessionCompaction,
   savedSessionCompactedHistory,
+  ...activityScrollScenarios,
   savedSessionCompactionNotifications,
   savedSessionNoticeBoundaries,
   ...compactionQueueScenarios,

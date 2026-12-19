@@ -1,9 +1,9 @@
 use std::{cell::Cell, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    Animation, AnimationExt, ClipboardItem, Context, Div, FontWeight, ListState, Pixels, Role,
-    Task, TestSupportExt, Window,
-    base::{Button, Easing},
+    Animation, AnimationExt, Axis, ClipboardItem, Context, Div, FontWeight, ListState, Pixels,
+    Role, ScrollHandle, Task, TestSupportExt, Window,
+    base::{Button, Easing, ScrollableMask},
     div, list,
     prelude::*,
     px, relative, rgb, rgba,
@@ -69,6 +69,8 @@ fn activity_details(
     prose_theme.prose_size = px(11.);
     prose_theme.text = theme.muted;
     let mut body = div()
+        .id("activity-content")
+        .test_support()
         .flex()
         .flex_col()
         .min_w_0()
@@ -133,6 +135,12 @@ fn activity_details(
                 .child(rich_text(id, &message.text, prose_theme)),
         );
     }
+    let scroll = window
+        .use_keyed_state(format!("activity-scroll-{id}"), cx, |_, _| {
+            ScrollHandle::new()
+        })
+        .read(cx)
+        .clone();
     div()
         .id("activity-details")
         .test_support()
@@ -144,12 +152,24 @@ fn activity_details(
         .pl(px(10.))
         .border_l_1()
         .border_color(theme.border)
-        .when(matches!(message.kind.as_str(), "tool" | "thinking"), |d| {
-            d.max_h(px(520.).min(window.viewport_size().height * 0.65))
-                .overflow_y_scroll()
-                .restrict_scroll_to_axis()
+        .relative()
+        .child(
+            div()
+                .id("activity-scroll")
+                .max_h(px(520.).min(window.viewport_size().height * 0.65))
+                .overflow_hidden()
+                .track_scroll(&scroll)
+                .child(body),
+        )
+        // Only hand a wheel event to the transcript if the details were already at the edge.
+        .child(ScrollableMask::new(Axis::Vertical, &scroll))
+        .on_scroll(|event, window, cx| {
+            // Unlike a div, a virtual list takes even the vertical drift of a sideways swipe.
+            let delta = event.delta.pixel_delta(window.line_height());
+            if delta.x.abs() > delta.y.abs() {
+                cx.stop_propagation();
+            }
         })
-        .child(body)
 }
 
 fn activity_summary(message: &Message) -> (&str, &str, bool) {

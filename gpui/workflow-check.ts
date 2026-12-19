@@ -238,6 +238,44 @@ export default async function checkWorkflows(
     },
   );
 
+  for (const kind of ['tool', 'skill']) {
+    await withWindow(
+      `saved-session-${kind}-scroll`,
+      async ({ run, expect }) => {
+        await expect('id:activity');
+        await run('click id:activity');
+        await expect('id:activity-details');
+        const bounds = async (id: string): Promise<Element['bounds']> =>
+          (await run(`find id:${id}`))[0]!.bounds;
+        const frame = await bounds('activity-details');
+        const max = (await bounds('activity-content')).height - frame.height;
+        assert(max > 100);
+        const scroll = async (
+          dy: number,
+          dx = 0,
+          inset = 180,
+        ): Promise<number[]> => {
+          const { x, y } = await bounds('activity-details');
+          await run(`scroll ${x + 90} ${y + inset} ${dx} ${dy}`);
+          const top = (await bounds('activity-details')).y;
+          return [top - frame.y, top - (await bounds('activity-content')).y];
+        };
+
+        // [transcript displacement, details offset]. Sideways swipes can have
+        // a small vertical component, both over the skill table and plain text.
+        assert.deepEqual(await scroll(12, -120, 45), [0, 0]);
+        assert.deepEqual(await scroll(12, -120), [0, 0]);
+        assert.deepEqual(await scroll(60), [60, 0]);
+        assert.deepEqual(await scroll(-85, 6), [60, 85]);
+        assert.deepEqual(await scroll(-max), [60, max]);
+        assert.deepEqual(await scroll(-40), [20, max]);
+        assert.deepEqual(await scroll(50), [20, max - 50]);
+        assert.deepEqual(await scroll(max), [20, 0]);
+        assert.deepEqual(await scroll(40), [60, 0]);
+      },
+    );
+  }
+
   await withWindow('saved-session-long-history', async (driver) => {
     await driver.expect('id:composer', { focused: true });
     await dragTranscript(driver, 59);
