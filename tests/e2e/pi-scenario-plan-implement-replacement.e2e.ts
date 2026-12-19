@@ -28,7 +28,20 @@ test('preserves and selects phases when a delayed probe discovers Implement', as
 
   await composer.fill('/mock-workflow');
   await page.getByRole('button', { name: 'Send Message' }).click();
-  // Let the first replacement probe fire, but not its retry while identity is held.
+  // Settlement arms the probe timers before sending this refresh, not at Send.
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.__TAU_PI_SCENARIO__
+          ?.timeline()
+          .some(
+            (entry) =>
+              entry.kind === 'request' &&
+              entry.capture === 'plan-settled-efforts',
+          ),
+      ),
+    )
+    .toBe(true);
   await page.clock.runFor(150);
   await waitForGate(page, hydrationGate);
   await expect(page.getByRole('heading', { name: planName })).toBeVisible();
