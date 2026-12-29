@@ -1,8 +1,5 @@
-import { nextTick, watch, type WatchStopHandle } from 'vue';
-
 import { invoke } from '../../lib/native-transport';
 import { hydrateTranscript } from '../../lib/pi/transcript';
-import { startActionMilestones } from '../../lib/telemetry';
 import {
   state,
   type ProjectSummary,
@@ -27,81 +24,8 @@ function invalidateLifecycle(): void {
   beginNavigation();
   lifecycle += 1;
 }
-let currentSelectionTracker: (() => void) | undefined;
-function cancelSelectionTracking(): void {
-  currentSelectionTracker?.();
-}
-
 function cancelSavedPreview(): void {
   void invoke('cancel_saved_transcript').catch(() => undefined);
-}
-
-function trackSelection(
-  controller: SessionController,
-  milestones: ReturnType<typeof startActionMilestones>,
-  projectPath: string,
-  sessionId: string,
-): void {
-  currentSelectionTracker?.();
-  let stop: WatchStopHandle = () => undefined;
-  let readable = false;
-  const current = (): boolean =>
-    state.activeControllerKey === controller.key &&
-    state.activeProjectPath === projectPath &&
-    state.activeSessionId === sessionId &&
-    !controller.disposed;
-  const cancel = (): void => {
-    stop();
-    milestones.cancel();
-    if (currentSelectionTracker === cancel) currentSelectionTracker = undefined;
-  };
-  currentSelectionTracker = cancel;
-  stop = watch(
-    () =>
-      [
-        controller.ready,
-        controller.savedContentLoaded,
-        controller.messagesLoaded,
-        controller.messages.length,
-      ] as const,
-    () => {
-      if (!current()) {
-        cancel();
-        return;
-      }
-      if (controller.ready) milestones.mark('ready');
-      if (
-        !readable &&
-        (controller.savedContentLoaded ||
-          controller.messagesLoaded ||
-          controller.messages.length > 0)
-      ) {
-        readable = true;
-        milestones.mark(
-          controller.messagesLoaded
-            ? 'readable_rpc'
-            : controller.savedContentLoaded
-              ? 'readable_saved'
-              : 'readable_memory',
-        );
-      }
-      if (controller.messagesLoaded) milestones.mark('hydrated');
-    },
-    { immediate: true, flush: 'sync' },
-  );
-  void nextTick(() => {
-    if (current()) milestones.afterRender();
-    else cancel();
-  });
-}
-
-function trackSelectionWrite(
-  write: Promise<boolean>,
-  milestones: ReturnType<typeof startActionMilestones>,
-): void {
-  void write.then((success) =>
-    milestones.mark(success ? 'persisted' : 'persistence_failed'),
-  );
 }
 
 interface SavedTranscript {
@@ -155,9 +79,6 @@ export {
   isCurrentNavigation,
   currentLifecycle,
   invalidateLifecycle,
-  cancelSelectionTracking,
   cancelSavedPreview,
-  trackSelection,
-  trackSelectionWrite,
   readSavedSession,
 };

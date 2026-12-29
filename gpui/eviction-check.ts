@@ -44,7 +44,7 @@ try {
     },
     async (profile) => {
       phase = 'seed';
-      const { env, sessions } = await seed(profile, 'gpui');
+      const { env, sessions } = await seed(profile);
       delete env.WAYLAND_DISPLAY;
       const directory = dirname(sessions[0]!);
       const registry = join(directory, '.tau-dev.json');

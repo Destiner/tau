@@ -134,7 +134,7 @@ jobs:
         run: |
           export TMPDIR="$(cd "$TMPDIR" && pwd -P)"
           TAU_UPDATE_FIXTURE="$RUNNER_TEMP/tau-update-test" cargo test --locked --release --features app
-          cargo test --manifest-path ../src-tauri/Cargo.toml --locked --release --no-default-features --features gpui-app --lib --target-dir target
+          cargo test --manifest-path ../native/Cargo.toml --locked --release --features gpui-app --lib --target-dir target
       - name: Archive the tested production bundle, not the preview or probe
         if: inputs.sign_commit != ''
         id: archive

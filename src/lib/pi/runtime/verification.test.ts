@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import sessionControllerFixture from '../../../../tests/support/session-controller';
@@ -8,17 +7,12 @@ import {
   type SessionController,
 } from '../../../composables/state';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
+import { rpcInvoke as invoke } from './invoke-fixture';
 
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 
 const mockInvoke = vi.mocked(invoke);
 
@@ -57,9 +51,9 @@ beforeEach(async () => {
   state.remoteDialogMode = 'add';
   state.remoteConnectionError = '';
   state.remoteConnecting = false;
-  const telemetry = await import('../../telemetry');
-  vi.mocked(telemetry.invokeTraced).mockReset();
-  vi.mocked(telemetry.invokeTraced).mockResolvedValue(undefined);
+  const transport = await import('./invoke-fixture');
+  vi.mocked(transport.commandInvoke).mockReset();
+  vi.mocked(transport.commandInvoke).mockResolvedValue(undefined);
 });
 describe('command-created session durability — verification', () => {
   function addEphemeral(
@@ -160,7 +154,7 @@ describe('command-created session durability — verification', () => {
   });
 
   it.each([false, true])(
-    'keeps a long command correlated across span expiry (replacement: %s)',
+    'keeps a long command correlated across request expiry (replacement: %s)',
     async (replacement) => {
       vi.useFakeTimers();
       try {
@@ -231,7 +225,7 @@ describe('command-created session durability — verification', () => {
     },
   );
 
-  it('retains active command ownership past the telemetry deadline, but rejects old generations', async () => {
+  it('retains active command ownership past the request deadline, but rejects old generations', async () => {
     vi.useFakeTimers();
     try {
       const { handleResponse, handleBridgeEvent, rpc } =
@@ -352,7 +346,7 @@ describe('command-created session durability — verification', () => {
   });
 
   it('retries verification after a failed settled message hydration', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, probeSessionReplacement, rpc } =
       await import('./index');
     const controller = makeController({
@@ -393,7 +387,7 @@ describe('command-created session durability — verification', () => {
     const retryRequestId = controller.materializationMessagesRequestId;
     expect(retryRequestId).not.toBe('');
 
-    vi.mocked(telemetry.invokeTraced).mockResolvedValueOnce({
+    vi.mocked(transport.commandInvoke).mockResolvedValueOnce({
       ...state.workspace,
       projects: [
         {
@@ -442,7 +436,7 @@ describe('command-created session durability — verification', () => {
     async (_label, failedMethod, failure) => {
       vi.useFakeTimers();
       try {
-        const telemetry = await import('../../telemetry');
+        const transport = await import('./invoke-fixture');
         const {
           handleResponse,
           handleRpc,
@@ -524,7 +518,7 @@ describe('command-created session durability — verification', () => {
         const retryMessagesRequestId =
           controller.materializationMessagesRequestId;
 
-        vi.mocked(telemetry.invokeTraced).mockResolvedValueOnce({
+        vi.mocked(transport.commandInvoke).mockResolvedValueOnce({
           ...state.workspace!,
           projects: [
             {
@@ -563,7 +557,7 @@ describe('command-created session durability — verification', () => {
         expect(state.ephemeralSessions).toEqual([]);
         expect(
           vi
-            .mocked(telemetry.invokeTraced)
+            .mocked(transport.commandInvoke)
             .mock.calls.some(
               ([command, args]) =>
                 command === 'register_session' &&
@@ -716,10 +710,10 @@ describe('command-created session durability — verification', () => {
         ]);
         expect(state.activeSessionId).toBe('another-session');
         expect(other.draft).toBe('Keep draft');
-        const telemetry = await import('../../telemetry');
+        const transport = await import('./invoke-fixture');
         expect(
           vi
-            .mocked(telemetry.invokeTraced)
+            .mocked(transport.commandInvoke)
             .mock.calls.some(
               ([name]) => name === 'stop_pi' || name === 'register_session',
             ),
@@ -794,7 +788,7 @@ describe('command-created session durability — verification', () => {
     async (connectionString, failure) => {
       vi.useFakeTimers();
       try {
-        const telemetry = await import('../../telemetry');
+        const transport = await import('./invoke-fixture');
         const {
           handleResponse,
           handleRpc,
@@ -842,7 +836,7 @@ describe('command-created session durability — verification', () => {
         }
         expect(
           vi
-            .mocked(telemetry.invokeTraced)
+            .mocked(transport.commandInvoke)
             .mock.calls.some(([command]) => command === 'stop_pi'),
         ).toBe(false);
         await handleRpc(controller, { type: 'agent_start' });
@@ -1024,7 +1018,7 @@ describe('command-created session durability — verification', () => {
         expect(controller.postSettlementHydration).toBe(true);
         expect(watchingMaterializationVerification(controller)).toBe(true);
         expect(feedbackMessage(controller)).not.toBe('');
-        await stopControllerProcess(controller, undefined, false);
+        await stopControllerProcess(controller, false);
       } finally {
         vi.useRealTimers();
       }
@@ -1125,7 +1119,7 @@ describe('command-created session durability — verification', () => {
       const sendsBeforeRelease = mockInvoke.mock.calls.filter(
         ([command]) => command === 'send_pi',
       ).length;
-      await stopControllerProcess(controller, undefined, false);
+      await stopControllerProcess(controller, false);
       await vi.runAllTimersAsync();
 
       expect(watchingMaterializationVerification(controller)).toBe(false);
@@ -1424,14 +1418,14 @@ describe('command-created session durability — verification', () => {
     });
     addEphemeral(controller);
 
-    await stopControllerProcess(controller, undefined, false);
+    await stopControllerProcess(controller, false);
 
     expect(state.ephemeralSessions).toEqual([]);
     expect(state.controllers).toEqual([]);
   });
 
   it('keeps an empty workflow successor while materialization is pending', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { removeEmptyActivePhantom } = await import('./index');
     const controller = makeController({
       sessionId: 'implementation-session',
@@ -1452,7 +1446,7 @@ describe('command-created session durability — verification', () => {
     expect(controller.disposed).toBe(false);
     expect(
       vi
-        .mocked(telemetry.invokeTraced)
+        .mocked(transport.commandInvoke)
         .mock.calls.some(([command]) => command === 'stop_pi'),
     ).toBe(false);
   });

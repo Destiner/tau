@@ -55,7 +55,7 @@ try {
   await writeFile(
     helper,
     await readFile(
-      new URL('../src-tauri/pi-extensions/tau-reload.ts', import.meta.url),
+      new URL('../native/pi-extensions/tau-reload.ts', import.meta.url),
     ),
   );
   const probe = join(root, 'probe.ts');

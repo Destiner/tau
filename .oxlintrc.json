@@ -6,16 +6,13 @@
   },
   "env": {
     "builtin": true,
-    "browser": true
+    "node": true
   },
   "ignorePatterns": [
     ".worktrees/**",
-    "dist/**",
-    "src-tauri/**",
+    "native/**",
     "gpui/target/**",
-    "test-results/**",
-    "**/node_modules/**",
-    "**/*.vue"
+    "**/node_modules/**"
   ],
   "rules": {
     "constructor-super": "error",
@@ -142,10 +139,6 @@
       "error",
       {
         "devDependencies": [
-          "eslint.config.js",
-          "vite.config.ts",
-          "vite.e2e.config.ts",
-          "playwright.config.ts",
           "**/*.test.ts",
           "tests/**/*.ts",
           "scripts/**/*.ts",

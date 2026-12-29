@@ -18,7 +18,14 @@ function fail(message: string): never {
 }
 
 function validateStartup(): void {
-  if (
+  if (process.env.TAU_PI_TEST_EXPECT_GPUI === '1') {
+    if (
+      process.env.TAU_GPUI_RUNTIME !== 'app' ||
+      process.env.TAU_GPUI_NATIVE_PARENT !== String(process.ppid)
+    ) {
+      fail('missing GPUI environment.');
+    }
+  } else if (
     process.env.TAU_GPUI_RUNTIME === 'app' ||
     process.env.TAU_GPUI_NATIVE_PARENT !== undefined
   ) {
@@ -40,7 +47,7 @@ function validateStartup(): void {
       !lstatSync(extension).isFile() ||
       readFileSync(extension, 'utf8') !==
         readFileSync(
-          new URL('../src-tauri/pi-extensions/tau-reload.ts', import.meta.url),
+          new URL('../native/pi-extensions/tau-reload.ts', import.meta.url),
           'utf8',
         )
     ) {

@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn fit_has_vue_margin_and_enlargement_cap() {
+    fn fit_has_margin_and_enlargement_cap() {
         let camera = Camera::fit(size(1000., 500.), size(1100., 740.));
         near(camera.scale, 1.004);
         near(camera.tx, 48.);

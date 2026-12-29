@@ -1,7 +1,8 @@
-import { computed, ref, watch, watchEffect } from 'vue';
+import { computed, ref } from '@vue/reactivity';
 
 import { state } from '../src/composables/state';
 import type { NativeTransport } from '../src/lib/native-transport';
+import { watch, watchEffect } from '../src/lib/observation';
 import type { PiBridgeEvent } from '../src/lib/pi/bridge';
 
 import recoverAttachments from './attachment-recovery';

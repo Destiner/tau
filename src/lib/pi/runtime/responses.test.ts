@@ -6,11 +6,10 @@ import {
   state,
   type SessionController,
 } from '../../../composables/state';
-import { startRpcSpan } from '../../telemetry';
-import { abandonPendingRpcSpans } from '../rpc-bookkeeping';
 
 import { handleRpc } from './events';
 import { appendStream } from './history';
+import { rpcInvoke } from './invoke-fixture';
 import {
   clearSessionReplacementWatch,
   registerConnectedSession,
@@ -19,16 +18,10 @@ import {
 import { appendOptimisticPrompt } from './prompts';
 import handleResponse from './responses';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 vi.mock('./lifecycle', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./lifecycle')>()),
   registerConnectedSession: vi.fn(async () => undefined),
@@ -105,11 +98,6 @@ beforeEach(() => {
 afterEach(() => {
   for (const controller of controllers.splice(0)) {
     clearSessionReplacementWatch(controller);
-    abandonPendingRpcSpans(
-      controller.runtimeId,
-      controller.generation,
-      'abandoned_replacement',
-    );
   }
   vi.clearAllTimers();
   vi.useRealTimers();
@@ -292,9 +280,18 @@ describe('same-owner hydration during a newer unfinished message', () => {
     const id = delayedMessages
       ? messagesId
       : vi
-          .mocked(startRpcSpan)
-          .mock.calls.filter(([method]) => method === 'get_messages')
-          .at(-1)?.[1];
+          .mocked(rpcInvoke)
+          .mock.calls.filter(
+            ([command, args]) =>
+              command === 'send_pi' &&
+              (args?.request as Record<string, unknown>)?.type ===
+                'get_messages',
+          )
+          .map(
+            ([, args]) =>
+              (args?.request as Record<string, unknown> | undefined)?.id,
+          )
+          .at(-1);
     expect(id).toBeTruthy();
     await handleResponse(controller, {
       id,

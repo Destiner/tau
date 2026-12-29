@@ -67,7 +67,7 @@ beforeEach(() => {
   };
   state.controllers = [];
   state.ephemeralSessions = [];
-  vi.spyOn(storage, 'enableAttachmentDraftStore').mockReturnValue({
+  vi.spyOn(storage, 'getAttachmentDraftStore').mockReturnValue({
     restore,
     adopt,
   } as unknown as storage.AttachmentDraftStore);

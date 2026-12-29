@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 
-import { computed, reactive, shallowRef } from 'vue';
+import { computed, reactive, shallowRef } from '@vue/reactivity';
 
 import type useTau from '../src/composables/useTau';
 import {

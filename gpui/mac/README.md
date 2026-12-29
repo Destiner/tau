@@ -1,6 +1,6 @@
 # Tau GPUI for Mac
 
-**Tau.app** is the GPUI desktop build. **Tau GPUI.app** is a separately installable preview. Both use your installed Pi and the same projects, sessions and Tau metadata at normal production paths. **Your work, credentials and settings changes are real.** Pi launches as it does in Tau, including project trust, extensions, credentials, settings writes and SSH. This is not a sandbox or a promise of full parity.
+**Tau.app** is the GPUI desktop build. **Tau GPUI.app** is a separately installable preview. Both use your installed Pi and the same projects, sessions and Tau metadata at normal production paths. **Your work, credentials and settings changes are real.** Pi launches as it does in Tau, including project trust, extensions, credentials, settings writes and SSH. This is not a sandbox.
 
 **Never run two copies of Tau at the same time, or open the same Pi session elsewhere.** GPUI checks for both app identities at startup, but cannot prevent another app or terminal from opening a session later.
 
@@ -64,12 +64,12 @@ Choose **Attach Files** (the **+** button or **⌘⇧C**) or drop files onto the
 
 Select a file link in an assistant reply to preview text or PNG files inside the active local project. Tau does not follow symlinks or load remote project files. Some private or shared-writable paths are unavailable.
 
-Text and attachment recovery data and sidebar width live in `~/Library/Application Support/tau/gpui`. Drafts are not transferred between Vue and GPUI. Save important unsent work before switching apps. After a crash, check history and recovered attachments and text before resending; uncertain work is not automatically replayed.
+Text and attachment recovery data and sidebar width live in `~/Library/Application Support/tau/gpui`. Legacy app drafts are not imported. Save important unsent work before upgrading. After a crash, check history and recovered attachments and text before resending; uncertain work is not automatically replayed.
 
-To return to Tauri, quit the GPUI app first, then open your previous Tau installation. No data conversion or restore is required. Preserve your work and older trial data; removing the app does not require deleting profiles or signing out of Pi.
+Preserve your work and older app data; removing the app does not require deleting profiles or signing out of Pi. Replacing an executable does not roll back project, session, trust or settings changes.
 
 ## Verification
 
 The [Mac workflow](../../.github/workflows/gpui-mac.yml) compiles a test-only probe and uses a disposable `HOME` with Tau's normal metadata layout, genuine Pi with a loopback provider (including attachment transfer, draft recovery and local link preview), a Mac window probe, and Launch Services startup of the installed bundle. Tests must not use real accounts, profiles or external services. Check the workflow for the result at your revision.
 
-See the [parity inventory](../PARITY.md#m6-verification-boundary) for historical evidence and limits. Automated probes do not verify paid providers, physical keyboard/IME, trackpad, accessibility, Retina rendering or long-term stability. For feedback, give the revision, macOS version, action and expected/actual behavior; do not attach credentials, profiles or raw conversations.
+Automated probes do not verify paid providers, physical keyboard/IME, trackpad, accessibility, Retina rendering or long-term stability. For feedback, give the revision, macOS version, action and expected/actual behavior; do not attach credentials, profiles or raw conversations.

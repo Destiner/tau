@@ -19,8 +19,8 @@ import { dirname, isAbsolute, join } from 'node:path';
 
 import { afterAll, describe, expect, it, vi, type Mock } from 'vitest';
 
+import register from '../native/pi-extensions/tau-reload';
 import { parseAttachmentReferences } from '../src/lib/attachment-references';
-import register from '../src-tauri/pi-extensions/tau-reload';
 
 type API = Parameters<typeof register>[0];
 type Command = Parameters<API['registerCommand']>[1];

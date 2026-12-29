@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { computed } from 'vue';
+import { computed } from '@vue/reactivity';
 
 import { state, type SshDestination } from '../src/composables/state';
 

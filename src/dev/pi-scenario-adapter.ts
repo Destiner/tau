@@ -1,8 +1,3 @@
-import type { InvokeArgs } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
-import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
-import { nextTick } from 'vue';
-
 import {
   PiScenarioEngine,
   type PiScenarioGateState,
@@ -16,19 +11,10 @@ import {
 } from '../../tests/support/pi-scenario/attachment-transfer';
 import {
   findPiScenario,
+  nativeProfile,
   piScenarioCatalogue,
 } from '../../tests/support/pi-scenario/catalogue';
 import { extensionSuccessCases } from '../../tests/support/pi-scenario/extension-success';
-import {
-  iosRemoteChild,
-  iosRemoteHome,
-  iosRemoteProjectName,
-  iosRemoteRoot,
-  iosSshOtherDestination,
-  iosSshOtherFingerprint,
-  iosSshSavedSetup,
-  newRemoteSession,
-} from '../../tests/support/pi-scenario/ios-remote-project';
 import {
   manualRemoteConnection,
   manualRemoteDirectory,
@@ -39,15 +25,12 @@ import {
   targetRemoteDirectory,
 } from '../../tests/support/pi-scenario/project-opening';
 import {
-  state,
-  type RemoteDirectoryListing,
   type SshDestination,
   type WorkspaceSnapshot,
 } from '../composables/state';
-import isIosTarget from '../lib/native-target';
+import type { InvokeArgs, NativeTransport } from '../lib/native-transport';
+import { afterChanges } from '../lib/observation';
 import type { PiBridgeEvent } from '../lib/pi/bridge';
-
-import { createCloudCommandHandler } from './cloud-fixture';
 
 interface ScenarioVerification {
   ok: boolean;
@@ -55,12 +38,10 @@ interface ScenarioVerification {
   timeline: readonly PiScenarioTimelineEntry[];
 }
 
-interface BrowserPiScenarioApi {
+interface PiScenarioApi {
   scenario(): PiScenarioMetadata;
   verify(): ScenarioVerification;
   timeline(): readonly PiScenarioTimelineEntry[];
-  nativeInvocationCount(command: string): number;
-  hasRegisteredSession(sessionId: string): boolean;
   gates(): readonly PiScenarioGateState[];
   waitForGate(name: string): Promise<void>;
   releaseGate(name: string): Promise<void>;
@@ -104,12 +85,6 @@ interface NativeSessionIdentity {
   path: string;
   name: string;
   adopted?: boolean;
-}
-
-declare global {
-  interface Window {
-    __TAU_PI_SCENARIO__?: BrowserPiScenarioApi;
-  }
 }
 
 const PROJECT_PATH = '/fixture/tau-project';
@@ -177,13 +152,6 @@ const ARCHIVED_SESSION = {
   path: `${PROJECT_PATH}/session-archived.jsonl`,
   name: 'Older archived work',
 };
-const iosSshPublicKey =
-  'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const iosRemoteSession = {
-  id: newRemoteSession.sessionId,
-  path: newRemoteSession.sessionFile,
-  name: newRemoteSession.sessionName,
-};
 
 const REQUIRED_NATIVE_COUNTS = {
   'extension-success': {
@@ -212,12 +180,8 @@ const REQUIRED_NATIVE_COUNTS = {
   },
   'empty-workspace': {
     load_workspace: 1,
-    'plugin:dialog|open': isIosTarget ? 0 : 1,
   },
   'project-opening': {
-    load_workspace: 1,
-  },
-  'ios-remote-project': {
     load_workspace: 1,
   },
   'saved-session-bootstrap': {
@@ -472,7 +436,7 @@ const REQUIRED_NATIVE_COUNTS = {
   },
   'archived-sessions-review': {
     load_workspace: 1,
-    [isIosTarget ? 'read_remote_model_scope' : 'read_model_scope']: 2,
+    read_model_scope: 2,
     register_session: 2,
     set_active_session: 3,
     unarchive_session: 1,
@@ -539,20 +503,18 @@ const initialWorkspace: WorkspaceSnapshot = {
   ],
 };
 
-function scenarioWorkspace(scenarioName: string): WorkspaceSnapshot {
+function scenarioWorkspace(
+  scenarioName: string,
+  projectOpeningMode: 'local' | 'remote',
+): WorkspaceSnapshot {
   const workspace = structuredClone(initialWorkspace);
-  if (
-    scenarioName === 'empty-workspace' ||
-    scenarioName === 'ios-remote-project'
-  ) {
-    if (isIosTarget || scenarioName === 'ios-remote-project')
-      workspace.piPath = null;
+  if (scenarioName === 'empty-workspace') {
     workspace.activeProjectPath = '';
     workspace.projects = [];
     return workspace;
   }
   if (scenarioName === 'project-opening') {
-    const remote = projectOpeningMode() === 'remote';
+    const remote = projectOpeningMode === 'remote';
     workspace.projects.push({
       path: TARGET_PROJECT_PATH,
       name: 'Target fixture',
@@ -652,11 +614,6 @@ function scenarioWorkspace(scenarioName: string): WorkspaceSnapshot {
   }
   if (scenarioName === 'archived-sessions-review') {
     const project = workspace.projects[0];
-    if (isIosTarget && project) {
-      project.connectionString = REMOTE_CONNECTION;
-      project.workingDirectory = REMOTE_WORKING_DIRECTORY;
-      workspace.piPath = null;
-    }
 
     for (let index = 0; index < 60; index++) {
       project?.sessions.push({
@@ -685,14 +642,6 @@ function scenarioWorkspace(scenarioName: string): WorkspaceSnapshot {
     });
   }
   return workspace;
-}
-
-function projectOpeningMode(): 'local' | 'remote' {
-  const mode = new URLSearchParams(globalThis.location.search).get(
-    'project-opening',
-  );
-  if (mode === 'local' || mode === 'remote') return mode;
-  throw new Error('Project opening fixture requires a local or remote mode.');
 }
 
 function projectOpeningTarget(
@@ -731,73 +680,24 @@ function targetConnection(
   return connectionString;
 }
 
-function iosRemoteListing(
-  workingDirectory: string,
-  connectionString = iosSshSavedSetup.connectionString,
-): RemoteDirectoryListing {
-  return {
-    connectionString,
-    host: 'build.example',
-    workingDirectory,
-    directories:
-      workingDirectory === iosRemoteHome
-        ? [{ name: iosRemoteProjectName, path: iosRemoteRoot }]
-        : workingDirectory === iosRemoteRoot
-          ? [{ name: 'src', path: iosRemoteChild }]
-          : [],
-  };
-}
-
-function requireIosRemoteConnection(
-  args: Record<string, unknown>,
-  command: string,
-): void {
-  requireEqual(
-    requiredString(args, 'connectionString', command),
-    iosSshSavedSetup.connectionString,
-    `${command}.connectionString`,
-  );
-}
-
-function iosRemoteRegistration(
-  id: unknown,
-  registeredIds: Set<string>,
-): NativeSessionIdentity {
-  if (id === MAIN_SESSION.id) return MAIN_SESSION;
-  if (id === BACKUP_SESSION.id) return BACKUP_SESSION;
-  if (id === iosRemoteSession.id)
-    return {
-      ...iosRemoteSession,
-      adopted: !registeredIds.has(iosRemoteSession.id),
-    };
-  throw new Error('The iOS flow registered an unexpected session.');
-}
-
-function installPiScenarioAdapter(scenarioName: string): void {
-  const cloudCommand = createCloudCommandHandler(true);
-  const scenario = findPiScenario(scenarioName);
-  const search = new URLSearchParams(globalThis.location.search);
-  const ownershipDelay = Number(search.get('ownership-delay') ?? 0);
-  const recentSshFixture = search.get('recent-ssh');
+function createPiScenarioTransport(name: string): {
+  transport: NativeTransport;
+  scenario: PiScenarioApi;
+} {
+  const listeners = new Set<(event: PiBridgeEvent) => void>();
+  async function emitEvent(event: PiBridgeEvent): Promise<void> {
+    for (const handler of listeners) handler(event);
+  }
+  const scenario = findPiScenario(name);
+  const scenarioName = nativeProfile(name);
   if (!scenario) {
     throw new Error(
-      `Unknown browser Pi scenario ${JSON.stringify(scenarioName)}. Available: ${piScenarioCatalogue()
+      `Unknown Pi scenario ${JSON.stringify(scenarioName)}. Available: ${piScenarioCatalogue()
         .map(({ name }) => name)
         .join(', ')}.`,
     );
   }
 
-  const iosRemoteFlow = scenarioName === 'ios-remote-project';
-  const iosSshSetupMode = search.get('ios-ssh-setup');
-  const iosSshFailure = search.get('ios-ssh-failure');
-  const iosTrustedHosts = new Map<string, string>();
-  let iosSshSetup = iosRemoteFlow || iosSshSetupMode ? iosSshSavedSetup : null;
-  if (iosSshSetup) {
-    iosTrustedHosts.set(
-      iosSshSetup.connectionString,
-      iosSshSetup.hostFingerprint,
-    );
-  }
   const engine = new PiScenarioEngine(scenario);
   const attachmentGenerations = new Map<string, number>();
   const attachmentPeer = scenarioName.startsWith('attachments-')
@@ -805,7 +705,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
         const generation = attachmentGenerations.get(runtimeId);
         if (generation === undefined)
           throw new Error('Unknown attachment runtime.');
-        await emit<PiBridgeEvent>('pi-event', {
+        await emitEvent({
           runtimeId,
           generation,
           kind: 'rpc',
@@ -816,39 +716,12 @@ function installPiScenarioAdapter(scenarioName: string): void {
     : undefined;
   const nativeCounts = new Map<string, number>();
   const registeredSessionIds = new Set<string>();
-  let workspace = scenarioWorkspace(scenarioName);
-  if (recentSshFixture === 'overflow') {
-    workspace.recentSshDestinations = [
-      { host: `${'long-alias-'.repeat(12)}example` },
-      ...Array.from({ length: 23 }, (_, index) => ({
-        host: `build-${index + 1}.example`,
-      })),
-    ];
-  } else if (
-    recentSshFixture === 'forget-failure' ||
-    recentSshFixture === 'seeded'
-  ) {
-    workspace.recentSshDestinations = [
-      targetRemoteDestination,
-      { host: 'build.example' },
-    ];
-  }
+  let workspace = scenarioWorkspace(scenarioName, 'local');
   const boundRuntimeIds = new Set<string>();
   const startCounts = new Map<string, number>();
   let ownershipRevision = 0;
   let activeOwner = '';
   let adapterFailure: Error | undefined;
-
-  function iosHostFingerprint(connectionString: string): string | undefined {
-    if (connectionString === iosSshOtherDestination)
-      return iosSshOtherFingerprint;
-    if (connectionString === iosSshSavedSetup.connectionString) {
-      return iosSshFailure === 'changed-key'
-        ? iosSshOtherFingerprint
-        : iosSshSavedSetup.hostFingerprint;
-    }
-    return undefined;
-  }
 
   function count(command: string): number {
     const next = (nativeCounts.get(command) ?? 0) + 1;
@@ -858,7 +731,9 @@ function installPiScenarioAdapter(scenarioName: string): void {
 
   function rememberFailure(error: unknown): Error {
     const failure =
-      error instanceof Error ? error : new Error('Browser Pi adapter failed.');
+      error instanceof Error
+        ? error
+        : new Error('Pi scenario transport failed.');
     adapterFailure ??= failure;
     return failure;
   }
@@ -866,24 +741,15 @@ function installPiScenarioAdapter(scenarioName: string): void {
   async function drainOutputs(): Promise<void> {
     let output: ResolvedPiOutput | undefined;
     while ((output = engine.takeOutput())) {
-      await emit<PiBridgeEvent>('pi-event', bridgeEvent(output));
+      await emitEvent(bridgeEvent(output));
       await yieldToRenderedState();
     }
   }
 
   async function yieldToRenderedState(): Promise<void> {
-    // Event listeners are asynchronous; flush one task and Vue update so each
-    // ordered fake output is independently observable without a timer.
-    await new Promise<void>((resolve) => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = (): void => {
-        channel.port1.close();
-        channel.port2.close();
-        resolve();
-      };
-      channel.port2.postMessage(null);
-    });
-    await nextTick();
+    // Flush one host task and the reactive update between ordered fake outputs.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await afterChanges();
   }
 
   async function handleCommand(
@@ -899,9 +765,6 @@ function installPiScenarioAdapter(scenarioName: string): void {
         return ownershipRevision;
       }
       if (command === 'claim_pi_frontend') {
-        if (ownershipDelay > 0) {
-          await new Promise((resolve) => setTimeout(resolve, ownershipDelay));
-        }
         const ownerId = requiredString(args, 'ownerId', command);
         if (activeOwner === ownerId) return null;
         if (args.expectedRevision !== ownershipRevision) {
@@ -923,32 +786,12 @@ function installPiScenarioAdapter(scenarioName: string): void {
           (scenarioName === 'remote-phantom-prompt-process-exit' ||
             scenarioName === 'remote-saved-session-process-exit' ||
             scenarioName === 'attachments-ssh' ||
-            scenarioName === 'project-opening' ||
-            (isIosTarget && scenarioName === 'archived-sessions-review') ||
-            iosRemoteFlow))
+            scenarioName === 'project-opening'))
       ) {
         count(command);
         return [];
       }
-      if (command === 'plugin:dialog|open') {
-        if (scenarioName === 'empty-workspace') {
-          count(command);
-          return null;
-        }
-        if (
-          scenarioName === 'project-opening' &&
-          projectOpeningMode() === 'local'
-        ) {
-          count(command);
-          return TARGET_PROJECT_PATH;
-        }
-      }
       if (command === 'import_project' && scenarioName === 'project-opening') {
-        if (projectOpeningMode() !== 'local') {
-          throw new Error(
-            'Local import ran during the remote opening fixture.',
-          );
-        }
         requireEqual(
           requiredString(args, 'path', command),
           TARGET_PROJECT_PATH,
@@ -958,151 +801,10 @@ function installPiScenarioAdapter(scenarioName: string): void {
         return projectOpeningTarget(workspace);
       }
       if (
-        isIosTarget &&
-        (scenarioName === 'empty-workspace' || iosRemoteFlow)
-      ) {
-        if (command === 'ios_ssh_setup') {
-          count(command);
-          const setup = iosSshSetup;
-          if (iosSshSetupMode === 'delayed')
-            await new Promise((resolve) => setTimeout(resolve, 5_000));
-          return structuredClone(setup);
-        }
-        if (command === 'ios_ssh_host') {
-          const connectionString = requiredString(
-            args,
-            'connectionString',
-            command,
-          );
-          if (
-            Object.keys(args).some(
-              (key) => !['connectionString', 'telemetryContext'].includes(key),
-            )
-          )
-            throw new Error(`${command} only accepts a connection string.`);
-          count(command);
-          const pin = iosTrustedHosts.get(connectionString);
-          const fingerprint = pin ?? iosHostFingerprint(connectionString);
-          if (!fingerprint) return Promise.reject('ios_ssh_destination');
-          return { fingerprint, trusted: pin !== undefined };
-        }
-        if (command === 'ios_ssh_public_key') {
-          count(command);
-          return iosSshPublicKey;
-        }
-        if (command === 'plugin:clipboard-manager|write_text') {
-          requireEqual(
-            requiredString(args, 'text', command),
-            iosSshPublicKey,
-            command,
-          );
-          count(command);
-          return null;
-        }
-        if (command === 'probe_remote_project') {
-          const connectionString = requiredString(
-            args,
-            'connectionString',
-            command,
-          );
-          if (
-            Object.keys(args).some(
-              (key) =>
-                ![
-                  'connectionString',
-                  'hostFingerprint',
-                  'telemetryContext',
-                ].includes(key),
-            )
-          )
-            throw new Error(
-              `${command} only accepts a connection string and host fingerprint on iOS.`,
-            );
-          const hostFingerprint = requiredString(
-            args,
-            'hostFingerprint',
-            command,
-          );
-          const presentedFingerprint = iosHostFingerprint(connectionString);
-          if (!presentedFingerprint)
-            throw new Error(`${command} used an unknown fixture destination.`);
-          requireEqual(
-            hostFingerprint,
-            iosTrustedHosts.get(connectionString) ?? presentedFingerprint,
-            `${command}.hostFingerprint`,
-          );
-          const attempt = count(command);
-          if (hostFingerprint !== presentedFingerprint) {
-            return Promise.reject('ios_ssh_host_key');
-          }
-          if (iosSshFailure === 'auth' && attempt === 1) {
-            return Promise.reject('ios_ssh_auth');
-          }
-          if (iosSshFailure === 'probe') {
-            if (attempt === 1) {
-              await new Promise((resolve) => setTimeout(resolve, 5_000));
-              return Promise.reject('invalid args: fixture framework detail');
-            }
-            if (attempt === 2) return Promise.reject('ios_ssh_directory_size');
-          }
-          iosTrustedHosts.set(connectionString, hostFingerprint);
-          iosSshSetup = {
-            connectionString,
-            hostFingerprint,
-            workingDirectory: iosRemoteHome,
-          };
-          return iosRemoteListing(iosRemoteHome, connectionString);
-        }
-        if (iosRemoteFlow && command === 'list_remote_directories') {
-          requireIosRemoteConnection(args, command);
-          const path = requiredString(args, 'workingDirectory', command);
-          if (
-            path !== iosRemoteHome &&
-            path !== iosRemoteChild &&
-            path !== iosRemoteRoot
-          )
-            throw new Error('The iOS picker browsed an unknown directory.');
-          count(command);
-          return iosRemoteListing(path);
-        }
-        if (iosRemoteFlow && command === 'import_remote_project') {
-          requireIosRemoteConnection(args, command);
-          requireEqual(
-            requiredString(args, 'workingDirectory', command),
-            iosRemoteRoot,
-            `${command}.workingDirectory`,
-          );
-          requireEqual(
-            requiredString(args, 'host', command),
-            'build.example',
-            `${command}.host`,
-          );
-          count(command);
-          if (workspace.projects.length === 0) {
-            workspace.projects = structuredClone(initialWorkspace.projects);
-            const project = workspace.projects[0]!;
-            project.name = iosRemoteProjectName;
-            project.workingDirectory = iosRemoteRoot;
-            project.connectionString = iosSshSavedSetup.connectionString;
-            workspace = upsertSessionWorkspace(workspace, BACKUP_SESSION);
-            selectWorkspaceSession(workspace, MAIN_SESSION.id);
-          }
-          return structuredClone({
-            project: workspace.projects[0],
-            recentSshDestinations: [],
-          });
-        }
-      }
-      if (
         (command === 'probe_remote_project' ||
           command === 'list_remote_directories') &&
         scenarioName === 'project-opening'
       ) {
-        if (projectOpeningMode() !== 'remote') {
-          throw new Error(
-            'Remote browsing ran during the local opening fixture.',
-          );
-        }
         if (
           command === 'probe_remote_project' &&
           args.connectionString === manualRemoteConnection
@@ -1141,11 +843,6 @@ function installPiScenarioAdapter(scenarioName: string): void {
         command === 'import_remote_project' &&
         scenarioName === 'project-opening'
       ) {
-        if (projectOpeningMode() !== 'remote') {
-          throw new Error(
-            'Remote import ran during the local opening fixture.',
-          );
-        }
         targetConnection(args, command);
         requireEqual(
           requiredString(args, 'workingDirectory', command),
@@ -1183,11 +880,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
             'forget_ssh_destination requires a structured destination.',
           );
         }
-        if (count(command) === 1 && recentSshFixture === 'forget-failure') {
-          return Promise.reject(
-            new Error('Injected SSH history write failure.'),
-          );
-        }
+        count(command);
         workspace.recentSshDestinations = (
           workspace.recentSshDestinations ?? []
         ).filter((recent) => !sameDestination(recent, destination));
@@ -1196,9 +889,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
       if (command === 'start_pi' || command === 'start_pi_remote') {
         requireOwner(args, activeOwner, command);
         const value =
-          command === 'start_pi'
-            ? startPiArgs(args)
-            : startPiRemoteArgs(args, iosRemoteFlow);
+          command === 'start_pi' ? startPiArgs(args) : startPiRemoteArgs(args);
         count(command);
         const runtimeKey = scenarioRuntimeKey(
           scenarioName,
@@ -1243,12 +934,11 @@ function installPiScenarioAdapter(scenarioName: string): void {
       if (command === 'cancel_saved_transcript') return null;
       if (command === 'register_session') {
         const invocation = count(command);
-        const expected = iosRemoteFlow
-          ? iosRemoteRegistration(args.sessionId, registeredSessionIds)
-          : scenarioName === 'phantom-command-registration' ||
-              scenarioName === 'phantom-first-prompt-registration' ||
-              scenarioName === 'delayed-successor-verification' ||
-              scenarioName === 'saved-session-notice-boundaries'
+        const expected =
+          scenarioName === 'phantom-command-registration' ||
+          scenarioName === 'phantom-first-prompt-registration' ||
+          scenarioName === 'delayed-successor-verification' ||
+          scenarioName === 'saved-session-notice-boundaries'
             ? ((): NativeSessionIdentity => {
                 if (scenarioName === 'saved-session-notice-boundaries') {
                   const session =
@@ -1292,8 +982,6 @@ function installPiScenarioAdapter(scenarioName: string): void {
           workspace = upsertSessionWorkspace(workspace, IMPLEMENT_SESSION);
         } else if (expected.id === COMMAND_SESSION.id) {
           workspace = commandSessionWorkspace();
-        } else if (expected.id === iosRemoteSession.id) {
-          workspace = upsertSessionWorkspace(workspace, iosRemoteSession);
         } else if (expected.id === FIRST_PROMPT_SESSION.id) {
           workspace = upsertSessionWorkspace(workspace, FIRST_PROMPT_SESSION);
         }
@@ -1445,57 +1133,7 @@ function installPiScenarioAdapter(scenarioName: string): void {
               ?.sessions.find((candidate) => candidate.selected)?.id ?? '',
         };
       }
-      const cloudReply = cloudCommand(command, args);
-      if (cloudReply !== undefined) {
-        count(command);
-        return await cloudReply;
-      }
-      if (command === 'pending_quit_request') {
-        count(command);
-        return null;
-      }
-      if (command === 'get_dismissed_update_version') {
-        count(command);
-        return null;
-      }
-      if (command === 'set_check_for_updates_menu_enabled') {
-        count(command);
-        return null;
-      }
-      if (command === 'update_snapshot') {
-        count(command);
-        if (
-          scenarioName === 'empty-workspace' &&
-          new URLSearchParams(window.location.search).get('test-update') ===
-            'first-run-failure'
-        ) {
-          return {
-            supported: true,
-            status: 'failed',
-            error: { category: 'checkFailed' },
-          };
-        }
-        return { supported: false, status: 'idle' };
-      }
-      if (command === 'check_for_update') {
-        count(command);
-        return { status: 'unavailable' };
-      }
-      if (command === 'ingest_telemetry') {
-        if (!Array.isArray(args.records)) {
-          throw new Error('ingest_telemetry records must be an array.');
-        }
-        count(command);
-        return null;
-      }
-      if (command === 'plugin:window|show') {
-        if (args.label !== 'main') {
-          throw new Error('Window show must target the main window.');
-        }
-        count(command);
-        return null;
-      }
-      throw new Error(`Unexpected Tauri command ${JSON.stringify(command)}.`);
+      throw new Error(`Unexpected native command ${JSON.stringify(command)}.`);
     } catch (error) {
       throw rememberFailure(error);
     }
@@ -1506,9 +1144,6 @@ function installPiScenarioAdapter(scenarioName: string): void {
       if (adapterFailure) throw adapterFailure;
       engine.verifyComplete();
       attachmentPeer?.verify();
-      if (iosRemoteFlow && !registeredSessionIds.has(iosRemoteSession.id)) {
-        throw new Error('The completed iOS tool turn was not registered.');
-      }
       if (
         scenarioName.startsWith('saved-session-extension-') &&
         (nativeCounts.get('stop_pi') ?? 0) !== 0
@@ -1551,20 +1186,10 @@ function installPiScenarioAdapter(scenarioName: string): void {
     }
   }
 
-  mockWindows('main');
-  mockIPC(handleCommand, { shouldMockEvents: true });
-  window.__TAU_PI_SCENARIO__ = {
+  const api: PiScenarioApi = {
     scenario: (): PiScenarioMetadata => structuredClone(scenario.metadata),
     verify: verification,
     timeline: (): readonly PiScenarioTimelineEntry[] => engine.timeline(),
-    nativeInvocationCount: (command: string): number =>
-      nativeCounts.get(command) ?? 0,
-    hasRegisteredSession: (sessionId: string): boolean =>
-      Boolean(
-        state.workspace?.projects.some((project) =>
-          project.sessions.some((session) => session.id === sessionId),
-        ),
-      ) && !state.ephemeralSessions.some((session) => session.id === sessionId),
     attachments: (): AttachmentTransferSnapshot | undefined =>
       attachmentPeer?.snapshot(),
     releaseAttachments: async (): Promise<void> => {
@@ -1590,6 +1215,19 @@ function installPiScenarioAdapter(scenarioName: string): void {
       } catch (error) {
         throw rememberFailure(error);
       }
+    },
+  };
+  return {
+    scenario: api,
+    transport: {
+      invoke: async <T>(command: string, args?: InvokeArgs): Promise<T> =>
+        (await handleCommand(command, args)) as T,
+      listen(handler) {
+        listeners.add(handler);
+        return () => {
+          listeners.delete(handler);
+        };
+      },
     },
   };
 }
@@ -1636,10 +1274,7 @@ function startPiArgs(args: Record<string, unknown>): StartPiArgs {
   return value;
 }
 
-function startPiRemoteArgs(
-  args: Record<string, unknown>,
-  iosRemoteFlow: boolean,
-): StartPiRemoteArgs {
+function startPiRemoteArgs(args: Record<string, unknown>): StartPiRemoteArgs {
   const sessionPath = args.sessionPath;
   if (sessionPath !== null && typeof sessionPath !== 'string') {
     throw new Error('start_pi_remote.sessionPath must be a string or null.');
@@ -1658,15 +1293,6 @@ function startPiRemoteArgs(
     ),
     sessionPath,
   };
-  if (iosRemoteFlow) {
-    requireIosRemoteConnection(args, 'start_pi_remote');
-    requireEqual(
-      value.workingDirectory,
-      iosRemoteRoot,
-      'start_pi_remote.workingDirectory',
-    );
-    return value;
-  }
   const targetProject = value.sessionPath === TARGET_PROJECT_SESSION.path;
   requireEqual(
     value.connectionString,
@@ -1869,13 +1495,6 @@ function scenarioRuntimeKey(
   const pathKey = sessionPath ?? '<new-session>';
   const count = (startCounts.get(pathKey) ?? 0) + 1;
   startCounts.set(pathKey, count);
-  if (scenarioName === 'ios-remote-project') {
-    if (sessionPath === SESSION_PATH && count === 1) return 'main';
-    if (sessionPath === null && count === 1) return 'new';
-    if (sessionPath === BACKUP_SESSION.path && count <= 2)
-      return count === 1 ? 'backup' : 'reconnected-backup';
-    throw new Error('The iOS flow started an unexpected remote session.');
-  }
   if (scenarioName === 'remote-phantom-prompt-process-exit') {
     if (sessionPath === SESSION_PATH) return 'main';
     if (sessionPath !== null || count > 2) {
@@ -2084,4 +1703,5 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export default installPiScenarioAdapter;
+export type { PiScenarioApi };
+export default createPiScenarioTransport;

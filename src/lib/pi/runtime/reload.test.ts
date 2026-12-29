@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import sessionControllerFixture from '../../../../tests/support/session-controller';
@@ -9,20 +8,15 @@ import {
 } from '../../../composables/state';
 import { TAU_RELOAD_COMMAND } from '../extension-command';
 
+import { rpcInvoke as invoke } from './invoke-fixture';
 import { clearReload, startReload } from './reload';
 
 import { handleResponse, handleRpc, rpc } from './index';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 
 const helper = {
   name: TAU_RELOAD_COMMAND,

@@ -1,7 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { invoke } from '../../lib/native-transport';
 import {
   state,
   type ProjectSummary,
@@ -12,13 +11,10 @@ import {
 
 import useTau from './index';
 
-vi.mock('@tauri-apps/api/core', () => ({
+vi.mock('../../lib/native-transport', () => ({
   invoke: vi.fn(async () => undefined),
+  listenPi: vi.fn(async () => vi.fn()),
 }));
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(async () => vi.fn()),
-}));
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
@@ -59,7 +55,6 @@ beforeEach(() => {
   vi.mocked(invoke)
     .mockReset()
     .mockImplementation(async () => undefined);
-  vi.mocked(open).mockReset().mockResolvedValue(null);
   state.controllers.splice(0);
   state.ephemeralSessions.splice(0);
   state.activeProjectPath = '';
@@ -109,12 +104,11 @@ describe('workspace persistence and saved preview', () => {
         }
         return undefined;
       });
-      if (kind === 'local') vi.mocked(open).mockResolvedValue('/tmp/imported');
       const tau = useTau();
 
       let importing: Promise<void | boolean>;
       if (kind === 'local') {
-        importing = tau.addLocalProject();
+        importing = tau.addLocalProject('/tmp/imported');
       } else {
         tau.openRemoteProjectDialog();
         state.remoteDialogStep = 'directory';

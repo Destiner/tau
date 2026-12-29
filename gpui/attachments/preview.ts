@@ -1,4 +1,4 @@
-import { decodeAttachmentPreview } from '../../src/lib/attachment-preview';
+import decodeAttachmentPreview from '../../src/lib/attachment-preview';
 import type { Attachment } from '../../src/lib/attachments';
 import {
   classifyFilePreview,
@@ -35,7 +35,6 @@ function attachmentExcerpt(file: Attachment): Promise<string> {
     return Promise.resolve('');
   let excerpt = excerpts.get(blob);
   if (!excerpt) {
-    // The shared decoder reads at most 2 KiB; image decoding is never entered.
     excerpt = decodeAttachmentPreview(file).then(
       (value) => value.excerpt ?? '',
     );

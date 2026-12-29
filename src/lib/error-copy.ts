@@ -8,7 +8,6 @@ const errorCopy = {
   extensionFailure:
     'A Pi extension failed. Review the extension setup and try again.',
   extensionResponse: 'The response could not be sent. Try again.',
-  folderPicker: 'The folder picker could not be opened. Try again.',
   forgetSshDestination: 'Could not forget this SSH destination. Try again.',
   historyLoad: 'Earlier messages could not be loaded. Try again.',
   importProject:
@@ -28,11 +27,6 @@ const errorCopy = {
   projectOrder: 'The project order could not be saved. Try again.',
   remoteConnection:
     'Could not connect to the remote host. Check the SSH connection and try again.',
-  iosSshSetup:
-    'Could not load the saved SSH destination. Enter it manually or reopen this dialog to retry.',
-  iosSshKey:
-    'Could not access this device’s SSH key. Unlock the device and try again.',
-  iosSshCopy: 'Could not copy the public key. Try again.',
   remoteDirectory:
     'That remote directory could not be opened. Choose another directory or check its permissions.',
   remoteSessionUnavailable:
@@ -69,8 +63,6 @@ function feedbackTitle(message: string): string {
       return 'Extension Failed';
     case errorCopy.extensionResponse:
       return 'Response Not Sent';
-    case errorCopy.folderPicker:
-      return 'Folder Picker Unavailable';
     case errorCopy.historyLoad:
       return 'Earlier Messages Not Loaded';
     case errorCopy.importProject:

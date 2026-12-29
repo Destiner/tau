@@ -9,7 +9,6 @@ import {
   rememberAttachmentPreviews,
 } from './attachment-references';
 import type { Attachment } from './attachments';
-import { TranscriptSearchIndex } from './transcript-search';
 
 const batch = 'aabbccdd-1234-4abc-9abc-123456789abc';
 const root = `/tmp/tau-attachments-123-abcDEF/${batch}`;
@@ -134,16 +133,5 @@ describe('attachment reference presentation', () => {
     expect(
       attachmentReferences(suffix, controller.key)!.files[0]!.thumbnail,
     ).toBeUndefined();
-  });
-
-  it('removes attachment paths from user search without changing assistant text', () => {
-    const index = new TranscriptSearchIndex((text) => text);
-    index.update([
-      { id: 'user', kind: 'user', text: `A question\n\n${suffix}` },
-      { id: 'assistant', kind: 'assistant', text: 'An ordinary /tmp/path' },
-    ]);
-    expect(index.search('tau-attachments')).toEqual([]);
-    expect(index.search('question')).toHaveLength(1);
-    expect(index.search('/tmp/path')).toHaveLength(1);
   });
 });

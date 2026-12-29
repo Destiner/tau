@@ -1,5 +1,6 @@
-import { reactive, watch } from 'vue';
+import { reactive } from '@vue/reactivity';
 
+import { watch } from '../../lib/observation';
 import { projectActionsDisabled, state, type ProjectSummary } from '../state';
 
 import { currentLifecycle } from './navigation';

@@ -12,8 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { InvokeArgs } from '@tauri-apps/api/core';
-import { computed, shallowRef } from 'vue';
+import { computed, shallowRef } from '@vue/reactivity';
 
 import {
   createController,
@@ -25,7 +24,10 @@ import {
   beginAttachmentSend,
   settleAttachmentSend,
 } from '../src/lib/attachments';
-import { installNativeTransport } from '../src/lib/native-transport';
+import {
+  installNativeTransport,
+  type InvokeArgs,
+} from '../src/lib/native-transport';
 
 import { attachmentDraftLimits } from './attachment-drafts';
 import {
@@ -109,7 +111,7 @@ const tau: ReturnType<typeof useTau> = {
 };
 const attachments = createAttachments(tau, true);
 const sandbox = createAttachments(tau, false);
-try {
+async function isolatedChecks(): Promise<void> {
   await mkdir(project.workingDirectory, { recursive: true, mode: 0o700 });
   const path = join(project.workingDirectory, 'synthetic.txt');
   await writeFile(path, 'Synthetic café 東京 🙂', { mode: 0o600 });
@@ -431,7 +433,13 @@ try {
     0,
     'Late selected-file reads cannot reroute',
   );
+}
 
+try {
+  // The isolated broker pins files using Linux descriptors. Exercise the
+  // production native bridge below on every host, including macOS.
+  if (process.platform === 'linux') await isolatedChecks();
+  else console.log('Isolated attachment snapshots require Linux.');
   process.env.TAU_GPUI_RUNTIME = 'app';
   delete process.env.TAU_GPUI_TEST_ROOT;
   selected.value = controller;

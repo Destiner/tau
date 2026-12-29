@@ -1,7 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { invoke } from '../../lib/native-transport';
 import {
   handleBridgeEvent,
   remoteConnectionTimeoutMs,
@@ -37,21 +36,9 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-vi.mock('@tauri-apps/api/core', () => ({
+vi.mock('../../lib/native-transport', () => ({
   invoke: vi.fn(async () => undefined),
-}));
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(async () => vi.fn()),
-}));
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: vi.fn(async () => null),
-}));
-
-const nativeTarget = vi.hoisted(() => ({ ios: false }));
-vi.mock('../../lib/native-target', () => ({
-  get default(): boolean {
-    return nativeTarget.ios;
-  },
+  listenPi: vi.fn(async () => vi.fn()),
 }));
 
 function session(
@@ -136,14 +123,12 @@ async function expectActive(
 let tau: ReturnType<typeof useTau> | undefined;
 
 beforeEach(() => {
-  nativeTarget.ios = false;
   vi.mocked(invoke)
     .mockReset()
     .mockImplementation(async (command) => {
       if (command === 'start_pi' || command === 'start_pi_remote') return 1;
       return undefined;
     });
-  vi.mocked(open).mockReset().mockResolvedValue(null);
   resetState();
 });
 
@@ -329,7 +314,6 @@ describe('project opening', () => {
       otherDestination,
       savedDestination,
     ];
-    vi.mocked(open).mockResolvedValue(existing.path);
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'import_project') return { ...existing, selected: true };
       if (command === 'start_pi') return 1;
@@ -349,7 +333,7 @@ describe('project opening', () => {
       text: 'Keep this controller',
     });
 
-    await tau.addLocalProject();
+    await tau.addLocalProject(existing.path);
     await expectActive(existing.path, existingSession.id);
     expect(state.workspace?.recentSshDestinations).toEqual([
       otherDestination,
@@ -501,85 +485,81 @@ describe('project opening', () => {
     await expectActive(empty.path, sessionId);
   });
 
-  it.each(['iOS', 'desktop'])(
-    'retries a slow first remote import on %s without discarding its empty session',
-    async (platform) => {
-      nativeTarget.ios = platform === 'iOS';
-      const remote = project('ssh:example:/empty', [], {
-        connectionString: 'dev@example',
-        workingDirectory: '/empty',
+  it('retries a slow first remote import without discarding its empty session', async () => {
+    const remote = project('ssh:example:/empty', [], {
+      connectionString: 'dev@example',
+      workingDirectory: '/empty',
+    });
+    let launches = 0;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'import_remote_project')
+        return { project: remote, recentSshDestinations: [savedDestination] };
+      if (command === 'start_pi_remote') return ++launches;
+      return undefined;
+    });
+    tau = useTau();
+    tau.openRemoteProjectDialog();
+    state.remoteDialogStep = 'directory';
+    state.remoteConnectionString = 'dev@example';
+    state.remoteDirectoryHost = 'example';
+    state.remoteWorkingDirectory = '/empty';
+
+    vi.useFakeTimers();
+    try {
+      await tau.chooseRemoteDirectory('/empty', 'select');
+      await vi.advanceTimersByTimeAsync(0);
+      const controller = tau.activeController.value!;
+      expect(controller).toMatchObject({
+        projectPath: remote.path,
+        phantom: true,
+        draft: '',
+        generation: 1,
       });
-      let launches = 0;
-      vi.mocked(invoke).mockImplementation(async (command) => {
-        if (command === 'import_remote_project')
-          return { project: remote, recentSshDestinations: [savedDestination] };
-        if (command === 'start_pi_remote') return ++launches;
-        return undefined;
+      expect(controller.bootstrapStateRequestId).not.toBe('');
+
+      await vi.advanceTimersByTimeAsync(remoteConnectionTimeoutMs);
+      expect(state.remoteConnectionError).toContain('timed out');
+      expect(state.remoteRetry?.controllerKey).toBe(controller.key);
+      expect(controller.generation).toBe(0);
+      expect(tau.activeController.value).toBe(controller);
+      expect(tau.projectSessions(remote)).toHaveLength(1);
+
+      await tau.submitRemoteConnection();
+      expect(launches).toBe(2);
+      expect(controller.generation).toBe(2);
+      const respond = (
+        id: string,
+        command: string,
+        data: object,
+      ): Promise<void> =>
+        handleBridgeEvent({
+          runtimeId: controller.runtimeId,
+          generation: 2,
+          kind: 'rpc',
+          line: JSON.stringify({
+            type: 'response',
+            id,
+            command,
+            success: true,
+            data,
+          }),
+        });
+      await respond(controller.bootstrapStateRequestId, 'get_state', {
+        sessionId: 'new-pi-session',
+        sessionFile: '/remote/new-pi-session.jsonl',
+        isStreaming: false,
       });
-      tau = useTau();
-      tau.openRemoteProjectDialog();
-      state.remoteDialogStep = 'directory';
-      state.remoteConnectionString = 'dev@example';
-      state.remoteDirectoryHost = 'example';
-      state.remoteWorkingDirectory = '/empty';
-
-      vi.useFakeTimers();
-      try {
-        await tau.chooseRemoteDirectory('/empty', 'select');
-        await vi.advanceTimersByTimeAsync(0);
-        const controller = tau.activeController.value!;
-        expect(controller).toMatchObject({
-          projectPath: remote.path,
-          phantom: true,
-          draft: '',
-          generation: 1,
-        });
-        expect(controller.bootstrapStateRequestId).not.toBe('');
-
-        await vi.advanceTimersByTimeAsync(remoteConnectionTimeoutMs);
-        expect(state.remoteConnectionError).toContain('timed out');
-        expect(state.remoteRetry?.controllerKey).toBe(controller.key);
-        expect(controller.generation).toBe(0);
-        expect(tau.activeController.value).toBe(controller);
-        expect(tau.projectSessions(remote)).toHaveLength(1);
-
-        await tau.submitRemoteConnection();
-        expect(launches).toBe(2);
-        expect(controller.generation).toBe(2);
-        const respond = (
-          id: string,
-          command: string,
-          data: object,
-        ): Promise<void> =>
-          handleBridgeEvent({
-            runtimeId: controller.runtimeId,
-            generation: 2,
-            kind: 'rpc',
-            line: JSON.stringify({
-              type: 'response',
-              id,
-              command,
-              success: true,
-              data,
-            }),
-          });
-        await respond(controller.bootstrapStateRequestId, 'get_state', {
-          sessionId: 'new-pi-session',
-          sessionFile: '/remote/new-pi-session.jsonl',
-          isStreaming: false,
-        });
-        await respond(controller.startMessagesRequestId, 'get_messages', {
-          messages: [],
-        });
-        expect(state.remoteDialogOpen).toBe(false);
-        expect(state.remoteRetry).toBeUndefined();
-        expect(tau.activeController.value).toBe(controller);
-        expect(controller).toMatchObject({ ready: true, starting: false });
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
+      await respond(controller.startMessagesRequestId, 'get_messages', {
+        messages: [],
+      });
+      expect(state.remoteDialogOpen).toBe(false);
+      expect(state.remoteRetry).toBeUndefined();
+      expect(tau.activeController.value).toBe(controller);
+      expect(controller).toMatchObject({ ready: true, starting: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('confirms a supplied folder by the imported project, not its selected spelling', async () => {
     const saved = session('existing', { selected: true });
@@ -604,7 +584,6 @@ describe('project opening', () => {
     const source = project('/projects/source', [sourceSession]);
     const retained = project('/projects/retained');
     resetState([source, retained]);
-    vi.mocked(open).mockResolvedValue(retained.path);
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'import_project') return retained;
       if (command === 'start_pi') return 1;
@@ -616,7 +595,7 @@ describe('project opening', () => {
     if (!ephemeral) throw new Error('Expected an ephemeral controller');
     tau.draft.value = 'Continue this workflow';
     await tau.selectSession(source, sourceSession);
-    await tau.addLocalProject();
+    await tau.addLocalProject(retained.path);
 
     await expectActive(retained.path, ephemeral.sessionId);
     expect(tau.activeController.value).toBe(ephemeral);
@@ -629,7 +608,6 @@ describe('project opening', () => {
     resetState([existing]);
     state.workspace!.piPath = null;
     const refreshed = deferred<WorkspaceSnapshot>();
-    vi.mocked(open).mockResolvedValue(existing.path);
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'import_project') return existing;
       if (command === 'load_workspace') return refreshed.promise;
@@ -638,7 +616,7 @@ describe('project opening', () => {
     });
     tau = useTau();
 
-    const opening = tau.addLocalProject();
+    const opening = tau.addLocalProject(existing.path);
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('load_workspace', expect.anything()),
     );
@@ -682,7 +660,6 @@ describe('project opening', () => {
       { selected: true, name: 'Imported name' },
     );
     resetState([existing]);
-    vi.mocked(open).mockResolvedValue(imported.path);
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'import_project') return imported;
       if (command === 'start_pi') return 1;
@@ -690,7 +667,7 @@ describe('project opening', () => {
     });
     tau = useTau();
 
-    await tau.addLocalProject();
+    await tau.addLocalProject(imported.path);
 
     expect(state.workspace?.projects).toHaveLength(1);
     expect(existing).toMatchObject({
@@ -708,7 +685,7 @@ describe('project opening', () => {
     ]);
   });
 
-  it('leaves state unchanged for a cancelled or failed local picker/import', async () => {
+  it('leaves state unchanged for a failed local or remote import', async () => {
     const existing = project('/projects/kept', [
       session('kept', { selected: true }),
     ]);
@@ -719,23 +696,14 @@ describe('project opening', () => {
     ];
     tau = useTau();
 
-    await tau.addLocalProject();
-    expect(state.workspace?.projects).toEqual([existing]);
-
-    vi.mocked(open).mockRejectedValueOnce(new Error('picker failed'));
-    await tau.addLocalProject();
-    expect(state.workspaceFeedback.at(-1)?.message).toContain('folder picker');
-
-    vi.mocked(open).mockResolvedValue('/projects/failing');
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'import_project') throw new Error('import failed');
       return undefined;
     });
-    await tau.addLocalProject();
-    expect(state.workspace?.projects).toEqual([existing]);
-    expect(state.workspaceFeedback.at(-1)?.message).toContain(
+    await expect(tau.addLocalProject('/projects/failing')).rejects.toThrow(
       'could not be added',
     );
+    expect(state.workspace?.projects).toEqual([existing]);
 
     tau.openRemoteProjectDialog();
     state.remoteDialogStep = 'directory';
@@ -752,7 +720,7 @@ describe('project opening', () => {
     ]);
   });
 
-  it('does not let a deferred local chooser or import override later navigation', async () => {
+  it('does not let a deferred local import override later navigation', async () => {
     const first = project('/projects/first', [
       session('first', { selected: true }),
     ]);
@@ -760,12 +728,7 @@ describe('project opening', () => {
       session('second', { selected: true }),
     ]);
     resetState([first, second]);
-    const firstChooser = deferred<string | null>();
-    const secondChooser = deferred<string | null>();
     const imported = deferred<ProjectSummary>();
-    vi.mocked(open)
-      .mockReturnValueOnce(firstChooser.promise)
-      .mockReturnValueOnce(secondChooser.promise);
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'import_project') return imported.promise;
       if (command === 'start_pi') return 1;
@@ -773,17 +736,7 @@ describe('project opening', () => {
     });
     tau = useTau();
 
-    const opening = tau.addLocalProject();
-    await tau.selectSession(first, first.sessions[0]!);
-    firstChooser.resolve(second.path);
-    await opening;
-    expect(invoke).not.toHaveBeenCalledWith(
-      'import_project',
-      expect.anything(),
-    );
-
-    const secondOpening = tau.addLocalProject();
-    secondChooser.resolve(second.path);
+    const opening = tau.addLocalProject(second.path);
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         'import_project',
@@ -792,46 +745,44 @@ describe('project opening', () => {
     );
     await tau.newSession(first);
     imported.resolve(second);
-    expect(await secondOpening).toBe(false);
+    expect(await opening).toBe(false);
     expect(state.workspace?.projects).toEqual([first, second]);
     expect(state.activeProjectPath).toBe(first.path);
   });
 
-  it('allows a later local chooser while an older import is pending, without letting the older import activate', async () => {
+  it('keeps a later explicit local import active when an older import finishes', async () => {
     const first = project('/projects/first', [
       session('first', { selected: true }),
     ]);
-    const imported = project('/projects/imported', [
-      session('imported', { selected: true }),
+    const older = project('/projects/older', [
+      session('older', { selected: true }),
+    ]);
+    const newer = project('/projects/newer', [
+      session('newer', { selected: true }),
     ]);
     resetState([first]);
     const olderImport = deferred<ProjectSummary>();
-    vi.mocked(open)
-      .mockResolvedValueOnce(imported.path)
-      .mockResolvedValueOnce(null);
-    vi.mocked(invoke).mockImplementation(async (command) => {
-      if (command === 'import_project') return olderImport.promise;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'import_project')
+        return args?.path === older.path ? olderImport.promise : newer;
       if (command === 'start_pi') return 1;
       return undefined;
     });
     tau = useTau();
-
-    const olderOpening = tau.addLocalProject();
+    const olderOpening = tau.addLocalProject(older.path);
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith(
         'import_project',
-        expect.objectContaining({ path: imported.path }),
+        expect.objectContaining({ path: older.path }),
       ),
     );
-
-    const newerOpening = tau.addLocalProject();
-    await newerOpening;
-    olderImport.resolve(imported);
-    await olderOpening;
-
-    expect(vi.mocked(open)).toHaveBeenCalledTimes(2);
-    expect(state.workspace?.projects).toEqual([first]);
-    expect(state.activeProjectPath).toBe('');
+    const newerOpening = tau.addLocalProject(newer.path);
+    olderImport.resolve(older);
+    await Promise.all([olderOpening, newerOpening]);
+    await expectActive(newer.path, 'newer');
+    expect(state.workspace?.projects.map((item) => item.path)).toContain(
+      newer.path,
+    );
   });
 
   it('invalidates a deferred remote import on session, new-session, navigation, and remote-dialog changes', async () => {
@@ -1036,15 +987,23 @@ describe('project opening', () => {
     expect(state.remoteDialogOpen).toBe(true);
     expect(state.remoteDialogStep).toBe('connection');
 
-    const chooser = deferred<string | null>();
-    vi.mocked(open).mockReturnValue(chooser.promise);
-    const localOpening = tau.addLocalProject();
+    const imported = deferred<ProjectSummary>();
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === 'import_project') return imported.promise;
+      return undefined;
+    });
+    const localOpening = tau.addLocalProject('/projects/late');
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        'import_project',
+        expect.objectContaining({ path: '/projects/late' }),
+      ),
+    );
     tau.dispose();
-    chooser.resolve('/projects/late');
-    await localOpening;
-    expect(invoke).not.toHaveBeenCalledWith(
-      'import_project',
-      expect.anything(),
+    imported.resolve(project('/projects/late'));
+    expect(await localOpening).toBe(false);
+    expect(state.workspace?.projects.map((item) => item.path)).not.toContain(
+      '/projects/late',
     );
   });
 });

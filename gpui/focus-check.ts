@@ -145,7 +145,7 @@ try {
               throw new Error();
             },
             async (profile) => {
-              const { env } = await seed(profile, 'gpui', 'mixed');
+              const { env } = await seed(profile, 'mixed');
               await withDriver(env, exercise, 180000);
             },
           );

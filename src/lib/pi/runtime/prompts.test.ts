@@ -1,20 +1,14 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import sessionControllerFixture from '../../../../tests/support/session-controller';
 import { state, type SessionController } from '../../../composables/state';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
+import { rpcInvoke as invoke } from './invoke-fixture';
 
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 
 const mockInvoke = vi.mocked(invoke);
 
@@ -53,9 +47,9 @@ beforeEach(async () => {
   state.remoteDialogMode = 'add';
   state.remoteConnectionError = '';
   state.remoteConnecting = false;
-  const telemetry = await import('../../telemetry');
-  vi.mocked(telemetry.invokeTraced).mockReset();
-  vi.mocked(telemetry.invokeTraced).mockResolvedValue(undefined);
+  const transport = await import('./invoke-fixture');
+  vi.mocked(transport.commandInvoke).mockReset();
+  vi.mocked(transport.commandInvoke).mockResolvedValue(undefined);
 });
 
 describe('prompt delivery', () => {

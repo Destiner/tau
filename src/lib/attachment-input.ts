@@ -90,36 +90,4 @@ function intakeAttachments(
   return task;
 }
 
-function clipboardImages(data: DataTransfer): File[] {
-  // Items are authoritative: files can repeat the same clipboard representation.
-  const items = Array.from(data.items ?? []).filter(
-    (item) => item.kind === 'file' && item.type.startsWith('image/'),
-  );
-  if (items.length)
-    return items
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => !!file);
-  return Array.from(data.files).filter((file) =>
-    file.type.startsWith('image/'),
-  );
-}
-
-function droppedFiles(data: DataTransfer): File[] | undefined {
-  const items = Array.from(data.items ?? []).filter(
-    (item) => item.kind === 'file',
-  );
-  if (
-    items.some((item) => item.webkitGetAsEntry?.()?.isDirectory) ||
-    items.length > data.files.length
-  )
-    return undefined;
-  return Array.from(data.files);
-}
-
-export {
-  clipboardImages,
-  droppedFiles,
-  intakeAttachments,
-  safeAttachmentName,
-  selectionError,
-};
+export { intakeAttachments, safeAttachmentName, selectionError };

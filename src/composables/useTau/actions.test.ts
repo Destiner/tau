@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { invoke } from '../../lib/native-transport';
 import type { PiBridgeEvent } from '../../lib/pi/bridge';
 import { TAU_RELOAD_COMMAND } from '../../lib/pi/extension-command';
 import { frontendOwnership, OwnershipClaimError } from '../../lib/pi/ownership';
@@ -29,13 +29,10 @@ const mocks = vi.hoisted(() => ({
   workspace: null as WorkspaceSnapshot | null,
   modelScope: [] as string[],
   generation: 0,
-  listener: undefined as
-    | ((event: { payload: PiBridgeEvent }) => void)
-    | undefined,
-  projectSelection: null as string | null,
+  listener: undefined as ((event: PiBridgeEvent) => void) | undefined,
 }));
 
-vi.mock('@tauri-apps/api/core', () => ({
+vi.mock('../../lib/native-transport', () => ({
   invoke: vi.fn(
     async (
       command: string,
@@ -83,22 +80,11 @@ vi.mock('@tauri-apps/api/core', () => ({
       return mocks.workspace;
     },
   ),
-}));
 
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(
-    async (
-      _event: string,
-      listener: (event: { payload: PiBridgeEvent }) => void,
-    ) => {
-      mocks.listener = listener;
-      return vi.fn();
-    },
-  ),
-}));
-
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: vi.fn(async () => mocks.projectSelection),
+  listenPi: vi.fn(async (listener: (event: PiBridgeEvent) => void) => {
+    mocks.listener = listener;
+    return vi.fn();
+  }),
 }));
 
 beforeEach(() => {
@@ -613,17 +599,15 @@ describe('interrupting a run', () => {
     controller.generation += 1;
 
     mocks.listener?.({
-      payload: {
-        runtimeId: controller.runtimeId,
-        generation: previousGeneration,
-        kind: 'rpc',
-        line: JSON.stringify({
-          id: abort?.id,
-          type: 'response',
-          command: 'abort',
-          success: true,
-        }),
-      },
+      runtimeId: controller.runtimeId,
+      generation: previousGeneration,
+      kind: 'rpc',
+      line: JSON.stringify({
+        id: abort?.id,
+        type: 'response',
+        command: 'abort',
+        success: true,
+      }),
     });
     await Promise.resolve();
 
@@ -3474,12 +3458,10 @@ function emitRpc(
   value: unknown,
 ): void {
   mocks.listener?.({
-    payload: {
-      runtimeId: controller.runtimeId,
-      generation: controller.generation,
-      kind: 'rpc',
-      line: JSON.stringify(value),
-    },
+    runtimeId: controller.runtimeId,
+    generation: controller.generation,
+    kind: 'rpc',
+    line: JSON.stringify(value),
   });
 }
 
@@ -3489,9 +3471,7 @@ function emitBridge(
   kind: PiBridgeEvent['kind'],
   code?: number,
 ): void {
-  mocks.listener?.({
-    payload: { runtimeId, generation, kind, code },
-  });
+  mocks.listener?.({ runtimeId, generation, kind, code });
 }
 
 function emitTextDelta(
@@ -3499,15 +3479,13 @@ function emitTextDelta(
   delta: string,
 ): void {
   mocks.listener?.({
-    payload: {
-      runtimeId: controller.runtimeId,
-      generation: controller.generation,
-      kind: 'rpc',
-      line: JSON.stringify({
-        type: 'message_update',
-        assistantMessageEvent: { type: 'text_delta', delta },
-      }),
-    },
+    runtimeId: controller.runtimeId,
+    generation: controller.generation,
+    kind: 'rpc',
+    line: JSON.stringify({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', delta },
+    }),
   });
 }
 

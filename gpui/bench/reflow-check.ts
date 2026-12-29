@@ -35,7 +35,7 @@ interface Entry {
 // historical pairs and 12 current pairs. One real Pi compaction hides 640
 // messages; there is no pretend page size or thousands of native wheel steps.
 async function fixture(profile: Profile): Promise<NodeJS.ProcessEnv> {
-  const { env, sessions } = await seed(profile, 'gpui', 'mixed');
+  const { env, sessions } = await seed(profile, 'mixed');
   const path = sessions[2];
   const root = env.TAU_GPUI_TEST_ROOT;
   assert(path && root);

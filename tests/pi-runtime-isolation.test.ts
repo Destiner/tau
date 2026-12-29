@@ -5,17 +5,7 @@ import { handleBridgeEvent } from '../src/lib/pi/runtime';
 
 import sessionControllerFixture from './support/session-controller';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
-vi.mock('../src/lib/telemetry', () => ({
-  invokeTraced: vi.fn(),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({
-    context: { traceId: 'test', spanId: 'test', sampled: false },
-    end: vi.fn(),
-  })),
-}));
+vi.mock('../src/lib/native-transport', () => ({ invoke: vi.fn() }));
 
 beforeEach(() => {
   state.controllers.splice(0);

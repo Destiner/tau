@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -17,23 +16,19 @@ import { preserveReplacedAttachments } from './attachment-delivery';
 import { stageAttachments } from './attachment-transfer';
 import { dispatchPendingPrompt, sendPhantomMessage } from './delivery';
 import { handleRpc } from './events';
+import { rpcInvoke as invoke } from './invoke-fixture';
 import { restoreSubmittedDraft } from './prompts';
 import { submitQueuedMessage } from './queue';
 import { materializePendingSession } from './registration';
 import { failPendingSetup } from './setup';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 vi.mock('./attachment-transfer', () => ({
   stageAttachments: vi.fn(),
   handleAttachmentFrame: (): boolean => false,
-}));
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
 }));
 
 const suffix =

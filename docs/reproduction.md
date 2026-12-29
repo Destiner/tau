@@ -1,59 +1,47 @@
 # Reproduction
 
-Use deterministic browser fixtures for UI/protocol regressions, fake stdio for native process behavior, and explicit real-Pi canaries for installed-Pi contract drift. See [CI and test execution](ci-testing.md) for test strategy and [development storage](development-storage.md) for native profiles and browser sandbox behavior.
+Use synthetic GPUI scenarios for UI/controller regressions, fake stdio for native
+process behavior, and explicit real-Pi canaries for installed-Pi contract drift.
+See [CI and test execution](ci-testing.md), [development storage](development-storage.md)
+and [GPUI development](../gpui/README.md) for the fixture boundaries.
 
-## Scenarios
-
-Checked-in Pi scenarios run the real Tau app against development-only mocked Tauri IPC/events. Playwright and the interactive runner share typed tapes and a browser adapter; production bundles exclude both.
+## GPUI scenarios
 
 ```sh
-bun run repro -- --list
-bun run repro -- saved-session-stale-generation
+TAU_GPUI_SCENARIO=saved-session-conversation bun run gpui
 ```
 
-The runner validates the name, opens Vite's `?test-scenario=<name>`, and stops with Ctrl-C. Plain `bun run dev` uses a generic in-memory sandbox, not a scenario; it resets on reload. Playwright navigates directly to the scenario URL.
-
-Use `--list` for the authoritative names and descriptions; `tests/support/pi-scenario/catalogue.ts` registers them. Inspect gates through the console API below. Read the selected tape and matching `tests/e2e/pi-scenario-*.e2e.ts` for exact prompts and gate order rather than maintaining a second walkthrough here. Coverage includes first run, archives, session replacement/registration, queues, prompt admission, interruption, compaction/history, extension prompts, retries, reload, and local/remote process failure. The `reload-resources`, `reload-rejected`, and `reload-busy` scenarios cover discovery, repeat reload, catalogue refresh, draft preservation, session switching, and busy rejection.
-
-Control the selected scenario from the browser console:
-
-```js
-const repro = window.__TAU_PI_SCENARIO__;
-repro.scenario();
-repro.gates();
-repro.timeline();
-await repro.waitForGate('before-stale-generation-output');
-await repro.releaseGate('before-stale-generation-output');
-repro.verify();
-```
-
-`timeline()` shows ordered requests, outputs, and transitions; `verify()` stays incomplete until required requests, outputs, and gates finish. `nativeInvocationCount('register_session')` and `hasRegisteredSession('session-id')` inspect native fixture effects.
-
-For `saved-session-stale-generation`, submit exactly `Explain the fixture`, wait for `Deterministic reply.`, then release the gate above. The stale delta must not change the UI. This minimized race deliberately has no prompt response or `agent_settled`; use `saved-session-conversation` for normal settlement.
+This strict scenario expects exactly `Explain the fixture` and replies
+`Deterministic reply.`. In gated scenarios F8 releases one fixture gate. Inspect
+`tests/support/pi-scenario/catalogue.ts` and the chosen tape for exact requests and
+gates; [window-check.ts](../gpui/window-check.ts) shows complete native sequences.
+The ordinary `bun run gpui` workspace is a free synthetic preview, not a scenario.
+Neither uses production Pi data.
 
 ## Authoring a regression
 
-1. Inspect failure/journal context without copying private content into fixtures or diagnostics. Minimize the causal RPC exchange into a tape under `tests/support/pi-scenario/`.
-2. Give it stable metadata, fixed runtime generations, ordered requests/outputs, and required gates. Match only meaningful fields; the engine captures generated request/runtime IDs and correlates responses. Never silently ignore unexpected requests.
-3. Register it once in `catalogue.ts`. Native command fixtures belong in `src/dev/pi-scenario-adapter.ts`, outside the protocol engine.
-4. Reproduce with `bun run repro`, then add a full-app test importing `tests/e2e/fixtures.ts` for completion and browser-error checks. Assert visible behavior, not controller internals; retain the scenario after proving it fails before the fix and passes afterward.
-
-For gate/event-driven tapes, set `test.use({ pausedClock: true })` before navigation: real-time probes can otherwise overtake assertions and send unexpected `get_state`. Advance `page.clock` for timer behavior and between separate prompts so timestamps differ. Extension expiry and delayed replacement need an explicit clock policy. Use fake stdio—not browser mocks—to test native spawning, JSONL, event tagging, and process cleanup.
-
-## Manual fixtures
-
-- **Archive:** open `/?fixture=archive` in Vite for 2,500 synthetic sessions across three projects. Show Archived Sessions appends batches of 50; reopening resets the window. No real transcripts/metadata are used. Coverage lives in `archive-window.e2e.ts` and the isolated Chromium `archive-performance.e2e.ts`.
-- **File previews:** check token colors in both appearances for short source and files above 20,000 characters, including the last line near 512 KiB. Also check wide code, Markdown links, image/PDF/media, local and remote directories, scrolling, Escape/close focus return, missing-file feedback, and snapshot cleanup. Regular files use private read-only snapshots and revoke access on close/replacement; local directories open in the OS, while remote directories copy their path. SSH needs non-interactive connections with quiet stdout. Format limits live in `src/lib/file-preview.ts` and `src-tauri/src/file_preview.rs`; browser coverage is in `tests/e2e/file-preview-*.e2e.ts`, `transcript-preview.e2e.ts`, and `markdown-preview.e2e.ts`.
+1. Gather evidence without copying private prompts, transcripts or raw errors into
+   fixtures or diagnostics. Minimize the causal RPC exchange to a deterministic
+   tape under `tests/support/pi-scenario/`.
+2. Use fixed runtime generations, ordered requests/outputs and required gates.
+   Register the tape once in `catalogue.ts`. Never silently ignore unexpected
+   requests or hide a race with arbitrary retries/delays.
+3. Add a focused controller/projection check where appropriate, and a GPUI window
+   check for visible behavior, focus, selection, scrolling or draft preservation.
+   Follow the existing Kit stdin-driver checks in `gpui/`. Lower-layer assertions
+   do not replace interaction coverage.
+4. Prove the regression fails before the fix and passes after it. Use fake stdio
+   for spawning, JSONL, event tagging and process cleanup. Use the disposable
+   real-Pi fixtures for transport and history durability, not production profiles.
 
 ## Pi helper compatibility
 
 ### Desktop settings
 
 `bun run test` includes deterministic settings-helper tests with isolated fake
-SDK/CLI homes. `bun run test:e2e tests/e2e/agent-settings.e2e.ts` exercises the
-production modal with a safe native mock: Home/workspace/SSH entry, private auth
-prompts, cancellation, ordered autosave, stale read/reopen fencing, package
-recovery and prompt/focus preservation. No real global files or accounts are used.
+SDK/CLI homes. GPUI settings checks cover controller lifetime, stale actions,
+ordered autosave and window focus with synthetic inputs. These do not verify
+live provider accounts or authorization callbacks.
 
 `bun run test:pi-settings-contract` is opt-in. It requires a manifest-bound direct
 Pi Node launcher, accepting `--pi <direct CLI>` or `TAU_PI_PATH`. It creates a
@@ -63,17 +51,18 @@ catalogue/configuration, scope writes/readback, and package/resource sibling
 preservation. Unknown wrappers (including the Boat ASCII harness shim) fail
 safely; selecting the direct CLI tests the installed SDK, not the wrapper.
 
-A desktop browser/account smoke test is optional and user-controlled. Before
-native experiments, explicitly isolate `PI_CODING_AGENT_DIR`; `bun tauri dev`
-otherwise keeps real global Pi configuration. Check existing local and SSH
+A live account smoke test is optional and user-controlled. Before manual native
+experiments, explicitly isolate the HOME, agent and session directories; a source
+build of the Mac app otherwise uses real global Pi configuration. Check existing local and SSH
 sessions, retained drafts, prompts and selected models before/after settings;
 settings must never submit, reload or restart them automatically.
 
 ### Desktop attachments
 
-Run `bun run test:e2e tests/e2e/attachments.e2e.ts` for deterministic local and
-SSH browser peers. These check bytes, staging order, admission, cancellation,
-queueing and failure recovery, not native drag or SSH transport.
+GPUI attachment controller and window checks cover bytes, staging order,
+admission, cancellation, queueing and recovery with synthetic files. The
+disposable loopback SSH suite separately verifies transport; neither establishes
+Finder or clipboard behavior on Mac.
 
 `bun run test:pi-attachment-contract` launches an isolated local Pi, not a model.
 It checks discovery, binary transfer, the optional event, command arguments,

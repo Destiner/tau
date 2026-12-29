@@ -718,7 +718,7 @@ impl Tau {
             );
         }
         if let Some(prompt) = &self.view.prompt {
-            // Vue positions prompts below the virtual transcript’s bottom inset.
+            // Position prompts below the virtual transcript’s bottom inset.
             content = content.child(
                 div()
                     .w_full()

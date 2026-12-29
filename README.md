@@ -4,7 +4,7 @@ A minimal, focused interface for [Pi](https://pi.dev). The Mac desktop app uses 
 
 [Download](https://github.com/Destiner/tau/releases/download/v0.5.3/tau-0.5.3-apple-silicon.dmg) · macOS (Apple Silicon) · v0.5.3 (GPUI)
 
-For the GPUI build, see [Build for Mac](gpui/mac/README.md). Quit all other copies of Tau before opening it. Projects and sessions are shared, but unsent drafts do not transfer between Tauri and GPUI.
+For the GPUI build, see [Build for Mac](gpui/mac/README.md). Quit all other copies of Tau before opening it. Existing projects and sessions remain available. Save unsent work before upgrading from an older app; legacy drafts are not imported.
 
 <img width="1806" height="1169" alt="Screenshot 2026-09-09 at 21 45 44" src="https://github.com/user-attachments/assets/f6dc8915-b74c-40c3-b9e3-9c7600295f2d" />
 
@@ -29,35 +29,9 @@ bun run build:macos  # Apple Silicon: build gpui/target/bundle/Tau.app without i
 
 See [GPUI development and tests](gpui/README.md). The Mac bundle uses installed Pi and real Tau data. The synthetic workspace does not.
 
-### Tauri and browser development
-
-```sh
-bun install
-bun tauri dev
-```
-
-Requires Node.js 22.18+ and Pi on `PATH` or `TAU_PI_PATH`. Each checkout/worktree starts its own
-Vite server on an available port and passes that URL to Tauri; HMR uses the
-same port. Use `bun tauri dev` (not `bunx tauri dev`) so the launcher manages
-the server and URL together. Other commands, including `bun tauri build`,
-pass through to the Tauri CLI unchanged.
-
-Every Tauri dev process starts with disposable storage seeded with two sample
-projects (`atlas` and `notes`) and five sessions. Pi still runs normally with your
-existing auth, models, and extensions, but local transcripts and all Tau-owned
-state belong to that process. Closing the app discards them; native restarts
-(including Rust rebuilds) start fresh. Frontend HMR does not reset native storage.
-Production builds always retain the existing persistent store.
-
-`bun run dev` opens the same seed in a browser-only, in-memory playground with
-local mock replies; each tab/reload starts fresh and needs no Pi installation.
-`bun run repro -- <scenario>` keeps its explicit deterministic scenarios. Both
-commands also use an available port. Playwright defaults to port 1420, builds and owns a fresh preview server for each automated run, and fails if that port is occupied; set `TAU_PLAYWRIGHT_PORT` to an unused port when needed.
-See [development storage](docs/development-storage.md) for lifetime and isolation
-boundaries. The staged [keyboard and command palette inventory](docs/keyboard.md)
-documents the approved target keymap.
-
-For a bundled build on an iPhone, see [personal iOS installation](docs/ios.md).
+The [keyboard and command palette inventory](docs/keyboard.md) documents the
+keymap. See [development storage](docs/development-storage.md) for isolation and
+recovery boundaries, and [CI and test execution](docs/ci-testing.md) for validation.
 
 ## Roadmap
 

@@ -4,7 +4,7 @@
  * separate from the composable so the store can be shared with the Pi
  * runtime layer without a cycle.
  */
-import { computed, reactive } from 'vue';
+import { computed, reactive } from '@vue/reactivity';
 
 import { displayAttachmentText } from '../lib/attachment-references';
 import {
@@ -16,7 +16,6 @@ import {
 } from '../lib/attachments';
 import type { CommandOption } from '../lib/commands';
 import { errorCopy, feedbackTitle } from '../lib/error-copy';
-import isIosTarget from '../lib/native-target';
 import invokesExtensionCommand, {
   isReloadCommand,
 } from '../lib/pi/extension-command';
@@ -45,13 +44,6 @@ import type {
   TranscriptEntry,
 } from '../lib/pi/transcript';
 import { asRecord, stringValue } from '../lib/pi/transcript';
-import { recordControllerTransition } from '../lib/telemetry';
-import type {
-  ControllerLifecycleCause,
-  ControllerLifecycleState,
-  DraftLengthBucket,
-} from '../lib/telemetry/attributes';
-import type { TraceContext } from '../lib/telemetry/trace-context';
 
 interface WorkspaceSnapshot {
   activeProjectPath: string;
@@ -193,8 +185,6 @@ interface PendingPrompt {
   selectedEffort: ThinkingLevel;
   settingsRequestId: string;
   settingsStep: '' | 'model' | 'effort';
-
-  telemetryContext?: TraceContext;
 }
 
 interface RetryPresentation {
@@ -366,7 +356,14 @@ type ControllerLifecyclePatch = Partial<
 
 function classifyControllerLifecycle(
   controller: SessionController,
-): ControllerLifecycleState {
+):
+  | 'connecting'
+  | 'starting'
+  | 'stopping'
+  | 'syncing'
+  | 'working'
+  | 'ready'
+  | 'idle' {
   if (controller.connectingRemote) return 'connecting';
   if (controller.starting) return 'starting';
   if (controller.stopping) return 'stopping';
@@ -379,25 +376,8 @@ function classifyControllerLifecycle(
 function setControllerLifecycle(
   controller: SessionController,
   patch: ControllerLifecyclePatch,
-  cause: ControllerLifecycleCause,
-  context?: TraceContext,
 ): void {
-  const before = classifyControllerLifecycle(controller);
   Object.assign(controller, patch);
-  const after = classifyControllerLifecycle(controller);
-  if (before === after) return;
-  recordControllerTransition(
-    before,
-    after,
-    cause,
-    {
-      sessionId: controller.sessionId,
-      controllerId: controller.key,
-      runtimeId: controller.runtimeId,
-      generation: controller.generation || undefined,
-    },
-    context,
-  );
 }
 
 interface RemoteRetry {
@@ -409,7 +389,6 @@ interface RemoteRetry {
 
 type RemoteDialogMode = 'add' | 'retry';
 type RemoteDialogStep = 'connection' | 'directory';
-type IosSshChallenge = { kind: 'trust' | 'auth'; fingerprint: string };
 type RemoteDirectoryChoice = 'back' | 'select' | 'forward';
 
 const state = reactive({
@@ -428,8 +407,6 @@ const state = reactive({
   remoteDialogMode: 'add' as RemoteDialogMode,
   remoteDialogStep: 'connection' as RemoteDialogStep,
   remoteConnectionString: '',
-  remoteIosChallenge: undefined as IosSshChallenge | undefined,
-  remoteSetupPending: false,
   remoteConnectionError: '',
   remoteDestinationInvalid: false,
   remoteConnecting: false,
@@ -1557,19 +1534,15 @@ function presentRemoteConnectionError(
   controller: SessionController,
   message: string,
 ): void {
-  setControllerLifecycle(
-    controller,
-    {
-      ready: false,
-      streaming: false,
-      stopping: false,
-      starting: false,
-      working: false,
-      connectingRemote: false,
-      syncing: false,
-    },
-    'bridge_event_failed',
-  );
+  setControllerLifecycle(controller, {
+    ready: false,
+    streaming: false,
+    stopping: false,
+    starting: false,
+    working: false,
+    connectingRemote: false,
+    syncing: false,
+  });
   controller.runStateRequestId = '';
   if (!isControllerSelected(controller)) return;
 
@@ -1585,7 +1558,7 @@ function presentRemoteConnectionError(
   };
   state.remoteDialogMode = 'retry';
   state.remoteDialogStep = 'connection';
-  if (!isIosTarget) state.remoteConnectionString = project.connectionString;
+  state.remoteConnectionString = project.connectionString;
   clearRemoteDirectoryBrowser();
   state.remoteConnectionError = message;
   state.remoteConnecting = false;
@@ -1705,107 +1678,6 @@ function resolveRecoveryFeedback(controller: SessionController): void {
   }
 }
 
-const MAX_STATE_SUMMARY_COUNT = 1_000_000;
-
-interface TranscriptKindCounts {
-  user: number;
-  assistant: number;
-  tool: number;
-  thinking: number;
-  error: number;
-}
-
-interface StateSnapshot {
-  controllerCount: number;
-  runtimeCount: number;
-  activeControllerCount: number;
-  notificationCount: number;
-  dialogCount: number;
-  transcriptCounts: TranscriptKindCounts;
-  draftBucket: DraftLengthBucket;
-  /** Active session/controller identifiers, when applicable — attached the
-   * same way any other log's context is, never a new family-specific
-   * attribute. No project identifier: Stage 3 already deferred one until an
-   * installation-local project identifier exists. */
-  scope: { sessionId?: string; controllerId?: string };
-}
-
-/** Buckets a draft's length, never its text: `frontend.state_summary` is
- * content-free by construction, so only the bucket ever leaves this
- * function. */
-function draftLengthBucket(length: number): DraftLengthBucket {
-  if (length === 0) return 'empty';
-  if (length <= 50) return 'short';
-  if (length <= 500) return 'medium';
-  return 'long';
-}
-
-/**
- * Builds one periodic, content-free snapshot of workspace shape: counts and
- * a length bucket only, never transcript or draft text, paths, or names.
- * Read by `lib/telemetry/heartbeat`'s timer and otherwise unused — this is
- * the one place that walks every controller's message list for this
- * purpose, so the counting logic exists once.
- */
-function buildStateSnapshot(): StateSnapshot {
-  const transcriptCounts: TranscriptKindCounts = {
-    user: 0,
-    assistant: 0,
-    tool: 0,
-    thinking: 0,
-    error: 0,
-  };
-  let activeControllerCount = 0;
-  let runtimeCount = 0;
-  let notificationCount = 0;
-  for (const controller of state.controllers) {
-    if (classifyControllerLifecycle(controller) !== 'idle') {
-      activeControllerCount = Math.min(
-        MAX_STATE_SUMMARY_COUNT,
-        activeControllerCount + 1,
-      );
-    }
-    if (controller.generation > 0) {
-      runtimeCount = Math.min(MAX_STATE_SUMMARY_COUNT, runtimeCount + 1);
-    }
-    for (const message of controller.messages) {
-      if (message.kind === 'compaction') continue;
-      if (message.kind === 'notice') {
-        notificationCount = Math.min(
-          MAX_STATE_SUMMARY_COUNT,
-          notificationCount + 1,
-        );
-        continue;
-      }
-      const countedKind = message.kind === 'skill' ? 'user' : message.kind;
-      transcriptCounts[countedKind] = Math.min(
-        MAX_STATE_SUMMARY_COUNT,
-        transcriptCounts[countedKind] + 1,
-      );
-    }
-  }
-  const controller = activeController.value;
-  return {
-    controllerCount: Math.min(
-      MAX_STATE_SUMMARY_COUNT,
-      state.controllers.length,
-    ),
-    runtimeCount,
-    activeControllerCount,
-    notificationCount,
-    dialogCount: Math.min(
-      MAX_STATE_SUMMARY_COUNT,
-      state.extensionDialogs.length,
-    ),
-    transcriptCounts,
-    draftBucket: draftLengthBucket(controller?.draft.length ?? 0),
-    scope: {
-      sessionId: controller?.sessionId,
-      controllerId: controller?.key,
-    },
-  };
-}
-
 export type {
   WorkspaceSnapshot,
   SshDestination,
@@ -1823,12 +1695,9 @@ export type {
   SessionController,
   ControllerLifecyclePatch,
   RemoteRetry,
-  IosSshChallenge,
   RemoteDialogMode,
   RemoteDialogStep,
   RemoteDirectoryChoice,
-  StateSnapshot,
-  TranscriptKindCounts,
   FeedbackAction,
   FeedbackIncident,
   RetryPresentation,
@@ -1946,5 +1815,4 @@ export {
   classifyControllerLifecycle,
   setControllerLifecycle,
   sessionWorkInProgress,
-  buildStateSnapshot,
 };

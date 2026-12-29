@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const dir = await mkdtemp(join(tmpdir(), 'tau-summary-'));
 const memory = {
   mib: 30,
-  groups: { app: 10, bun: 10, pi: 10, webkit: 10 },
+  groups: { app: 10, bun: 10, pi: 10 },
   coverage: {
     rootMissing: false,
     unreadableStats: 0,
@@ -19,7 +19,7 @@ const memory = {
 const cpu = { cpuPercent: 10 };
 const interval = {
   total: cpu,
-  groups: { webkit: cpu, bun: cpu },
+  groups: { bun: cpu },
   coverage: { partial: false },
 };
 const run = {
@@ -58,12 +58,10 @@ const run = {
 };
 
 try {
-  const paths = [join(dir, 'a.json'), join(dir, 'b.json')];
-  const tauri = { ...run, shell: 'tauri' };
+  const paths = [join(dir, 'gpui.json')];
   const gpui = { ...structuredClone(run), shell: 'gpui' };
   async function summarize(): Promise<SpawnSyncReturns<string>> {
-    await writeFile(paths[0]!, JSON.stringify(tauri));
-    await writeFile(paths[1]!, JSON.stringify(gpui));
+    await writeFile(paths[0]!, JSON.stringify(gpui));
     return spawnSync(
       process.execPath,
       ['--no-env-file', join(import.meta.dirname, 'summarize.ts'), ...paths],
@@ -73,9 +71,7 @@ try {
   const clean = await summarize();
   assert.equal(clean.status, 0);
   assert(clean.stdout.includes('| final (MiB) | 1 |'));
-  assert(
-    clean.stdout.includes('| type (ms) | 16 | 8.5 | 8.5 | 16.0 | 16.0 | 0/1 |'),
-  );
+  assert(clean.stdout.includes('| type (ms) | 16 | 8.5 | 16.0 |'));
 
   gpui.final.coverage.unreadableStats = 1;
   const partial = await summarize();
@@ -94,4 +90,4 @@ try {
 } finally {
   await rm(dir, { recursive: true, force: true });
 }
-console.log('Paired summary coverage checks passed');
+console.log('GPUI summary coverage checks passed');

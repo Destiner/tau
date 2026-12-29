@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { computed, ref } from 'vue';
+import { computed, ref } from '@vue/reactivity';
 
 import {
   createController,

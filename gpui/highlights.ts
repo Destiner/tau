@@ -16,7 +16,7 @@ const maxLength = 20_000;
 const maxSpans = 4_096;
 const prefix = '--tau-code-';
 
-// Vue paints translucent syntax over --sunk, not the theme's editor background.
+// Composite translucent syntax over the code surface, not the theme's editor background.
 const backgrounds = { light: 0xebeef0, dark: 0x080b11 };
 
 function color(value: string, background: number): number | undefined {
@@ -141,7 +141,7 @@ function highlights(text: string, language: string): Span[] | undefined {
           return undefined;
         cursor = tokenEnd;
       }
-      // Preserve original CRLFs, omitted tokens and newlines with Vue's foreground.
+      // Preserve original CRLFs, omitted tokens and newlines with the default foreground.
       lineStart = end + (index < lines.length - 1 ? 1 : 0);
       if (!append(cursor, lineStart)) return undefined;
     }

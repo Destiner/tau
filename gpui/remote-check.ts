@@ -50,7 +50,7 @@ async function main(): Promise<void> {
               await expect('id:open-local', { disabled: null });
               await expect('id:open-remote', { disabled: null });
               const [menu] = await run('find id:open-project-menu');
-              assert.equal(menu?.bounds.width, 176, 'Vue project menu width');
+              assert.equal(menu?.bounds.width, 176, 'Project menu width');
             };
             const openRemote = async (): Promise<void> => {
               await openMenu();

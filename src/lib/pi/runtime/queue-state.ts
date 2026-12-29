@@ -4,7 +4,7 @@ import {
 } from '../../../composables/state';
 import { settleAttachmentSend } from '../../attachments';
 import { emptyQueue, queueHasWork } from '../queue';
-import { rpcSpanKey, endPendingRpcSpan } from '../rpc-bookkeeping';
+import { rpcRequestKey, finishPendingRpc } from '../rpc-bookkeeping';
 
 const QUEUE_REQUEST_TIMEOUT_MS = 8_000;
 
@@ -70,9 +70,8 @@ function resetQueue(
     )
       continue;
     queueWaiters.delete(id);
-    endPendingRpcSpan(
-      rpcSpanKey(controller.runtimeId, waiter.generation, id),
-      'abandoned_replacement',
+    finishPendingRpc(
+      rpcRequestKey(controller.runtimeId, waiter.generation, id),
     );
     waiter.resolve('uncertain');
   }

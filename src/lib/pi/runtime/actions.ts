@@ -9,7 +9,6 @@ import {
   type SessionController,
 } from '../../../composables/state';
 import { errorCopy } from '../../error-copy';
-import { TraceContext } from '../../telemetry/trace-context';
 
 import { discardExtensionDialog } from './extensions';
 import { setHistoryLoading, revealCachedHistory } from './history';
@@ -19,10 +18,7 @@ import {
   watchSessionReplacement,
 } from './lifecycle';
 
-async function submitExtensionDialog(
-  value: string | boolean,
-  parentContext?: TraceContext,
-): Promise<void> {
+async function submitExtensionDialog(value: string | boolean): Promise<void> {
   const dialog = activeExtensionDialog.value;
   if (!dialog) return;
   const response =
@@ -39,29 +35,21 @@ async function submitExtensionDialog(
             id: dialog.requestId,
             cancelled: true,
           };
-  await respondToExtensionDialog(dialog, response, parentContext);
+  await respondToExtensionDialog(dialog, response);
 }
-
-async function cancelExtensionDialog(
-  parentContext?: TraceContext,
-): Promise<void> {
+async function cancelExtensionDialog(): Promise<void> {
   const dialog = activeExtensionDialog.value;
   if (!dialog) return;
-  await respondToExtensionDialog(
-    dialog,
-    {
-      type: 'extension_ui_response',
-      id: dialog.requestId,
-      cancelled: true,
-    },
-    parentContext,
-  );
+  await respondToExtensionDialog(dialog, {
+    type: 'extension_ui_response',
+    id: dialog.requestId,
+    cancelled: true,
+  });
 }
 
 async function respondToExtensionDialog(
   dialog: ExtensionDialog,
   response: Record<string, unknown>,
-  parentContext?: TraceContext,
 ): Promise<void> {
   if (dialog.submitting) return;
   const controller = controllerByKey(dialog.controllerKey);
@@ -78,7 +66,7 @@ async function respondToExtensionDialog(
   dialog.submitting = true;
   dialog.error = '';
   try {
-    await rpc(controller, response, parentContext);
+    await rpc(controller, response);
     discardExtensionDialog(dialog.key);
     // An answered dialog is a common point for a workflow to open its next
     // session, and that swap is not reported by any event.

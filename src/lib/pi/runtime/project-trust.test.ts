@@ -1,7 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import tauReloadHelper from '../../../../src-tauri/pi-extensions/tau-reload';
+import tauReloadHelper from '../../../../native/pi-extensions/tau-reload';
 import sessionControllerFixture from '../../../../tests/support/session-controller';
 import {
   activeController,
@@ -10,10 +9,10 @@ import {
   state,
   type SessionController,
 } from '../../../composables/state';
-import { invokeTraced } from '../../telemetry';
 import type { PiBridgeEvent } from '../bridge';
 
 import { handleBridgeEvent } from './events';
+import { commandInvoke, rpcInvoke as invoke } from './invoke-fixture';
 import { rpc, startController, stopControllerProcess } from './lifecycle';
 import {
   effectiveProjectTrust,
@@ -22,17 +21,10 @@ import {
   projectTrustStatusKey,
 } from './project-trust';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
-
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 
 const first = { sessionId: 'session-1', sessionFile: '/sessions/first.jsonl' };
 const second = {
@@ -113,8 +105,8 @@ beforeEach(() => {
   state.workspace = null;
   state.activeControllerKey = '';
   vi.mocked(invoke).mockClear();
-  vi.mocked(invokeTraced).mockReset();
-  vi.mocked(invokeTraced).mockResolvedValue(undefined);
+  vi.mocked(commandInvoke).mockReset();
+  vi.mocked(commandInvoke).mockResolvedValue(undefined);
 });
 
 describe('effective project trust', () => {
@@ -154,7 +146,7 @@ describe('effective project trust', () => {
         sessionId: 'phantom',
         sessionPath: '',
       });
-      vi.mocked(invokeTraced).mockImplementation(async (command) => {
+      vi.mocked(commandInvoke).mockImplementation(async (command) => {
         if (command !== 'start_pi') return undefined as never;
         await status(
           controller,
@@ -351,12 +343,12 @@ describe('effective project trust', () => {
     await status(controller, report(false));
     await readState(controller);
     let finishStop: (() => void) | undefined;
-    vi.mocked(invokeTraced).mockReturnValueOnce(
+    vi.mocked(commandInvoke).mockReturnValueOnce(
       new Promise<void>((resolve) => {
         finishStop = resolve;
       }),
     );
-    const stopping = stopControllerProcess(controller, undefined, false);
+    const stopping = stopControllerProcess(controller, false);
     expect(effectiveProjectTrust(controller)).toBeUndefined();
     await status(controller, report(false));
     finishStop?.();
@@ -376,7 +368,7 @@ it('does not inherit commands from a launch already in flight when trust was sav
   });
   other.commands = [{ name: 'other', source: 'extension' }];
   other.commandsLoaded = true;
-  vi.mocked(invokeTraced).mockImplementation(async (command) => {
+  vi.mocked(commandInvoke).mockImplementation(async (command) => {
     if (command !== 'start_pi') return undefined as never;
     markProjectTrustGranted();
     return 2 as never;

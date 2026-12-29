@@ -39,7 +39,7 @@ try {
   assert(Number.isSafeInteger(cadence) && cadence >= 0 && cadence <= 60000);
   report({ rounds, cadence });
   await withIsolatedPi(turns.model, async (profile) => {
-    const { env, sessions } = await seed(profile, 'gpui', 'mixed');
+    const { env, sessions } = await seed(profile, 'mixed');
     const initial = await Promise.all(
       sessions.map((path) => readFile(path, 'utf8')),
     );

@@ -14,8 +14,6 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { nextTick } from 'vue';
-
 import {
   createController,
   createPhantomSession,
@@ -26,7 +24,7 @@ import {
 } from '../src/composables/state';
 import {
   AttachmentDraftStore,
-  enableAttachmentDraftStore,
+  getAttachmentDraftStore,
   flushAttachmentDrafts,
   observeAttachmentDrafts,
   type DraftIdentity,
@@ -38,6 +36,7 @@ import {
   restoreAttachmentReview,
 } from '../src/lib/attachments';
 import { installNativeTransport } from '../src/lib/native-transport';
+import { afterChanges } from '../src/lib/observation';
 
 import {
   attachmentDraftLimits,
@@ -402,19 +401,19 @@ async function observeAndFlush(): Promise<void> {
     const installed = await openAttachmentDrafts();
     try {
       assert.equal(
-        enableAttachmentDraftStore(),
+        getAttachmentDraftStore(),
         installed.store,
-        'Bun opt-in must not need IndexedDB',
+        'The installed native store must be used for recovery',
       );
       attach(controller);
       observeAttachmentDrafts(
         () => state.controllers,
         (item) => (item === controller ? identity : undefined),
       );
-      await nextTick();
+      await afterChanges();
       await flushAttachmentDrafts(controller);
       controller.draft = 'synthetic last edit before host shutdown';
-      // stop captures synchronously even before Vue's next watcher tick.
+      // stop captures synchronously even before the next watcher flush.
       await installed.stop();
       const storage = await open();
       assert.equal(

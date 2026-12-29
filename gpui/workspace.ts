@@ -1,9 +1,10 @@
-import { computed, ref, watch, type ComputedRef } from 'vue';
+import { computed, ref, type ComputedRef } from '@vue/reactivity';
 
 import { sessionWorkInProgress } from '../src/composables/state';
 import type useTau from '../src/composables/useTau';
 import { hasAttachmentWork } from '../src/lib/attachments';
 import { invoke } from '../src/lib/native-transport';
+import { watch } from '../src/lib/observation';
 
 type WorkspaceAction = {
   type: 'workspace';
@@ -201,12 +202,13 @@ function createWorkspace(
     if (native && !app) void load(opening.value);
   }
   const stop = watch(
-    [
-      firstRun,
-      (): boolean => tau.state.initializing,
-      (): typeof tau.state.projectRemoval => tau.state.projectRemoval,
-      (): typeof tau.state.projectRename => tau.state.projectRename,
-    ],
+    () =>
+      [
+        firstRun.value,
+        tau.state.initializing,
+        tau.state.projectRemoval,
+        tau.state.projectRename,
+      ] as const,
     ([empty, initializing]) => {
       if (empty && !initializing && !app) open();
     },

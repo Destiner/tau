@@ -1,9 +1,10 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { invoke } from '../native-transport';
 
 import { createFrontendOwnership } from './ownership';
 
-vi.mock('@tauri-apps/api/core', () => ({
+vi.mock('../native-transport', () => ({
   invoke: vi.fn(),
 }));
 
@@ -21,11 +22,7 @@ describe('Pi frontend ownership', () => {
     await Promise.all([ownership.claim(), ownership.claim()]);
     await ownership.claim();
 
-    expect(mockInvoke).toHaveBeenNthCalledWith(
-      1,
-      'read_pi_frontend_revision',
-      expect.any(Object),
-    );
+    expect(mockInvoke).toHaveBeenNthCalledWith(1, 'read_pi_frontend_revision');
     expect(mockInvoke).toHaveBeenNthCalledWith(
       2,
       'claim_pi_frontend',

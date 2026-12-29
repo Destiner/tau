@@ -11,7 +11,6 @@ import {
   syncAfterCommand,
   retryCompactionRefresh,
 } from '../../lib/pi/runtime';
-import { startActionMilestones } from '../../lib/telemetry';
 import { advanceArchiveRevision, archiveRevision } from '../archive-revision';
 import {
   activeController,
@@ -41,13 +40,9 @@ import {
 import {
   beginNavigation,
   cancelSavedPreview,
-  trackSelection,
-  trackSelectionWrite,
   readSavedSession,
 } from './navigation';
-import controllerTelemetryScope from './telemetry-scope';
 import { writeWorkspace, archiveIntent } from './workspace-writes';
-
 // oxlint-disable-next-line typescript/explicit-function-return-type
 function createSessions() {
   async function archiveSession(
@@ -74,7 +69,6 @@ function createSessions() {
       else await newSession(updatedProject);
       return;
     }
-
     const intent = archiveIntent.get(session) ?? {
       confirmed: session.archived,
     };
@@ -106,7 +100,6 @@ function createSessions() {
       if (!isSessionSelected(project, session)) errorController.unread = true;
     }
   }
-
   async function unarchiveSession(
     project: ProjectSummary,
     session: SessionSummary,
@@ -130,147 +123,97 @@ function createSessions() {
       setWorkspaceError(errorCopy.restoreSession);
     }
   }
-
   async function newSession(
     project: ProjectSummary,
     bootstrap = false,
   ): Promise<SessionController | undefined> {
     if (!bootstrap && projectActionsDisabled.value) return;
     beginNavigation();
-    const milestones = startActionMilestones('session.new');
-    const actionSpan = milestones.span;
-    try {
-      const previous = activeController.value;
-      removeEmptyActivePhantom();
-      const controllerKey = nextControllerKey();
-      const session = createPhantomSession(project.path, controllerKey);
-      const controller = createController(project, session, controllerKey);
-      inheritControllerSettings(controller, previous);
-      state.ephemeralSessions.push(session);
-      if (project.collapsed) {
-        project.collapsed = false;
-        void persistExpandedProject(project.path, actionSpan.context);
-      }
-      setActiveSessionView(project, session, controller);
-      cancelSavedPreview();
-      trackSelection(controller, milestones, project.path, session.id);
-      trackSelectionWrite(
-        persistProjectSelection(project.path, controller, actionSpan.context),
-        milestones,
-      );
-      releaseIdleRuntimes();
-      if (
-        runtimeAvailable(project) &&
-        (!controller.currentModelId ||
-          controller.models.length === 0 ||
-          controller.efforts.length === 0 ||
-          !controller.commandsLoaded)
-      ) {
-        await startController(
-          controller,
-          project,
-          undefined,
-          false,
-          actionSpan.context,
-        );
-      }
-      return controller;
-    } finally {
-      actionSpan.end();
+    const previous = activeController.value;
+    removeEmptyActivePhantom();
+    const controllerKey = nextControllerKey();
+    const session = createPhantomSession(project.path, controllerKey);
+    const controller = createController(project, session, controllerKey);
+    inheritControllerSettings(controller, previous);
+    state.ephemeralSessions.push(session);
+    if (project.collapsed) {
+      project.collapsed = false;
+      void persistExpandedProject(project.path);
     }
+    setActiveSessionView(project, session, controller);
+    cancelSavedPreview();
+    void persistProjectSelection(project.path, controller);
+    releaseIdleRuntimes();
+    if (
+      runtimeAvailable(project) &&
+      (!controller.currentModelId ||
+        controller.models.length === 0 ||
+        controller.efforts.length === 0 ||
+        !controller.commandsLoaded)
+    ) {
+      await startController(controller, project, undefined, false);
+    }
+    return controller;
   }
-
   async function selectSession(
     project: ProjectSummary,
     session: SessionSummary,
   ): Promise<void> {
     if (projectActionsDisabled.value) return;
     beginNavigation();
-    const milestones = startActionMilestones(
-      'session.select',
-      controllerTelemetryScope(
-        controllerForSession(project.path, session.id),
-        session.id,
-      ),
-    );
-    const actionSpan = milestones.span;
-    try {
-      const alreadySelected =
-        project.path === state.activeProjectPath &&
-        session.id === state.activeSessionId;
-      if (alreadySelected) {
-        const controller = ensureController(project, session);
-        state.activeControllerKey = controller.key;
-        state.activeSessionPath = controller.sessionPath;
-        if (controller) {
-          controller.unread = false;
-          void retryCompactionRefresh(controller);
-          if (controller.commandRefreshFailed && controller.generation)
-            void syncAfterCommand(controller);
-          if (controller.runtimeDisconnected)
-            reopenRecoveryFeedback(controller);
-          if (
-            !controller.phantom &&
-            !controller.ready &&
-            !controller.starting &&
-            !controller.runtimeDisconnected
-          ) {
-            readSavedSession(project, session, controller);
-            await startController(
-              controller,
-              project,
-              session.path,
-              false,
-              actionSpan.context,
-            );
-          }
-        }
-        return;
-      }
-
-      removeEmptyActivePhantom();
+    const alreadySelected =
+      project.path === state.activeProjectPath &&
+      session.id === state.activeSessionId;
+    if (alreadySelected) {
       const controller = ensureController(project, session);
-      setActiveSessionView(project, session, controller);
-      if (
-        !session.path ||
-        controller.messagesLoaded ||
-        controller.messages.length
-      )
-        cancelSavedPreview();
-      if (controller.runtimeDisconnected) reopenRecoveryFeedback(controller);
-      controller.unread = false;
-      void retryCompactionRefresh(controller);
-      if (controller.commandRefreshFailed && controller.generation)
-        void syncAfterCommand(controller);
-      trackSelection(controller, milestones, project.path, session.id);
-      trackSelectionWrite(
-        persistProjectSelection(project.path, controller, actionSpan.context),
-        milestones,
-      );
-      releaseIdleRuntimes();
-
-      if (controller.ready && !controller.messagesLoaded)
-        readSavedSession(project, session, controller);
-      if (
-        controller.phantom ||
-        controller.ready ||
-        controller.starting ||
-        controller.runtimeDisconnected
-      )
-        return;
-      readSavedSession(project, session, controller);
-      await startController(
-        controller,
-        project,
-        session.path,
-        false,
-        actionSpan.context,
-      );
-    } finally {
-      actionSpan.end();
+      state.activeControllerKey = controller.key;
+      state.activeSessionPath = controller.sessionPath;
+      if (controller) {
+        controller.unread = false;
+        void retryCompactionRefresh(controller);
+        if (controller.commandRefreshFailed && controller.generation)
+          void syncAfterCommand(controller);
+        if (controller.runtimeDisconnected) reopenRecoveryFeedback(controller);
+        if (
+          !controller.phantom &&
+          !controller.ready &&
+          !controller.starting &&
+          !controller.runtimeDisconnected
+        ) {
+          readSavedSession(project, session, controller);
+          await startController(controller, project, session.path, false);
+        }
+      }
+      return;
     }
+    removeEmptyActivePhantom();
+    const controller = ensureController(project, session);
+    setActiveSessionView(project, session, controller);
+    if (
+      !session.path ||
+      controller.messagesLoaded ||
+      controller.messages.length
+    )
+      cancelSavedPreview();
+    if (controller.runtimeDisconnected) reopenRecoveryFeedback(controller);
+    controller.unread = false;
+    void retryCompactionRefresh(controller);
+    if (controller.commandRefreshFailed && controller.generation)
+      void syncAfterCommand(controller);
+    void persistProjectSelection(project.path, controller);
+    releaseIdleRuntimes();
+    if (controller.ready && !controller.messagesLoaded)
+      readSavedSession(project, session, controller);
+    if (
+      controller.phantom ||
+      controller.ready ||
+      controller.starting ||
+      controller.runtimeDisconnected
+    )
+      return;
+    readSavedSession(project, session, controller);
+    await startController(controller, project, session.path, false);
   }
   return { archiveSession, unarchiveSession, newSession, selectSession };
 }
-
 export default createSessions;

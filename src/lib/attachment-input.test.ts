@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  clipboardImages,
-  droppedFiles,
   intakeAttachments,
   safeAttachmentName,
   selectionError,
@@ -105,43 +103,5 @@ describe('attachment intake', () => {
   it('strips directional controls, paths and line breaks from display names', () => {
     expect(safeAttachmentName('../a\n\u202e.txt')).toBe('..a.txt');
     expect(safeAttachmentName('')).toBe('Untitled');
-  });
-});
-
-describe('desktop file representations', () => {
-  it('uses image items once rather than duplicating the files representation', () => {
-    const image = new File(['png'], 'screen.png', { type: 'image/png' });
-    const data = {
-      items: [
-        { kind: 'file', type: 'image/png', getAsFile: (): File => image },
-      ],
-      files: [image],
-    } as unknown as DataTransfer;
-    expect(clipboardImages(data)).toEqual([image]);
-    expect(
-      clipboardImages({
-        items: [],
-        files: [source()],
-      } as unknown as DataTransfer),
-    ).toEqual([]);
-  });
-
-  it('rejects folders and unreadable drop items rather than sending a partial set', () => {
-    const folder = {
-      kind: 'file',
-      webkitGetAsEntry: (): { isDirectory: boolean } => ({ isDirectory: true }),
-    };
-    expect(
-      droppedFiles({
-        items: [folder],
-        files: [source()],
-      } as unknown as DataTransfer),
-    ).toBeUndefined();
-    expect(
-      droppedFiles({
-        items: [{ kind: 'file' }],
-        files: [],
-      } as unknown as DataTransfer),
-    ).toBeUndefined();
   });
 });

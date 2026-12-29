@@ -39,7 +39,7 @@ fn needs_markdown(text: &str) -> bool {
         })
 }
 
-// Vue gives block content the full transcript column, but fits short
+// Give block content the full transcript column, but fit short
 // paragraphs (including inline code and emphasis) to their contents.
 pub fn structured(text: &str) -> bool {
     text.lines().any(|line| {
@@ -95,7 +95,7 @@ fn prose_style(theme: Theme, user: bool) -> TextViewStyle {
     let size = theme.prose_size;
     let code_size = size * 0.88;
     let dark = rgb(theme.canvas).r < 0.5;
-    // Markdown has separate link and sunk tokens in Vue; neither is the
+    // Markdown has separate link and sunk tokens; neither is the
     // application accent or sidebar panel color.
     let link = if dark { 0x59c2ff } else { 0x22a4e6 };
     let sunk = if user {
@@ -167,7 +167,7 @@ fn prose_style(theme: Theme, user: bool) -> TextViewStyle {
                 .px(px(11.))
                 .py(px(6.))
                 .whitespace_nowrap()
-                // Vue has row separators, not a vertical cell grid. Kit's
+                // Use row separators, not a vertical cell grid. Kit's
                 // inter-column slack inherits this color, not the row rule.
                 .border_color(rgba(0x00000000)),
         )
@@ -412,8 +412,7 @@ impl Block {
             _ => None,
         }
     }
-    // The built Vue heading rule wins over the lower-specificity :where()
-    // for adjacent headings. Match its measured 1.2em section margin.
+    // Keep the 1.2em section margin even between adjacent headings.
     fn gap(&self, previous: &Block) -> f32 {
         match (self.heading_size(), previous.heading_size()) {
             (Some(size), _) => size * 1.2,

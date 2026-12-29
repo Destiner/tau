@@ -7,7 +7,7 @@ import { TAU_ATTACHMENTS_COMMAND } from '../extension-command';
 import { handleAttachmentFrame, stageAttachments } from './attachment-transfer';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+vi.mock('../../native-transport', () => ({ invoke }));
 vi.mock('../ownership', () => ({
   piOwnerArgs: (): { ownerId: string } => ({ ownerId: 'owner' }),
 }));

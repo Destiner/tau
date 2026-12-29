@@ -47,16 +47,7 @@ static void verify(unsigned long pid) {
     Window focus;
     int revert;
     XGetInputFocus(display, &focus, &revert);
-    // GTK may hand focus to its own embedded WebKit child on a click.
-    while (focus != window) {
-        Window root, parent, *children;
-        unsigned count;
-        require(focus != None && focus != PointerRoot &&
-                    XQueryTree(display, focus, &root, &parent, &children, &count) &&
-                    parent != None, "Benchmark window lost focus");
-        if (children) XFree(children);
-        focus = parent;
-    }
+    require(focus == window, "Benchmark window lost focus");
 }
 
 // Count dark text, excluding the light placeholder, orange insertion caret and canvas.

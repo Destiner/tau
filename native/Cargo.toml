@@ -1,0 +1,33 @@
+[package]
+name = "tau"
+version = "0.5.3"
+description = "Native services for the Tau GPUI desktop app"
+authors = ["Destiner"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "tau_lib"
+
+[features]
+default = []
+gpui-app = ["dep:url", "dep:objc2-app-kit", "dep:objc2-foundation"]
+
+[dependencies]
+base64 = "0.22"
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = { optional = true, version = "2" }
+shell-words = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSURL"], optional = true }

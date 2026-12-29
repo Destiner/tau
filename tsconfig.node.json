@@ -26,11 +26,5 @@
     "lib": ["ES2022"],
     "types": ["node"]
   },
-  "include": [
-    "vite.config.ts",
-    "vite.e2e.config.ts",
-    "playwright.config.ts",
-    "eslint.config.js",
-    "scripts/**/*.ts"
-  ]
+  "include": ["scripts/**/*.ts"]
 }

@@ -1,20 +1,14 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import sessionControllerFixture from '../../../../tests/support/session-controller';
 import { state, type SessionController } from '../../../composables/state';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
+import { rpcInvoke as invoke } from './invoke-fixture';
 
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 
 const mockInvoke = vi.mocked(invoke);
 
@@ -53,9 +47,9 @@ beforeEach(async () => {
   state.remoteDialogMode = 'add';
   state.remoteConnectionError = '';
   state.remoteConnecting = false;
-  const telemetry = await import('../../telemetry');
-  vi.mocked(telemetry.invokeTraced).mockReset();
-  vi.mocked(telemetry.invokeTraced).mockResolvedValue(undefined);
+  const transport = await import('./invoke-fixture');
+  vi.mocked(transport.commandInvoke).mockReset();
+  vi.mocked(transport.commandInvoke).mockResolvedValue(undefined);
 });
 
 describe('project selection persistence', () => {
@@ -93,7 +87,7 @@ describe('project selection persistence', () => {
   }
 
   it('keeps an unregistered real-ID selection frontend-owned', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { persistProjectSelection } = await import('./index');
     const controller = makeController({
       sessionId: 'extension-session',
@@ -101,18 +95,15 @@ describe('project selection persistence', () => {
       phantom: false,
     });
     setWorkspaceSessions(controller, false);
-    vi.mocked(telemetry.invokeTraced).mockResolvedValue(state.workspace!);
+    vi.mocked(transport.commandInvoke).mockResolvedValue(state.workspace!);
 
     await persistProjectSelection(controller.projectPath, controller);
 
-    expect(telemetry.invokeTraced).toHaveBeenCalledWith(
-      'set_active_project',
-      { path: controller.projectPath },
-      undefined,
-    );
-    expect(telemetry.invokeTraced).not.toHaveBeenCalledWith(
+    expect(transport.commandInvoke).toHaveBeenCalledWith('set_active_project', {
+      path: controller.projectPath,
+    });
+    expect(transport.commandInvoke).not.toHaveBeenCalledWith(
       'set_active_session',
-      expect.anything(),
       expect.anything(),
     );
     expect(controller.feedback).toEqual([]);
@@ -120,35 +111,30 @@ describe('project selection persistence', () => {
   });
 
   it('persists a registered session selection', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { persistProjectSelection } = await import('./index');
     const controller = makeController();
     setWorkspaceSessions(controller, true);
-    vi.mocked(telemetry.invokeTraced).mockResolvedValue(state.workspace!);
+    vi.mocked(transport.commandInvoke).mockResolvedValue(state.workspace!);
 
     await persistProjectSelection(controller.projectPath, controller);
 
-    expect(telemetry.invokeTraced).toHaveBeenCalledWith(
-      'set_active_session',
-      {
-        projectPath: controller.projectPath,
-        sessionId: controller.sessionId,
-      },
-      undefined,
-    );
-    expect(telemetry.invokeTraced).not.toHaveBeenCalledWith(
+    expect(transport.commandInvoke).toHaveBeenCalledWith('set_active_session', {
+      projectPath: controller.projectPath,
+      sessionId: controller.sessionId,
+    });
+    expect(transport.commandInvoke).not.toHaveBeenCalledWith(
       'set_active_project',
-      expect.anything(),
       expect.anything(),
     );
   });
 
   it('warns when a registered session selection cannot be persisted', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { persistProjectSelection } = await import('./index');
     const controller = makeController();
     setWorkspaceSessions(controller, true);
-    vi.mocked(telemetry.invokeTraced).mockRejectedValueOnce(
+    vi.mocked(transport.commandInvoke).mockRejectedValueOnce(
       new Error('Native persistence failed'),
     );
 

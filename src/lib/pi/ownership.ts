@@ -1,4 +1,4 @@
-import { invokeTraced } from '../telemetry';
+import { invoke } from '../native-transport';
 
 type OwnershipFailureKind = 'conflict' | 'retryable';
 
@@ -48,11 +48,9 @@ function createFrontendOwnership(ownerId = newOwnerId()): FrontendOwnership {
       if (claimPromise) return claimPromise;
       claimPromise = (async (): Promise<void> => {
         if (expectedRevision === undefined) {
-          expectedRevision = await invokeTraced<number>(
-            'read_pi_frontend_revision',
-          );
+          expectedRevision = await invoke<number>('read_pi_frontend_revision');
         }
-        await invokeTraced('claim_pi_frontend', { ownerId, expectedRevision });
+        await invoke('claim_pi_frontend', { ownerId, expectedRevision });
       })().catch((error: unknown): never => {
         claimPromise = undefined;
         throw new OwnershipClaimError(ownershipFailureKind(error));
@@ -63,8 +61,9 @@ function createFrontendOwnership(ownerId = newOwnerId()): FrontendOwnership {
 }
 
 const frontendOwnership = createFrontendOwnership();
-
-function piOwnerArgs(): { ownerId: string } {
+function piOwnerArgs(): {
+  ownerId: string;
+} {
   return { ownerId: frontendOwnership.ownerId };
 }
 

@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { invoke } from '../lib/native-transport';
 import type { PiBridgeEvent } from '../lib/pi/bridge';
 
 import type {
@@ -36,9 +36,7 @@ const mocks = vi.hoisted(() => ({
   activeSessionId: '',
   generation: 0,
   revives: true,
-  listener: undefined as
-    | ((event: { payload: PiBridgeEvent }) => void)
-    | undefined,
+  listener: undefined as ((event: PiBridgeEvent) => void) | undefined,
 }));
 
 function snapshot(): WorkspaceSnapshot {
@@ -67,7 +65,7 @@ function snapshot(): WorkspaceSnapshot {
   };
 }
 
-vi.mock('@tauri-apps/api/core', () => ({
+vi.mock('../lib/native-transport', () => ({
   invoke: vi.fn(async (command: string, args?: Record<string, unknown>) => {
     if (command === 'read_pi_frontend_revision') return 0;
     if (command === 'claim_pi_frontend') return undefined;
@@ -107,18 +105,10 @@ vi.mock('@tauri-apps/api/core', () => ({
     }
     return snapshot();
   }),
-}));
-
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(
-    async (
-      _event: string,
-      listener: (event: { payload: PiBridgeEvent }) => void,
-    ) => {
-      mocks.listener = listener;
-      return vi.fn();
-    },
-  ),
+  listenPi: vi.fn(async (listener: (event: PiBridgeEvent) => void) => {
+    mocks.listener = listener;
+    return vi.fn();
+  }),
 }));
 
 function emitRpc(
@@ -126,12 +116,10 @@ function emitRpc(
   value: Record<string, unknown>,
 ): void {
   mocks.listener?.({
-    payload: {
-      runtimeId: controller.runtimeId,
-      generation: controller.generation,
-      kind: 'rpc',
-      line: JSON.stringify(value),
-    },
+    runtimeId: controller.runtimeId,
+    generation: controller.generation,
+    kind: 'rpc',
+    line: JSON.stringify(value),
   });
 }
 

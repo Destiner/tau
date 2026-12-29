@@ -15,7 +15,7 @@ use crate::{
     tooltip::Hint,
 };
 
-// The same filled Phosphor paths used by Vue's UiIcon, not font glyphs.
+// Use filled Phosphor paths, not font glyphs.
 const CHEVRON_DOWN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></svg>"#;
 const CHEVRON_RIGHT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>"#;
 
@@ -1062,7 +1062,7 @@ mod tests {
     use super::{clamp_width, project_indicator, resize_key};
 
     #[test]
-    fn sidebar_resize_matches_vue_limits_and_keyboard_steps() {
+    fn sidebar_resize_respects_limits_and_keyboard_steps() {
         assert_eq!(clamp_width(0.), 200.);
         assert_eq!(clamp_width(900.), 480.);
         assert_eq!(clamp_width(260.6), 261.);
@@ -1077,7 +1077,7 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_project_uses_vue_status_priority() {
+    fn collapsed_project_uses_session_status_priority() {
         assert_eq!(project_indicator(false, ["new"].into_iter()), "");
         assert_eq!(
             project_indicator(true, ["draft", "working", "new"].into_iter()),

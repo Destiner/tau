@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { watch } from 'vue';
-
+import { watch } from '../src/lib/observation';
 import {
   extensionSuccessCases,
   composerDraft,
@@ -35,7 +34,7 @@ async function replay(name: string): Promise<void> {
     ['sandbox', 'archive'].includes(name) ? undefined : name,
   );
   const { view, dispatch } = session;
-  const tape = window.__TAU_PI_SCENARIO__;
+  const tape = session.scenario;
   const snapshot = (): typeof view.value => view.value;
   const text = (): string[] => snapshot().messages.map((m) => m.text);
   const until = async (test: () => boolean): Promise<void> => {

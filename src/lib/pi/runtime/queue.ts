@@ -5,7 +5,7 @@ import {
 } from '../../../composables/state';
 import { beginAttachmentSend, settleAttachmentSend } from '../../attachments';
 import { emptyQueue, type QueueKind, type QueueSubmission } from '../queue';
-import { rpcSpanKey, endPendingRpcSpan } from '../rpc-bookkeeping';
+import { rpcRequestKey, finishPendingRpc } from '../rpc-bookkeeping';
 import { stringValue } from '../transcript';
 
 import { prepareAttachmentMessage } from './attachment-delivery';
@@ -35,9 +35,8 @@ async function queueRpc(
       resolve(result);
     };
     const timer = setTimeout(() => {
-      endPendingRpcSpan(
-        rpcSpanKey(controller.runtimeId, controller.generation, id),
-        'timeout',
+      finishPendingRpc(
+        rpcRequestKey(controller.runtimeId, controller.generation, id),
       );
       complete('uncertain');
     }, QUEUE_REQUEST_TIMEOUT_MS);

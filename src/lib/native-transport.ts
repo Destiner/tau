@@ -1,7 +1,7 @@
-import { invoke as tauriInvoke, type InvokeArgs } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-
 import type { PiBridgeEvent } from './pi/bridge';
+
+type InvokeArgs = Record<string, unknown>;
+type UnlistenFn = () => void;
 
 interface NativeTransport {
   invoke: <T>(command: string, args?: InvokeArgs) => Promise<T>;
@@ -17,17 +17,17 @@ function installNativeTransport(transport: NativeTransport): void {
 }
 
 function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
-  return installed
-    ? installed.invoke<T>(command, args)
-    : tauriInvoke<T>(command, args);
+  if (!installed)
+    return Promise.reject(new Error('Native transport not installed'));
+  return installed.invoke<T>(command, args);
 }
 
 async function listenPi(
   handler: (event: PiBridgeEvent) => void,
 ): Promise<UnlistenFn> {
-  if (installed) return installed.listen(handler);
-  return listen<PiBridgeEvent>('pi-event', ({ payload }) => handler(payload));
+  if (!installed) throw new Error('Native transport not installed');
+  return installed.listen(handler);
 }
 
-export type { NativeTransport };
+export type { InvokeArgs, NativeTransport, UnlistenFn };
 export { installNativeTransport, invoke, listenPi };

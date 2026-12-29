@@ -10,11 +10,12 @@ import {
 } from 'node:path';
 import { inflateSync } from 'node:zlib';
 
-import { computed, shallowRef, watch, type ComputedRef } from 'vue';
+import { computed, shallowRef, type ComputedRef } from '@vue/reactivity';
 
 import type useTau from '../src/composables/useTau';
 import { classifyFilePreview } from '../src/lib/file-preview';
 import { invoke } from '../src/lib/native-transport';
+import { watch } from '../src/lib/observation';
 
 type Tau = ReturnType<typeof useTau>;
 interface FileLink {
@@ -84,7 +85,7 @@ function scopeOf(tau: Tau): Scope | undefined {
   )
     return;
   const path = project.workingDirectory;
-  // Explicit static inspection is not Pi execution trust (matching Vue's viewer).
+  // Explicit static inspection is not Pi execution trust.
   if (
     project.path !== path ||
     !isAbsolute(path) ||

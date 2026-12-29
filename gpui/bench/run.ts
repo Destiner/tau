@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -12,7 +12,6 @@ import { withIsolatedPi, type Profile } from '../isolated-pi';
 import seed from './fixture';
 import { interval, parseStat, snapshot, type Snapshot } from './process';
 
-type Shell = 'tauri' | 'gpui';
 type Area = [number, number, number, number, number, number];
 type Op = 'tap' | 'watch' | 'resize' | 'type' | 'wheel' | 'send' | 'close';
 
@@ -24,10 +23,7 @@ const chunks = Array.from(
   (_, i) => `${i && i % 10 === 0 ? '\n\n' : ''}unit ${i} `,
 );
 chunks.push('\n\n' + 'M'.repeat(50));
-const binaries = {
-  gpui: 'gpui/target/release/tau-gpui',
-  tauri: 'src-tauri/target/release/tau',
-};
+const binary = 'gpui/target/release/tau-gpui';
 const repo = join(import.meta.dirname, '../..');
 let stage = 'prepare';
 
@@ -63,7 +59,7 @@ async function attach(pid: number): Promise<string> {
         '^Tau$',
       );
     } catch {
-      // The hidden Tauri window is not a ready frame.
+      // The desktop window may not be ready yet.
     }
     if (id) {
       assert(/^\d+$/.test(id));
@@ -73,39 +69,6 @@ async function attach(pid: number): Promise<string> {
     await wait(8);
   }
   throw new Error('Missing desktop window');
-}
-
-async function configure(
-  env: NodeJS.ProcessEnv,
-  shell: Shell,
-): Promise<number> {
-  env.SHELL = '/bin/sh';
-  env.GDK_BACKEND = 'x11';
-  env.GTK_THEME = 'Adwaita:light';
-  delete env.WAYLAND_DISPLAY;
-  if (shell === 'gpui') return 0;
-  // Match the native 1100 x 740 viewport, allowing for GTK's menu bar.
-  const dir = join(env.XDG_CONFIG_HOME!, 'com.destiner.tau');
-  await mkdir(dir, { mode: 0o700 });
-  await writeFile(
-    join(dir, '.window-state.json'),
-    JSON.stringify({
-      main: {
-        width: 1100,
-        height: 765,
-        x: 410,
-        y: 120,
-        prev_x: 410,
-        prev_y: 120,
-        decorated: true,
-        visible: true,
-        fullscreen: false,
-        maximized: false,
-      },
-    }),
-    { flag: 'wx', mode: 0o600 },
-  );
-  return 25;
 }
 
 async function verifyReply(path: string): Promise<void> {
@@ -189,7 +152,7 @@ async function sustainedScroll(
   return { observation, cpu };
 }
 
-async function measure(shell: Shell, helper: string): Promise<void> {
+async function measure(helper: string): Promise<void> {
   stage = 'profile';
   const emitted: number[] = [];
   await withIsolatedPi(
@@ -203,11 +166,13 @@ async function measure(shell: Shell, helper: string): Promise<void> {
       }
     },
     async (profile: Profile) => {
-      const { env, sessions } = await seed(profile, shell);
-      const top = await configure(env, shell);
+      const { env, sessions } = await seed(profile);
+      const top = 0;
+      env.SHELL = '/bin/sh';
+      delete env.WAYLAND_DISPLAY;
       stage = 'launch';
       const start = now();
-      const app = spawn(join(repo, binaries[shell]), [], {
+      const app = spawn(join(repo, binary), [], {
         env,
         cwd: env.HOME,
         detached: true,
@@ -280,7 +245,7 @@ async function measure(shell: Shell, helper: string): Promise<void> {
         ): Promise<void> => probe(name, 'tap', target, 78, 82 + row * 29 + top);
         const identities = new Map<number, number>();
         const sample = async (count: number): Promise<Snapshot> => {
-          const launches = await profile.launches(shell);
+          const launches = await profile.launches();
           assert.equal(launches.length, count);
           for (const launch of launches)
             assert(launch.session && sessions.includes(launch.session));
@@ -306,9 +271,7 @@ async function measure(shell: Shell, helper: string): Promise<void> {
             identities.set(child.pid, child.startTicks);
           }
           assert.equal(identities.size, count);
-          assert(
-            shot.groups[shell === 'gpui' ? 'bun' : 'webkit'].processes > 0,
-          );
+          assert(shot.groups.bun.processes > 0);
           assert.equal(shot.total.memoryProcesses, shot.total.processes);
           return shot;
         };
@@ -399,7 +362,7 @@ async function measure(shell: Shell, helper: string): Promise<void> {
           ])) ?? [];
         assert.equal(code, 0);
         stage = 'cleanup';
-        // WebKit can release helpers just after GTK exits; don't count zombies
+        // Helpers may exit after the window; don't count zombies
         // awaiting reaping or recycled PIDs as application processes.
         const cleanup = now();
         for (const p of final.processes) {
@@ -420,9 +383,9 @@ async function measure(shell: Shell, helper: string): Promise<void> {
             await wait(40);
           }
         }
-        // A different workload must never enter the paired latency summary.
+        // A different workload must never enter the latency summary.
         if (scroll) {
-          console.log(JSON.stringify({ shell, scroll }));
+          console.log(JSON.stringify({ shell: 'gpui', scroll }));
           return;
         }
         const memory = ({
@@ -441,7 +404,7 @@ async function measure(shell: Shell, helper: string): Promise<void> {
         });
         console.log(
           JSON.stringify({
-            shell,
+            shell: 'gpui',
             shown,
             readable,
             modelReady,
@@ -475,8 +438,7 @@ async function measure(shell: Shell, helper: string): Promise<void> {
   );
 }
 
-const shell = process.argv[2];
-assert(shell === 'tauri' || shell === 'gpui', 'Expected tauri or gpui');
+assert(process.argv.length === 2, 'Usage: bun gpui/bench/run.ts');
 assert(
   process.platform === 'linux' &&
     process.env.DISPLAY &&
@@ -498,14 +460,14 @@ try {
     '-lX11',
     '-lXtst',
   ]);
-  await measure(shell, helper);
+  await measure(helper);
 } catch (error) {
   const details = error as { stderr?: string; code?: string };
   const reason = details.stderr?.match(
     /^(Target timed out: before=\d+ after=\d+|Target already visible|Unexpected window owner|Pointer or modifier interference|Benchmark window lost focus)/,
   )?.[1];
   console.error(
-    `Benchmark failed: ${shell} ${stage} ${reason ?? details.code ?? 'unexpected failure'}`,
+    `Benchmark failed: GPUI ${stage} ${reason ?? details.code ?? 'unexpected failure'}`,
   );
   process.exitCode = 1;
 } finally {

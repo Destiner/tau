@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend:
+  controller:
     runs-on: boat
     timeout-minutes: 30
     steps:
@@ -32,35 +32,10 @@ jobs:
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
       - run: bun install --frozen-lockfile
       - run: bun run lint
-      - run: bun run build
-      - run: bun run test:gpui
-      - name: Install Chromium for rendered-text tests
-        run: bun x playwright install --with-deps chromium
+      - run: bun run typecheck
       - run: bun run test
-
-  browser:
-    runs-on: boat
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: package.json
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
-      - run: bun install --frozen-lockfile
-      - name: Install Chromium
-        run: bun x playwright install --with-deps chromium
-      - name: Browser tests
-        run: bun run test:e2e --retries=1
+      - run: bun run test:gpui
+      - run: bun run test:gpui:bench
 
   native:
     runs-on: boat
@@ -85,34 +60,29 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf \
-            openssh-client tcsh
+            build-essential openssh-client tcsh
       - name: Set up Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup override set stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
-          key: boat-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/rust-toolchain*') }}
-      - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
-      # Tauri embeds frontendDist even during Cargo checks and tests.
-      # Typechecking runs in the frontend lane; native Pi fakes also need Bun.
-      - run: bun x vite build
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+          workspaces: native -> target
+          key: boat-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain*') }}
+      - run: cargo fmt --check --manifest-path native/Cargo.toml
+      - run: cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path native/Cargo.toml
 
   check:
     if: always()
-    needs: [frontend, browser, native]
+    needs: [controller, native]
     runs-on: boat
     steps:
       - name: Require all lanes to pass
         env:
           RESULTS: ${{ join(needs.*.result, ',') }}
         run: |
-          if [[ "$RESULTS" != "success,success,success" ]]; then
+          if [[ "$RESULTS" != "success,success" ]]; then
             echo "CI lanes did not all pass: $RESULTS"
             exit 1
           fi

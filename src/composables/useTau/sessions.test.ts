@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { invoke } from '../../lib/native-transport';
 import type { PiBridgeEvent } from '../../lib/pi/bridge';
 import {
   effectiveProjectTrust,
@@ -31,13 +31,10 @@ const mocks = vi.hoisted(() => ({
   workspace: null as WorkspaceSnapshot | null,
   modelScope: [] as string[],
   generation: 0,
-  listener: undefined as
-    | ((event: { payload: PiBridgeEvent }) => void)
-    | undefined,
-  projectSelection: null as string | null,
+  listener: undefined as ((event: PiBridgeEvent) => void) | undefined,
 }));
 
-vi.mock('@tauri-apps/api/core', () => ({
+vi.mock('../../lib/native-transport', () => ({
   invoke: vi.fn(
     async (
       command: string,
@@ -85,22 +82,11 @@ vi.mock('@tauri-apps/api/core', () => ({
       return mocks.workspace;
     },
   ),
-}));
 
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(
-    async (
-      _event: string,
-      listener: (event: { payload: PiBridgeEvent }) => void,
-    ) => {
-      mocks.listener = listener;
-      return vi.fn();
-    },
-  ),
-}));
-
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  open: vi.fn(async () => mocks.projectSelection),
+  listenPi: vi.fn(async (listener: (event: PiBridgeEvent) => void) => {
+    mocks.listener = listener;
+    return vi.fn();
+  }),
 }));
 
 beforeEach(() => {
@@ -203,7 +189,6 @@ describe('session drafts and selection', () => {
       projects: [project],
     };
     mocks.workspace = importedWorkspace;
-    mocks.projectSelection = project.path;
     mocks.generation = 0;
     vi.mocked(invoke).mockClear();
 
@@ -216,7 +201,7 @@ describe('session drafts and selection', () => {
     state.ephemeralSessions.splice(0);
     state.workspace = { activeProjectPath: '', piPath: null, projects: [] };
 
-    await addLocalProject();
+    await addLocalProject(project.path);
 
     expect(canDraft.value).toBe(true);
     expect(state.activeProjectPath).toBe(project.path);
@@ -235,7 +220,6 @@ describe('session drafts and selection', () => {
               'get_available_models',
         ),
     ).toBe(true);
-    mocks.projectSelection = null;
   });
 
   it('switches away from a working session while preserving its state', async () => {
@@ -3148,12 +3132,10 @@ function emitRpc(
   value: unknown,
 ): void {
   mocks.listener?.({
-    payload: {
-      runtimeId: controller.runtimeId,
-      generation: controller.generation,
-      kind: 'rpc',
-      line: JSON.stringify(value),
-    },
+    runtimeId: controller.runtimeId,
+    generation: controller.generation,
+    kind: 'rpc',
+    line: JSON.stringify(value),
   });
 }
 
@@ -3163,9 +3145,7 @@ function emitBridge(
   kind: PiBridgeEvent['kind'],
   code?: number,
 ): void {
-  mocks.listener?.({
-    payload: { runtimeId, generation, kind, code },
-  });
+  mocks.listener?.({ runtimeId, generation, kind, code });
 }
 
 function emitTextDelta(
@@ -3173,15 +3153,13 @@ function emitTextDelta(
   delta: string,
 ): void {
   mocks.listener?.({
-    payload: {
-      runtimeId: controller.runtimeId,
-      generation: controller.generation,
-      kind: 'rpc',
-      line: JSON.stringify({
-        type: 'message_update',
-        assistantMessageEvent: { type: 'text_delta', delta },
-      }),
-    },
+    runtimeId: controller.runtimeId,
+    generation: controller.generation,
+    kind: 'rpc',
+    line: JSON.stringify({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', delta },
+    }),
   });
 }
 
