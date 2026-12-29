@@ -14,12 +14,7 @@ import {
 import { errorCopy } from '../../error-copy';
 import { PiBridgeEvent } from '../bridge';
 import { parseQueueSnapshot } from '../queue';
-import {
-  abandonPendingRpcSpans,
-  resetStreamAggregate,
-  recordStreamDelta,
-  flushStreamAggregate,
-} from '../rpc-bookkeeping';
+import { abandonPendingRpcs } from '../rpc-bookkeeping';
 import {
   asRecord,
   contentText,
@@ -48,7 +43,6 @@ import {
   appendStream,
 } from './history';
 import {
-  acceptsEmbeddedLaunchEvent,
   rpc,
   clearCompactionRefreshWatch,
   piConnectionFailureMessage,
@@ -89,8 +83,7 @@ import { cancelSetup, failSetupConnection } from './setup';
 
 async function handleBridgeEvent(event: PiBridgeEvent): Promise<void> {
   const controller = controllerByRuntimeId(event.runtimeId);
-  if (!controller || !acceptsEmbeddedLaunchEvent(controller, event.generation))
-    return;
+  if (!controller) return;
   touchController(controller);
   if (event.kind === 'started') {
     if (event.generation > controller.generation) {
@@ -102,20 +95,11 @@ async function handleBridgeEvent(event: PiBridgeEvent): Promise<void> {
         const accepted = controller.submittedPrompt.accepted;
         settleInterruptedSubmittedPrompt(controller);
         if (!accepted) {
-          setControllerLifecycle(
-            controller,
-            { working: false },
-            'message_send_failed',
-          );
+          setControllerLifecycle(controller, { working: false });
         }
       }
-      abandonPendingRpcSpans(
-        controller.runtimeId,
-        controller.generation,
-        'abandoned_generation_change',
-      );
+      abandonPendingRpcs(controller.runtimeId, controller.generation);
       clearSessionNameRefresh(controller);
-      flushStreamAggregate(controller.runtimeId, controller.generation);
       discardControllerDialogs(controller);
       controller.retry = undefined;
       resetQueue(controller, true);
@@ -188,11 +172,7 @@ async function handleBridgeEvent(event: PiBridgeEvent): Promise<void> {
       const accepted = controller.submittedPrompt.accepted;
       settleInterruptedSubmittedPrompt(controller);
       if (!accepted) {
-        setControllerLifecycle(
-          controller,
-          { working: false },
-          'message_send_failed',
-        );
+        setControllerLifecycle(controller, { working: false });
       }
       setControllerError(controller, message);
     } else {
@@ -203,12 +183,7 @@ async function handleBridgeEvent(event: PiBridgeEvent): Promise<void> {
   if (event.kind === 'exited') {
     controller.compactionReason = undefined;
     controller.compactionStartedWhileStreaming = false;
-    abandonPendingRpcSpans(
-      controller.runtimeId,
-      event.generation,
-      'abandoned_process_exit',
-    );
-    flushStreamAggregate(controller.runtimeId, event.generation);
+    abandonPendingRpcs(controller.runtimeId, event.generation);
     clearSessionReplacementWatch(controller);
     clearSessionNameRefresh(controller);
     clearMaterializationVerificationWatch(controller);
@@ -272,19 +247,15 @@ async function handleBridgeEvent(event: PiBridgeEvent): Promise<void> {
     clearCompactionRefreshWatch(controller);
     controller.compactionReconciliationPending = false;
     controller.compactionStreamSequence = controller.streamSequence;
-    setControllerLifecycle(
-      controller,
-      {
-        ready: false,
-        streaming: false,
-        stopping: false,
-        starting: false,
-        working: false,
-        syncing: false,
-        connectingRemote: false,
-      },
-      'process_exited',
-    );
+    setControllerLifecycle(controller, {
+      ready: false,
+      streaming: false,
+      stopping: false,
+      starting: false,
+      working: false,
+      syncing: false,
+      connectingRemote: false,
+    });
     controller.bootstrapStateRequestId = '';
     controller.bootstrapSessionPath = '';
     controller.activeStream = undefined;
@@ -355,7 +326,6 @@ async function handleRpc(
     clearSessionReplacementWatch(controller);
     clearMaterializationVerificationWatch(controller);
     clearAbortWatch(controller);
-    resetStreamAggregate(controller.runtimeId, controller.generation);
     controller.streamMessage = undefined;
     controller.compacting = false;
     controller.compactionReason = undefined;
@@ -363,11 +333,11 @@ async function handleRpc(
     if (!controller.compactionReconciliationPending) {
       controller.compactionStreamSequence = controller.streamSequence;
     }
-    setControllerLifecycle(
-      controller,
-      { streaming: true, stopping: false, working: true },
-      'agent_start',
-    );
+    setControllerLifecycle(controller, {
+      streaming: true,
+      stopping: false,
+      working: true,
+    });
     const stateRequestId = nextRequestId('run-state');
     controller.runStateRequestId = stateRequestId;
     await rpc(controller, { id: stateRequestId, type: 'get_state' });
@@ -447,9 +417,6 @@ async function handleRpc(
     const delta = asRecord(event.assistantMessageEvent);
     const deltaType = stringValue(delta?.type);
     const deltaText = stringValue(delta?.delta);
-    if (deltaType === 'text_delta' || deltaType === 'thinking_delta') {
-      recordStreamDelta(controller, deltaText);
-    }
     if (deltaType === 'text_delta') {
       appendStream(
         controller,
@@ -608,7 +575,6 @@ async function handleRpc(
     )
       controller.messagesHydrationSequence++;
     controller.activeStream = undefined;
-    flushStreamAggregate(controller.runtimeId, controller.generation);
     clearMaterializationVerificationWatch(controller);
     controller.postSettlementHydration = true;
     controller.settledAssistantActivity =
@@ -617,11 +583,12 @@ async function handleRpc(
     controller.compacting = false;
     controller.compactionReason = undefined;
     controller.compactionStartedWhileStreaming = false;
-    setControllerLifecycle(
-      controller,
-      { syncing: true, working: false, streaming: false, stopping: false },
-      'agent_settled',
-    );
+    setControllerLifecycle(controller, {
+      syncing: true,
+      working: false,
+      streaming: false,
+      stopping: false,
+    });
     controller.retry = undefined;
     if (!isControllerSelected(controller)) controller.unread = true;
     watchSessionReplacement(controller);

@@ -11,7 +11,11 @@ const FAILURE =
   'Could not prepare attachments. Check the connection and try again.';
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-type ManifestFile = { name: string; size: number; sha256: string };
+type ManifestFile = {
+  name: string;
+  size: number;
+  sha256: string;
+};
 type Operation = {
   valid: () => boolean;
   fail: () => void;
@@ -41,7 +45,12 @@ const operations = new WeakMap<SessionController, Operation>();
 // never with bytes, so the helper can remove partial files without timing out.
 const cancelled = new WeakMap<
   SessionController,
-  { batchId: string; generation: number; ownerId: string; replied: boolean }
+  {
+    batchId: string;
+    generation: number;
+    ownerId: string;
+    replied: boolean;
+  }
 >();
 
 function cancelInput(controller: SessionController, id: unknown): void {
@@ -398,8 +407,7 @@ function acceptStatus(
   operation.suffix = suffix;
   operation.touch();
 }
-
-// Reserved frames never enter normal dialogs, RPC telemetry, or prompt admission,
+// Reserved frames never enter normal dialogs, request tracking, or prompt admission,
 // even after the authorizing operation has expired.
 function handleAttachmentFrame(
   controller: SessionController,

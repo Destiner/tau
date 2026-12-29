@@ -22,7 +22,7 @@ A candidate dispatch does **not** bump versions, create a tag, write a release, 
 
 Use the [release skill](../.agents/skills/release/SKILL.md) for versioning, dispatch, draft review and publication. [Release](../.github/workflows/release.yml) reuses the Apple Silicon build and [provenance checks](../.github/actions/prepare-gpui-sign/action.yml). Keep each `environment: release` signing job in its directly dispatched workflow: the reusable signing workflow received empty environment secrets. Only the draft path has repository write permission. It mounts the verified DMG read-only, archives exactly its stapled `Tau.app`, signs the archive, verifies all four assets and rechecks the main SHA, release and tag before creating the draft. It does not upload the signed DMG as a separate workflow artifact. The ad-hoc build input can be downloaded for one day.
 
-The Tauri app remains buildable but is no longer the release target. The locked Tauri CLI is used only as a standalone updater signature tool during GPUI packaging. Do not drop it or the existing signing keys when removing the old UI without verifying a compatible replacement.
+Only the GPUI app is built and released. The locked `@tauri-apps/cli` package is retained solely as a standalone updater signature tool, not as an app runtime or build path. Preserve the existing updater key, fingerprint and signature format so installed clients continue to trust releases.
 
 ## Apple setup
 
@@ -69,11 +69,11 @@ Each release verifies the configured public key against that fingerprint. Rotati
 
 ## Install and update compatibility
 
-Installed Tauri versions request `https://github.com/Destiner/tau/releases/latest/download/latest.json`. Keep the `darwin-aarch64` manifest entry, immutable versioned URL, base64-wrapped Minisign signature and single `Tau.app` archive root. The Tauri updater verifies the signature and exchanges that directory at restart. GPUI retains `com.destiner.tau` and `Contents/MacOS/tau`. Sessions and projects are shared; **save unsent Tauri drafts before switching**. Mention this and any missing features in the first GPUI release notes.
+Installed Tauri versions request `https://github.com/Destiner/tau/releases/latest/download/latest.json`. Keep the `darwin-aarch64` manifest entry, immutable versioned URL, base64-wrapped Minisign signature and single `Tau.app` archive root. Those legacy clients verify the signature and exchange that directory at restart. GPUI retains `com.destiner.tau` and `Contents/MacOS/tau`. Sessions and projects are shared; **save unsent legacy drafts before upgrading**; they are not imported. Preserve old profiles and Pi data. No project/session conversion or restore is required. Mention migration requirements and any unsupported Mac features when relevant in release notes.
 
 Signed GPUI apps in `/Applications` or `~/Applications` check on launch and every six hours, and via **Tau → Check for Updates…**. The app downloads only newer stable versions, validates the pinned updater signature and offers **Restart** in the sidebar version popover. Cancelling a restart or failing the draft drain does not install. Tau rechecks the archive signature, bundle version, identifier, updater key, Developer ID signature and Gatekeeper assessment before a same-volume atomic swap. The install location must be writable. If it is not, use the DMG or install in `~/Applications`. Ad-hoc builds, previews, translocated apps and mounted DMGs don't check for updates.
 
-Mac CI rehearses the archive with disposable signing keys, verifies its contents against the mounted app and exercises the Tauri-style extraction and GPUI verifier with a temporary install. This isn't a live update of a user's installed app. For a migration smoke test, use a disposable macOS account and profile. Never run both apps against the same sessions.
+Mac CI rehearses the archive with disposable signing keys, verifies its contents against the mounted app and exercises legacy-compatible extraction and the GPUI verifier with a temporary install. This isn't a live update of a user's installed app. For a migration smoke test, use a disposable macOS account and profile. Never run both apps against the same sessions.
 
 ## Local verification
 

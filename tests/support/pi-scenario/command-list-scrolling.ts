@@ -14,7 +14,7 @@ const commandListScrolling = definePiScenario({
   metadata: {
     name: 'command-list-scrolling',
     purpose:
-      'Expose an overflowing, mixed-height slash-command list for browser scrolling regressions.',
+      'Expose an overflowing, mixed-height slash-command list for scrolling regressions.',
     qualityRule:
       'docs/quality.md §4 Input integrity: native scrolling and keyboard navigation remain predictable.',
     schemaVersion: 1,

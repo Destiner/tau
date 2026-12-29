@@ -5,7 +5,6 @@
 Settings always addresses the account running Tau, including from Home and SSH
 workspaces. It never writes project or remote Pi configuration. `⌘,` / `Ctrl+,`,
 the application menu, palette and Settings buttons share one guarded action.
-iOS does not expose this local-process surface.
 
 The private bundled `agent-settings.mjs` helper runs in a neutral temporary
 working directory against the SDK belonging to the resolved Pi launcher. It
@@ -166,11 +165,11 @@ Before a session's first queue submission, Tau checks Pi's `get_state` modes and
 
 Pi supplies `ExtensionCommandContext` (which can open sessions) only to command handlers and `withSession` callbacks. Tool/event handlers receive `ExtensionContext`, which cannot. Workflows must retain the opening context in the Pi process across phases. Reopening a session file restores transcript, marker entries, and name, **not** this handoff. Tau keeps idle runtimes warm and evicts least-recently-active ones only past a limit. After app exit, SSH loss, or eviction, the workflow must resume through its own command.
 
-A new webview claims the application-wide Pi runtime before workspace/session loading. Replacing a claim fences its commands and cancels pending embedded SSH launches. It waits for managed direct children and embedded transports to close; cleanup failure blocks startup to prevent dual frontend ownership. Reinitializing the same document retains its warm runtimes.
+The controller claims the application-wide Pi runtime before workspace/session loading. Replacing a claim fences its commands and waits for managed direct children to close; cleanup failure blocks startup to prevent competing ownership. Reinitializing the same owner retains its warm runtimes.
 
-Orderly stops, including app exit, eviction and frontend ownership replacement, close Pi’s input first and allow up to one second for the runtime to exit. Cleanup then kills and reaps remaining direct children or shuts down embedded SSH connections, with a three-second total budget shared across a bulk stop. App-exit cleanup remains best-effort. Success confirms only local teardown, not the exit of remote Pi or tool descendants. This policy does not cover force-quit, crashes, sleep, or network partitions.
+Orderly stops, including app exit, eviction and controller ownership replacement, close Pi’s input first and allow up to one second for the runtime to exit. Cleanup then kills and reaps remaining direct children, with a three-second total budget shared across a bulk stop. App-exit cleanup remains best-effort. Success confirms only local teardown, not the exit of remote Pi or tool descendants. This policy does not cover force-quit, crashes, sleep, or network partitions.
 
-Remote Pi runtimes use dedicated SSH connections and 15-second server-alive probes with a count limit of three. Desktop uses OpenSSH with connection sharing disabled. iOS uses a pinned embedded transport that closes if the peer requests rekeying; see [iOS provisioning and verification](ios.md). Short-lived remote inspection commands have separate timeouts.
+Remote Pi runtimes use dedicated SSH connections and 15-second server-alive probes with a count limit of three. Tau uses OpenSSH with connection sharing disabled. Short-lived remote inspection commands have separate timeouts.
 
 After a local Pi connection fails or an established remote connection exits, Tau keeps the session, draft, and interrupted transcript, clears live activity, and offers a session-local **Retry** or **Reconnect** action. Recovery waits for the old runtime to stop; selecting the session does not restart it. Recovery never resends prompts, queued work, or extension responses. Verified session files restore persisted history; unwritten sessions start fresh without replay. Initial local launch and setup failures retain their separate handling. A responsive SSH server cannot reveal a Pi process that is itself hung, and reopening cannot restore lost in-memory extension continuations.
 

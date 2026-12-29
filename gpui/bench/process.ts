@@ -2,8 +2,8 @@ import { execFile } from 'node:child_process';
 import { readdir, readFile, readlink } from 'node:fs/promises';
 import { promisify } from 'node:util';
 
-type Group = 'app' | 'pi' | 'bun' | 'webkit';
-const groups: readonly Group[] = ['app', 'pi', 'bun', 'webkit'];
+type Group = 'app' | 'pi' | 'bun';
+const groups: readonly Group[] = ['app', 'pi', 'bun'];
 
 interface ProcessStat {
   pid: number;
@@ -200,7 +200,6 @@ async function sample(
             .split('/')
             .at(-1)!;
           if (/^bun(?:-debug)?$/.test(executable)) group = 'bun';
-          else if (/^(?:WebKit|webkit)/.test(executable)) group = 'webkit';
         } catch {
           unclassified = true;
         }

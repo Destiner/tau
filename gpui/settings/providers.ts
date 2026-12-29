@@ -1,10 +1,11 @@
-import { shallowRef, watch, type Ref } from 'vue';
+import { shallowRef, type Ref } from '@vue/reactivity';
 
 import type { useAgentSettings } from '../../src/composables/useAgentSettings';
 import type {
   SettingsInteraction,
   SettingsProvider,
 } from '../../src/lib/agent-settings/types';
+import { watch } from '../../src/lib/observation';
 import type { SettingsAction } from '../settings';
 
 interface ProviderForm {

@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, watch, type ComputedRef } from 'vue';
+import { computed, ref, shallowRef, type ComputedRef } from '@vue/reactivity';
 
 import { applyLocalModelScope } from '../src/composables/state';
 import { useAgentSettings } from '../src/composables/useAgentSettings';
@@ -8,6 +8,7 @@ import {
   type SettingsService,
 } from '../src/lib/agent-settings/service';
 import type { SettingsPackage } from '../src/lib/agent-settings/types';
+import { watch } from '../src/lib/observation';
 import { invalidateLocalSettingsResources } from '../src/lib/pi/settings-invalidation';
 
 import {
@@ -667,7 +668,7 @@ function createSettingsController(
           next.splice(destination, 0, id);
           draft.value = next;
         }
-        // Match Vue: shortlist mutations save immediately; a failed draft remains retryable.
+        // Shortlist mutations save immediately; a failed draft remains retryable.
         if (!failed.value) await save();
         return;
       }

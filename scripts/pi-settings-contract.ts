@@ -24,7 +24,7 @@ import type {
 } from '../src/lib/agent-settings/types';
 
 const helper = fileURLToPath(
-  new URL('../src-tauri/pi-extensions/agent-settings.mjs', import.meta.url),
+  new URL('../native/pi-extensions/agent-settings.mjs', import.meta.url),
 );
 const timeoutMs = 20_000;
 const maxOutput = 1_000_000;

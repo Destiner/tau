@@ -107,7 +107,7 @@ modal; failed drafts or pending work require an explicit close decision. Focus
 returns to a connected originating control, composer or stable application control.
 Models uses arrow-navigable Shortlist/Available tabs; the full available list is
 virtualized and supports keyboard traversal. Package headers are keyboard
-operable disclosures. iOS has no local Settings action.
+operable disclosures.
 
 ## Project display names
 
@@ -222,7 +222,7 @@ surface, or create tab stops.
 
 ## Explicit exclusions
 
-The following retain ordinary native, browser, Pi, or content-local keyboard
+The following retain ordinary native, Pi, or content-local keyboard
 behavior rather than becoming app commands: standard editing and window
 shortcuts; sidebar resizing; transcript scrolling/selection; media and viewer
 controls; per-message disclosures; code/file/link/context-menu actions; drag

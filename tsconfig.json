@@ -27,9 +27,8 @@
     "noEmit": true,
     /* Erasable syntax */
     "erasableSyntaxOnly": true,
-    /* Browser-specific */
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "types": ["vite/client"]
+    "lib": ["ES2022"],
+    "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue", "tests/**/*.ts"]
+  "include": ["src/**/*.ts", "tests/**/*.ts"]
 }

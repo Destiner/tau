@@ -4,7 +4,6 @@ import { basename, isAbsolute, join, relative } from 'node:path';
 
 import type { Profile } from '../isolated-pi';
 
-// Shared with tests/e2e/markdown-preview.e2e.ts.
 const diagram =
   '```mermaid\nflowchart LR\n  A[Start] --> B[End]\n  B --> C[/Ready to ship/]\n```';
 const titles = [
@@ -16,11 +15,8 @@ const titles = [
 
 export default async function seed(
   profile: Profile,
-  shell: 'tauri' | 'gpui',
   history: 'plain' | 'mixed' = 'plain',
 ): Promise<{ env: NodeJS.ProcessEnv; sessions: string[] }> {
-  assert.equal(process.platform, 'linux', 'Benchmark fixtures target Linux');
-  assert(shell === 'tauri' || shell === 'gpui');
   const env = { ...profile.env };
   assert.equal(env.TAU_GPUI_RUNTIME, 'isolated');
   assert.equal(env.PI_OFFLINE, '1');
@@ -51,12 +47,8 @@ export default async function seed(
   const workspace = join(root, 'workspace');
   // Exclusive directory creation refuses previously seeded or running profiles.
   await mkdir(workspace, { mode: 0o700 });
-  const data =
-    shell === 'gpui' ? join(workspace, 'tau') : join(env.XDG_DATA_HOME!, 'tau');
-  const sessionRoot =
-    shell === 'gpui'
-      ? join(workspace, 'sessions')
-      : join(env.PI_CODING_AGENT_DIR!, 'sessions');
+  const data = join(workspace, 'tau');
+  const sessionRoot = join(workspace, 'sessions');
   await mkdir(data, { mode: 0o700 });
   await mkdir(sessionRoot, { mode: 0o700 });
   await mkdir(join(workspace, 'projects'), { mode: 0o700 });
@@ -180,7 +172,7 @@ export default async function seed(
     records.push({ id, path, name: titles[index], archived: false });
   }
   // build.rs sets cfg(dev) for the framework-free runtime even in release.
-  const registry = shell === 'gpui' ? '.tau-dev.json' : '.tau.json';
+  const registry = '.tau-dev.json';
   await save(join(directory, registry), {
     version: 1,
     activeSessionId: records[0]!.id,
@@ -191,7 +183,6 @@ export default async function seed(
     activeProjectPath: project,
     projects: [{ path: project, collapsed: false }],
   });
-  if (shell === 'gpui') env.TAU_GPUI_RESUME = '1';
-  else delete env.TAU_GPUI_RESUME;
+  env.TAU_GPUI_RESUME = '1';
   return { env, sessions };
 }

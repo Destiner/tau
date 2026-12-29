@@ -37,7 +37,12 @@ function appendOptimisticPrompt(
 function skillInvocation(
   controller: SessionController,
   message: string,
-): { name: string; userMessage: string } | undefined {
+):
+  | {
+      name: string;
+      userMessage: string;
+    }
+  | undefined {
   if (!message.startsWith('/')) return undefined;
   const space = message.indexOf(' ');
   const commandName = space < 0 ? message.slice(1) : message.slice(1, space);
@@ -152,12 +157,7 @@ function cancelPendingPrompt(
   }
   controller.pendingPrompt = undefined;
   controller.promptSubmitting = false;
-  setControllerLifecycle(
-    controller,
-    { starting: false, working: false },
-    'pending_prompt_cancelled',
-    prompt.telemetryContext,
-  );
+  setControllerLifecycle(controller, { starting: false, working: false });
   controller.messages = controller.messages.filter(
     (message) => message.id !== prompt.optimisticId,
   );

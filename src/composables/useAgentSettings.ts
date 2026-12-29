@@ -1,4 +1,4 @@
-import { reactive, ref, shallowRef, type Ref } from 'vue';
+import { reactive, ref, shallowRef, type Ref } from '@vue/reactivity';
 
 import {
   agentSettingsService,

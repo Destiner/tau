@@ -16,8 +16,7 @@ import {
   type SessionController,
 } from '../../../composables/state';
 import { errorCopy } from '../../error-copy';
-import { invokeTraced } from '../../telemetry';
-import { TraceContext } from '../../telemetry/trace-context';
+import { invoke } from '../../native-transport';
 
 interface ConnectedSessionIdentity {
   generation: number;
@@ -124,7 +123,10 @@ function registrationArchiveSnapshot(identity: ConnectedSessionIdentity): {
 function mergeRegisteredSession(
   projectPath: string,
   session: SessionSummary | null,
-  archivedAtDispatch?: { revision: number; archived?: boolean },
+  archivedAtDispatch?: {
+    revision: number;
+    archived?: boolean;
+  },
 ): boolean {
   if (!session) return false;
   const project = state.workspace?.projects.find(
@@ -158,14 +160,20 @@ let selectionWrite: Promise<void> = Promise.resolve();
 
 function persistSelection(
   command: 'set_active_project' | 'set_active_session',
-  args: { path: string } | { projectPath: string; sessionId: string },
-  parentContext?: TraceContext,
+  args:
+    | {
+        path: string;
+      }
+    | {
+        projectPath: string;
+        sessionId: string;
+      },
   current: () => boolean = () => true,
 ): Promise<void> {
   const write = selectionWrite
     .catch(() => undefined)
     .then(async () => {
-      if (current()) await invokeTraced<void>(command, args, parentContext);
+      if (current()) await invoke<void>(command, args);
     });
   selectionWrite = write.catch(() => undefined);
   return write;
@@ -219,7 +227,7 @@ function finishRegistrationMutation(mutation: RegistrationMutation): void {
 }
 
 function failPredecessorRegistration(controller: SessionController): false {
-  setControllerLifecycle(controller, { syncing: false }, 'bridge_event_failed');
+  setControllerLifecycle(controller, { syncing: false });
   setControllerError(controller, errorCopy.sessionRegistration);
   return false;
 }
@@ -251,24 +259,18 @@ async function registerMaterializedPredecessor(
 function registerSession(
   identity: ConnectedSessionIdentity,
   adopted: boolean,
-  parentContext?: TraceContext,
 ): Promise<SessionSummary | null> {
   const key = registrationFlightKey(identity, adopted);
   const existing = sessionRegistrationFlights.get(key);
   if (existing) return existing;
-
-  const registration = invokeTraced<SessionSummary | null>(
-    'register_session',
-    {
-      projectPath: identity.projectPath,
-      sessionId: identity.sessionId,
-      sessionPath: identity.sessionPath,
-      sessionName: identity.sessionName,
-      lastUserMessageAt: identity.lastUserMessageAt,
-      adopted,
-    },
-    parentContext,
-  );
+  const registration = invoke<SessionSummary | null>('register_session', {
+    projectPath: identity.projectPath,
+    sessionId: identity.sessionId,
+    sessionPath: identity.sessionPath,
+    sessionName: identity.sessionName,
+    lastUserMessageAt: identity.lastUserMessageAt,
+    adopted,
+  });
   sessionRegistrationFlights.set(key, registration);
   void registration
     .finally(() => {
@@ -287,8 +289,10 @@ async function selectRegisteredSession(
   controller: SessionController,
   identity: ConnectedSessionIdentity,
   mutation: RegistrationMutation,
-  archivedAtDispatch?: { revision: number; archived?: boolean },
-  parentContext?: TraceContext,
+  archivedAtDispatch?: {
+    revision: number;
+    archived?: boolean;
+  },
 ): Promise<void> {
   const selectionIsCurrent = (): boolean =>
     connectedSessionIdentityMatches(controller, identity) &&
@@ -301,7 +305,6 @@ async function selectRegisteredSession(
     return persistSelection(
       'set_active_session',
       { projectPath: identity.projectPath, sessionId: identity.sessionId },
-      parentContext,
       selectionIsCurrent,
     );
   };
@@ -312,7 +315,7 @@ async function selectRegisteredSession(
     if (error === staleRegistration || !selectionIsCurrent()) {
       throw staleRegistration;
     }
-    const session = await registerSession(identity, true, parentContext);
+    const session = await registerSession(identity, true);
     if (!selectionIsCurrent()) throw staleRegistration;
     if (
       !mergeRegisteredSession(identity.projectPath, session, archivedAtDispatch)
@@ -322,17 +325,12 @@ async function selectRegisteredSession(
     if (!selectionIsCurrent()) throw staleRegistration;
   }
 }
-
-async function persistExpandedProject(
-  projectPath: string,
-  parentContext?: TraceContext,
-): Promise<void> {
+async function persistExpandedProject(projectPath: string): Promise<void> {
   try {
-    await invokeTraced<void>(
-      'set_project_collapsed',
-      { path: projectPath, collapsed: false },
-      parentContext,
-    );
+    await invoke<void>('set_project_collapsed', {
+      path: projectPath,
+      collapsed: false,
+    });
   } catch {
     setWorkspaceError(errorCopy.sidebarChange);
   }
@@ -341,21 +339,15 @@ async function persistExpandedProject(
 async function persistProjectSelection(
   projectPath: string,
   controller: SessionController,
-  parentContext?: TraceContext,
 ): Promise<boolean> {
   try {
     if (!workspaceContainsSession(controller)) {
-      await persistSelection(
-        'set_active_project',
-        { path: projectPath },
-        parentContext,
-      );
+      await persistSelection('set_active_project', { path: projectPath });
     } else {
-      await persistSelection(
-        'set_active_session',
-        { projectPath, sessionId: controller.sessionId },
-        parentContext,
-      );
+      await persistSelection('set_active_session', {
+        projectPath,
+        sessionId: controller.sessionId,
+      });
     }
     return true;
   } catch {

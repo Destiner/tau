@@ -66,7 +66,7 @@ export default async function checkPolish(
       value: 'Draft survives project menus',
       focused: true,
     });
-    // As in Vue, cancelling preserves the per-project draft without committing it.
+    // Cancelling preserves the per-project draft without committing it.
     await run('click role:button label:notes right');
     await run('key down down enter');
     await expect('id:project-rename-name', { value: limit, focused: true });

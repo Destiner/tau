@@ -11,12 +11,11 @@ import {
 import { settleAttachmentSend } from '../../attachments';
 import { CommandOption } from '../../commands';
 import { errorCopy, rpcFailureCopy } from '../../error-copy';
-import { recordRpcResponseAnomaly } from '../../telemetry';
 import { ModelOption } from '../model-scope';
 import {
-  rpcSpanKey,
-  endPendingRpcSpan,
-  abandonPendingRpcSpans,
+  rpcRequestKey,
+  finishPendingRpc,
+  abandonPendingRpcs,
   takeCommandDispatch,
 } from '../rpc-bookkeeping';
 import {
@@ -149,13 +148,10 @@ async function reduceResponse(
   const command = stringValue(response.command);
   const responseId = stringValue(response.id);
   const responseKey = responseId
-    ? rpcSpanKey(controller.runtimeId, controller.generation, responseId)
+    ? rpcRequestKey(controller.runtimeId, controller.generation, responseId)
     : '';
   const pendingResult = responseKey
-    ? endPendingRpcSpan(
-        responseKey,
-        response.success === true ? 'success' : 'error',
-      )
+    ? finishPendingRpc(responseKey)
     : { matched: false };
   const retainedCommand =
     command === 'prompt' &&
@@ -166,15 +162,6 @@ async function reduceResponse(
     (pendingResult.matched &&
       pendingResult.method === 'prompt' &&
       pendingResult.dispatchSnapshot?.generation === controller.generation);
-  if (responseId && !pendingResult.matched && !retainedCommand) {
-    recordRpcResponseAnomaly('unmatched_or_duplicate', responseId, {
-      sessionId: controller.sessionId,
-      controllerId: controller.key,
-      runtimeId: controller.runtimeId,
-      generation: controller.generation,
-    });
-  }
-  const responseContext = pendingResult.context;
   if (!reloadAllowsResponse(controller, response)) return;
   if (controller.reload && (await handleReloadResponse(controller, response)))
     return;
@@ -432,12 +419,7 @@ async function reduceResponse(
         controller.submittedPrompt = undefined;
         controller.promptSubmitting = false;
       }
-      setControllerLifecycle(
-        controller,
-        { working: controller.streaming },
-        'prompt_response',
-        responseContext,
-      );
+      setControllerLifecycle(controller, { working: controller.streaming });
       return;
     }
     controller.commandPromptRequestId = '';
@@ -490,7 +472,7 @@ async function reduceResponse(
     ) {
       controller.bootstrapStateRequestId = '';
       controller.startMessagesRequestId = '';
-      failRuntimeRecovery(controller, responseContext);
+      failRuntimeRecovery(controller);
       return;
     }
     const failureMessage = resolvesHistory
@@ -543,28 +525,16 @@ async function reduceResponse(
         resolvesStartMessages
           ? { ready: false, starting: false, syncing: false }
           : { syncing: false },
-        'get_messages_failed',
-        responseContext,
       );
     }
     if (resolvesAdmissionState || resolvesAdmissionMessages) {
       releaseSubmittedPrompt(controller);
-      setControllerLifecycle(
-        controller,
-        { working: controller.streaming },
-        'prompt_failed',
-        responseContext,
-      );
+      setControllerLifecycle(controller, { working: controller.streaming });
       return;
     }
     const pending = controller.pendingPrompt;
     if (resolvesMaterializationPrerequisite) {
-      setControllerLifecycle(
-        controller,
-        { syncing: false },
-        'bridge_event_failed',
-        responseContext,
-      );
+      setControllerLifecycle(controller, { syncing: false });
     }
     if (resolvesPendingPrerequisite) {
       cancelPendingPrompt(controller, failureMessage);
@@ -592,8 +562,6 @@ async function reduceResponse(
         resolvesBootstrap
           ? { ready: false, syncing: false, starting: false }
           : { syncing: false },
-        'get_state_failed',
-        responseContext,
       );
       releaseOrCacheRuntime(controller);
     }
@@ -606,20 +574,12 @@ async function reduceResponse(
         if (accepted) controller.submittedPrompt = undefined;
         else recoverSubmittedPrompt(controller);
       }
-      setControllerLifecycle(
-        controller,
-        { working: accepted ? controller.streaming : false },
-        'prompt_failed',
-        responseContext,
-      );
+      setControllerLifecycle(controller, {
+        working: accepted ? controller.streaming : false,
+      });
     }
     if (command === 'abort') {
-      setControllerLifecycle(
-        controller,
-        { stopping: false },
-        'abort_failed',
-        responseContext,
-      );
+      setControllerLifecycle(controller, { stopping: false });
     }
     // Restore the last confirmed title immediately, then ask Pi in case an
     // extension changed the name while this request was in flight.
@@ -830,12 +790,11 @@ async function reduceResponse(
     }
     if (sessionChanged) {
       // The response that revealed the replacement already ended its own
-      // span above; anything else still pending for this runtime and
+      // request above; anything else still pending for this runtime and
       // generation belongs to the session Pi just swapped out from under it.
-      abandonPendingRpcSpans(
+      abandonPendingRpcs(
         controller.runtimeId,
         controller.generation,
-        'abandoned_replacement',
         controller.commandPromptRequestId,
       );
       clearSessionReplacementWatch(controller);
@@ -892,27 +851,21 @@ async function reduceResponse(
     }
     const preserveRun =
       materializationBarrierForCurrentSession || staleSettlement;
-    setControllerLifecycle(
-      controller,
-      {
-        ready: true,
-        streaming: preserveRun
-          ? controller.streaming || nowStreaming
-          : nowStreaming,
-        stopping: staleSettlement && controller.stopping,
-        working: preserveRun
-          ? controller.working || controller.streaming || nowStreaming
-          : nowStreaming ||
-            Boolean(controller.commandPromptRequestId) ||
-            Boolean(pending) ||
-            Boolean(controller.submittedPrompt?.optimisticId),
-        connectingRemote: false,
-        ...(syncingAfterSessionChange ? { syncing: true } : {}),
-      },
-      'get_state_response',
-      responseContext,
-    );
-
+    setControllerLifecycle(controller, {
+      ready: true,
+      streaming: preserveRun
+        ? controller.streaming || nowStreaming
+        : nowStreaming,
+      stopping: staleSettlement && controller.stopping,
+      working: preserveRun
+        ? controller.working || controller.streaming || nowStreaming
+        : nowStreaming ||
+          Boolean(controller.commandPromptRequestId) ||
+          Boolean(pending) ||
+          Boolean(controller.submittedPrompt?.optimisticId),
+      connectingRemote: false,
+      ...(syncingAfterSessionChange ? { syncing: true } : {}),
+    });
     if (unsavedSession) await retireUnsavedSession(controller);
     if (controller.disposed) return;
 
@@ -932,7 +885,6 @@ async function reduceResponse(
       // polls only re-state a session Tau already opened.
       const registration = registerConnectedSession(
         controller,
-        undefined,
         sessionChanged ||
           Boolean(resolvesPending) ||
           resolvesCommandSync ||
@@ -1109,8 +1061,6 @@ async function reduceResponse(
     setControllerLifecycle(
       controller,
       resolvesStart ? { syncing: false, starting: false } : { syncing: false },
-      'get_messages_response',
-      responseContext,
     );
     if (resolvesPending) {
       await dispatchPendingPrompt(controller);
@@ -1123,12 +1073,7 @@ async function reduceResponse(
       if (confirmed) confirmSubmittedPrompt(controller);
       else if (!controller.streaming) {
         releaseSubmittedPrompt(controller);
-        setControllerLifecycle(
-          controller,
-          { working: false },
-          'prompt_response',
-          responseContext,
-        );
+        setControllerLifecycle(controller, { working: false });
       } else submitted.admissionMessagesRequestId = '';
     }
     if (verifiesMaterialization && completedAssistant) {
@@ -1213,25 +1158,15 @@ async function reduceResponse(
       submitted.accepted = true;
       controller.promptSubmitting = false;
       if (submitted.optimisticId) {
-        setControllerLifecycle(
-          controller,
-          { working: true },
-          'prompt_response',
-          responseContext,
-        );
+        setControllerLifecycle(controller, { working: true });
         setTimeout(() => {
-          void reconcileSubmittedPrompt(controller, submitted, responseContext);
+          void reconcileSubmittedPrompt(controller, submitted);
         }, promptAdmissionReconcileDelay);
         return;
       }
       controller.submittedPrompt = undefined;
     }
-    setControllerLifecycle(
-      controller,
-      { working: controller.streaming },
-      'prompt_response',
-      responseContext,
-    );
+    setControllerLifecycle(controller, { working: controller.streaming });
     return;
   }
 

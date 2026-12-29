@@ -15,8 +15,6 @@ function requireVersion(path, actual) {
     throw new Error(`Release version mismatch in ${path}`);
 }
 
-const tauri = 'src-tauri/tauri.conf.json';
-requireVersion(tauri, JSON.parse(readFileSync(tauri, 'utf8')).version);
 const plist = 'gpui/mac/Info.plist';
 const info = readFileSync(plist, 'utf8');
 for (const key of ['CFBundleShortVersionString', 'CFBundleVersion']) {
@@ -26,7 +24,7 @@ for (const key of ['CFBundleShortVersionString', 'CFBundleVersion']) {
   requireVersion(plist, info.match(expression)?.[1]);
 }
 for (const [directory, name] of [
-  ['src-tauri', 'tau'],
+  ['native', 'tau'],
   ['gpui', 'tau-gpui'],
 ]) {
   const manifest = `${directory}/Cargo.toml`;

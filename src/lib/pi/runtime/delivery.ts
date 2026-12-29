@@ -8,7 +8,6 @@ import {
 } from '../../../composables/state';
 import { settleAttachmentSend } from '../../attachments';
 import { errorCopy } from '../../error-copy';
-import type { TraceContext } from '../../telemetry/trace-context';
 import invokesExtensionCommand, { isReloadCommand } from '../extension-command';
 
 import { prepareAttachmentMessage } from './attachment-delivery';
@@ -51,16 +50,12 @@ async function applyPendingSessionSettings(
   pending.settingsRequestId = requestId;
   pending.settingsStep = 'model';
   watchPendingSetup(controller, requestId);
-  await rpc(
-    controller,
-    {
-      id: requestId,
-      type: 'set_model',
-      provider: pending.selectedModelProvider,
-      modelId: pending.selectedModelId,
-    },
-    pending.telemetryContext,
-  ).catch(() => undefined);
+  await rpc(controller, {
+    id: requestId,
+    type: 'set_model',
+    provider: pending.selectedModelProvider,
+    modelId: pending.selectedModelId,
+  }).catch(() => undefined);
 }
 
 async function applyPendingSessionEffort(
@@ -78,15 +73,11 @@ async function applyPendingSessionEffort(
   pending.settingsRequestId = requestId;
   pending.settingsStep = 'effort';
   watchPendingSetup(controller, requestId);
-  await rpc(
-    controller,
-    {
-      id: requestId,
-      type: 'set_thinking_level',
-      level: pending.selectedEffort,
-    },
-    pending.telemetryContext,
-  ).catch(() => undefined);
+  await rpc(controller, {
+    id: requestId,
+    type: 'set_thinking_level',
+    level: pending.selectedEffort,
+  }).catch(() => undefined);
 }
 
 async function requestPendingMessages(
@@ -96,16 +87,11 @@ async function requestPendingMessages(
   if (!pending) return;
   const messagesRequestId = nextRequestId('messages');
   pending.messagesRequestId = messagesRequestId;
-  await rpc(
-    controller,
-    { id: nextRequestId('efforts'), type: 'get_available_thinking_levels' },
-    pending.telemetryContext,
-  );
-  await rpc(
-    controller,
-    { id: messagesRequestId, type: 'get_messages' },
-    pending.telemetryContext,
-  );
+  await rpc(controller, {
+    id: nextRequestId('efforts'),
+    type: 'get_available_thinking_levels',
+  });
+  await rpc(controller, { id: messagesRequestId, type: 'get_messages' });
 }
 
 async function dispatchPendingPrompt(
@@ -148,12 +134,7 @@ async function dispatchPendingPrompt(
   controller.materializationStateRequestId = '';
   controller.materializationMessagesRequestId = '';
   clearMaterializationVerificationWatch(controller);
-  setControllerLifecycle(
-    controller,
-    { starting: false, working: true },
-    'pending_prompt_dispatch',
-    prompt.telemetryContext,
-  );
+  setControllerLifecycle(controller, { starting: false, working: true });
   if (
     !prompt.command &&
     !controller.messages.some((message) => message.id === prompt.optimisticId)
@@ -176,11 +157,11 @@ async function dispatchPendingPrompt(
   clearSessionReplacementWatch(controller);
   clearMaterializationVerificationWatch(controller);
   try {
-    await rpc(
-      controller,
-      { id: requestId, type: 'prompt', message: prompt.message },
-      prompt.telemetryContext,
-    );
+    await rpc(controller, {
+      id: requestId,
+      type: 'prompt',
+      message: prompt.message,
+    });
     if (
       controller.submittedPrompt?.requestId !== submission.requestId &&
       !submission.accepted
@@ -196,12 +177,7 @@ async function dispatchPendingPrompt(
       return;
     }
     recoverSubmittedPrompt(controller, true);
-    setControllerLifecycle(
-      controller,
-      { working: false },
-      'pending_prompt_failed',
-      prompt.telemetryContext,
-    );
+    setControllerLifecycle(controller, { working: false });
     controller.commandPromptRequestId = '';
     setControllerError(controller, errorCopy.messageSend);
   }
@@ -212,7 +188,6 @@ async function sendPhantomMessage(
   message: string,
   draft: string,
   command: boolean,
-  parentContext?: TraceContext,
 ): Promise<void> {
   const project = state.workspace?.projects.find(
     (item) => item.path === controller.projectPath,
@@ -241,45 +216,29 @@ async function sendPhantomMessage(
     selectedEffort: controller.currentEffort,
     settingsRequestId: '',
     settingsStep: '',
-    telemetryContext: parentContext,
   };
   controller.promptSubmitting = true;
-  setControllerLifecycle(
-    controller,
-    { working: true },
-    'phantom_prompt_start',
-    parentContext,
-  );
+  setControllerLifecycle(controller, { working: true });
   if (!command && !controller.attachmentSend)
     appendOptimisticPrompt(controller, message, optimisticId);
 
   if (controller.ready && controller.generation) {
-    setControllerLifecycle(
-      controller,
-      { starting: true },
-      'phantom_prompt_resume',
-      parentContext,
-    );
+    setControllerLifecycle(controller, { starting: true });
     const stateRequestId = nextRequestId('state');
     controller.pendingPrompt.stateRequestId = stateRequestId;
     try {
-      await rpc(
-        controller,
-        { id: stateRequestId, type: 'get_state' },
-        parentContext,
-      );
+      await rpc(controller, { id: stateRequestId, type: 'get_state' });
     } catch {
       cancelPendingPrompt(controller, errorCopy.messageSend);
     }
     return;
   }
-  await startController(controller, project, undefined, true, parentContext);
+  await startController(controller, project, undefined, true);
 }
 
 async function reconcileSubmittedPrompt(
   controller: SessionController,
   submitted: NonNullable<SessionController['submittedPrompt']>,
-  responseContext?: TraceContext,
 ): Promise<void> {
   if (
     controller.disposed ||
@@ -291,20 +250,11 @@ async function reconcileSubmittedPrompt(
   const stateRequestId = nextRequestId('prompt-admission-state');
   submitted.admissionStateRequestId = stateRequestId;
   try {
-    await rpc(
-      controller,
-      { id: stateRequestId, type: 'get_state' },
-      responseContext,
-    );
+    await rpc(controller, { id: stateRequestId, type: 'get_state' });
   } catch {
     if (controller.submittedPrompt !== submitted) return;
     releaseSubmittedPrompt(controller);
-    setControllerLifecycle(
-      controller,
-      { working: controller.streaming },
-      'prompt_failed',
-      responseContext,
-    );
+    setControllerLifecycle(controller, { working: controller.streaming });
   }
 }
 

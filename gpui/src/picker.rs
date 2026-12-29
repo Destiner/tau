@@ -1356,7 +1356,7 @@ mod tests {
     use super::{ChoicesView, command_order, fuzzy_match, next_cursor, shortcut_keys};
 
     #[test]
-    fn shortcut_keys_match_vue_order_and_preserve_named_keys() {
+    fn shortcut_keys_match_display_order_and_preserve_named_keys() {
         assert_eq!(shortcut_keys("⌘⇧P"), ["⌘", "⇧", "P"]);
         assert_eq!(shortcut_keys("⌘."), ["⌘", "."]);
         assert_eq!(shortcut_keys("⌘Esc"), ["⌘", "Esc"]);
@@ -1378,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn supported_commands_follow_vue_order_without_hiding_project_actions() {
+    fn supported_commands_follow_palette_order_without_hiding_project_actions() {
         assert!(command_order("Switch Session…") < command_order("Rename Session"));
         assert!(command_order("Show Archived Sessions") < command_order("Collapse Project"));
         assert!(command_order("Rename Project…") < command_order("Focus Composer"));

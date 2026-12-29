@@ -95,7 +95,7 @@ package() {
     /usr/bin/plutil -replace CFBundleIdentifier -string com.destiner.tau.gpui "$contents/Info.plist"
     /usr/bin/plutil -replace CFBundleExecutable -string "$executable" "$contents/Info.plist"
   fi
-  /bin/cp "$repository/src-tauri/icons/icon.icns" "$resources/icon.icns"
+  /bin/cp "$repository/gpui/mac/icon.icns" "$resources/icon.icns"
   /bin/mkdir "$resources/Notices"
   /bin/cp "$repository/LICENSE" "$resources/Notices/LICENSE"
   /bin/cp "$repository/gpui/assets/product-fonts/OFL.txt" "$resources/Notices/Inter-OFL.txt"
@@ -106,7 +106,7 @@ package() {
   /bin/cp "$modules/@pierre/highlights/NOTICE.md" "$resources/Notices/Highlights-NOTICE.md"
   /bin/cp "$modules/marked/LICENSE" "$resources/Notices/Marked-LICENSE"
   /bin/cp "$modules/pele/LICENSE" "$resources/Notices/Pele-LICENSE"
-  /bin/cp "$modules/vue/LICENSE" "$resources/Notices/Vue-LICENSE"
+  /bin/cp "$modules/@vue/reactivity/LICENSE" "$resources/Notices/Vue-LICENSE"
   /usr/bin/plutil -lint "$contents/Info.plist"
 
   stage=signing

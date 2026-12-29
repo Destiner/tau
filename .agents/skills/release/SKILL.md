@@ -20,7 +20,7 @@ This skill does not change release infrastructure, manage signing credentials, m
 - Require local `main`. Fetch `origin` and tags without forcing updates. If behind, fast-forward only; if diverged or on another branch, stop rather than merge, rebase, or switch automatically.
 - Inspect all local commits that will be pushed. Show their scope with the proposed release version before pushing; ask if anything appears unrelated or unexpected.
 - Inspect existing releases (including drafts), tags, and active/pending Release runs. Do not dispatch a competing run. If an unfinished draft/run exists, ask whether to resume it or prepare a separate release; never silently publish, delete, or supersede it.
-- Require `node scripts/release-version.mjs` to succeed. It checks the GPUI app, both Cargo manifests and lockfiles, the native plist and the remaining Tauri metadata.
+- Require `node scripts/release-version.mjs` to succeed. It checks the GPUI app, both Cargo manifests and lockfiles, `gpui/mac/Info.plist` and `package.json`.
 - Unless the user already specified `patch`, `minor`, or `major`, ask with all three resulting version numbers. Apply ordinary stable SemVer arithmetic: patch increments patch; minor increments minor and resets patch; major increments major and resets minor and patch. Do not infer a bump from the diff or make special exceptions for `0.x`.
 - Set `VERSION` and `TAG=v<version>`. Verify neither the exact tag nor a release for it exists remotely. API errors are not evidence of absence. Stop on collisions rather than replacing anything.
 
@@ -31,36 +31,35 @@ For an explicit request to resume a draft, skip bumping and dispatching only aft
 Update only the version fields in:
 
 - `package.json`
-- `src-tauri/tauri.conf.json`
-- `src-tauri/Cargo.toml` and `gpui/Cargo.toml` (package versions only)
+- `native/Cargo.toml` and `gpui/Cargo.toml` (package versions only)
 - `gpui/mac/Info.plist` (both `CFBundleShortVersionString` and `CFBundleVersion`)
 
 Refresh each lock with Cargo, not a broad dependency update:
 
 ```sh
-cargo metadata --manifest-path src-tauri/Cargo.toml --format-version 1 --filter-platform aarch64-apple-darwin >/dev/null
+cargo metadata --manifest-path native/Cargo.toml --format-version 1 --filter-platform aarch64-apple-darwin >/dev/null
 (cd gpui && cargo metadata --format-version 1 --filter-platform aarch64-apple-darwin >/dev/null)
 node scripts/release-version.mjs
 ```
 
-Expect only `tau` in `src-tauri/Cargo.lock` and `tau` plus `tau-gpui` in `gpui/Cargo.lock` to change. Stop on unexplained churn.
+Expect only `tau` in `native/Cargo.lock` and `tau` plus `tau-gpui` in `gpui/Cargo.lock` to change. Stop on unexplained churn.
 
 Run the full checks every time before committing and pushing:
 
 ```sh
 bun run format
 bun run lint
-bun run build
+bun run typecheck
 bun run test
-bun run test:e2e
 bun run test:gpui
+bun run test:gpui:bench
 (cd gpui && cargo fmt --check && cargo clippy --locked --features app --all-targets -- -D warnings && cargo test --locked --features app && cargo build --locked --features app)
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo fmt --check --manifest-path native/Cargo.toml
+cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path native/Cargo.toml
 ```
 
-`build` includes TypeScript checks. Do not substitute cached results or the CI production build for these checks. Report failed or unavailable checks and stop. Inspect auto-format changes; do not bundle unrelated formatting fixes into the release commit. Any code changes require rechecking the resulting tree.
+Do not substitute cached results or the CI production build for these checks. Report failed or unavailable checks and stop. Inspect auto-format changes; do not bundle unrelated formatting fixes into the release commit. Any code changes require rechecking the resulting tree.
 
 Review the final version-only diff, stage explicit paths, and commit as `chore: release v<version>`. Record the full commit SHA as `RELEASE_SHA`. Ensure the tree is clean.
 
@@ -115,7 +114,7 @@ Inspect both commits and the actual diff from that baseline to `RELEASE_SHA` (no
 - ...
 ```
 
-Match previous releases' brevity, capitalization, and grouping. Keep feature descriptions simple: use a short, plain-language action describing what the user can do. Omit technical qualifiers, exhaustive lists of supported variants, and secondary interaction details unless they materially change the meaning. For example, prefer “Rename projects from the menu” over “Rename local and remote project display names from the project menu or command palette”. Omit empty sections. Exclude routine version bumps, internal refactors, tests, CI, and skill/docs changes unless they have a clear user-facing effect. Never mention admin-mode changes in changelogs, including admin-only features, fixes, setup, diagnostics, or migrations. Do not invent benefits or claim fixes unsupported by the diff. Flag breaking changes or required migration steps for non-admin features prominently when present. For the first GPUI release, tell Tauri users to save unsent work before updating (drafts do not transfer), note any unsupported Mac features and explain that installed projects and sessions remain available. If there are no user-facing changes, use a short accurate maintenance note rather than fictional features/fixes.
+Match previous releases' brevity, capitalization, and grouping. Keep feature descriptions simple: use a short, plain-language action describing what the user can do. Omit technical qualifiers, exhaustive lists of supported variants, and secondary interaction details unless they materially change the meaning. For example, prefer “Rename projects from the menu” over “Rename local and remote project display names from the project menu or command palette”. Omit empty sections. Exclude routine version bumps, internal refactors, tests, CI, and skill/docs changes unless they have a clear user-facing effect. Never mention admin-mode changes in changelogs, including admin-only features, fixes, setup, diagnostics, or migrations. Do not invent benefits or claim fixes unsupported by the diff. Flag breaking changes or required migration steps for non-admin features prominently when present. For migrations from legacy versions, tell users to save unsent work before updating (legacy drafts are not imported), note any unsupported Mac features and explain that installed projects and sessions remain available. If there are no user-facing changes, use a short accurate maintenance note rather than fictional features/fixes.
 
 Write notes to a temporary Markdown file outside the repository, then update the draft:
 

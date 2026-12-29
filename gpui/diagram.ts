@@ -124,7 +124,6 @@ const attributes = new Set([
 ]);
 
 function themeVariables(theme: Theme): Variables {
-  // Keep these aligned with the diagram tokens in src/styles.css.
   const [bg, fg, muted, surface, sunk, accent, link, danger] =
     theme === 'light'
       ? [

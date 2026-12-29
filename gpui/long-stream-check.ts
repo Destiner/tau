@@ -77,7 +77,7 @@ try {
       }
     },
     async (profile) => {
-      const { env, sessions } = await step('seed', () => seed(profile, 'gpui'));
+      const { env, sessions } = await step('seed', () => seed(profile));
       const session = sessions[0];
       assert(session);
       const initial = await step('snapshot', () =>

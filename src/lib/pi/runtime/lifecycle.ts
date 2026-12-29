@@ -26,19 +26,14 @@ import {
 import { flushAttachmentDrafts } from '../../attachment-store';
 import { hasAttachmentWork } from '../../attachments';
 import { errorCopy, rpcFailureCopy } from '../../error-copy';
-import isIosTarget from '../../native-target';
 import { invoke } from '../../native-transport';
-import { invokeTraced, startRpcSpan } from '../../telemetry';
-import { PiRpcMethod, PiRpcOutcome } from '../../telemetry/attributes';
-import { TraceContext } from '../../telemetry/trace-context';
 import { piOwnerArgs } from '../ownership';
 import { queueHasWork } from '../queue';
 import {
-  rpcSpanKey,
-  registerPendingRpcSpan,
-  endPendingRpcSpan,
-  abandonPendingRpcSpans,
-  flushStreamAggregate,
+  rpcRequestKey,
+  registerPendingRpc,
+  finishPendingRpc,
+  abandonPendingRpcs,
   retainCommandDispatch,
   discardCommandDispatch,
   type RpcDispatchSnapshot,
@@ -125,9 +120,8 @@ function watchCompactionRefresh(
 ): void {
   clearCompactionRefreshWatch(controller);
   const timer = setTimeout(() => {
-    endPendingRpcSpan(
-      rpcSpanKey(controller.runtimeId, snapshot.generation, requestId),
-      'timeout',
+    finishPendingRpc(
+      rpcRequestKey(controller.runtimeId, snapshot.generation, requestId),
     );
     failCompactionRefresh(controller, requestId);
   }, compactionRefreshTimeoutMs);
@@ -183,12 +177,7 @@ function failCommandRefresh(controller: SessionController): void {
     controller.commandSyncingRequestId === controller.commandMessagesRequestId;
   clearCommandRefreshWatch(controller);
   if (controller.disposed) return;
-  if (settlesSyncing)
-    setControllerLifecycle(
-      controller,
-      { syncing: false },
-      'get_messages_failed',
-    );
+  if (settlesSyncing) setControllerLifecycle(controller, { syncing: false });
   controller.commandRefreshFailed = true;
   setControllerError(controller, errorCopy.sessionRefresh);
 }
@@ -205,14 +194,13 @@ function watchCommandRefresh(controller: SessionController): void {
           !controller.commandMessagesRequestId)
       )
         return;
-      endPendingRpcSpan(
-        rpcSpanKey(
+      finishPendingRpc(
+        rpcRequestKey(
           controller.runtimeId,
           generation,
           controller.commandMessagesRequestId ||
             controller.commandSyncRequestId,
         ),
-        'timeout',
       );
       failCommandRefresh(controller);
     }, commandRefreshTimeoutMs),
@@ -231,60 +219,13 @@ const materializationVerificationRetries = new Map<
   string,
   MaterializationVerificationRetry
 >();
-
-interface EmbeddedLaunch {
-  status: 'current' | 'expiring' | 'expired';
-  requireAcknowledgement: boolean;
-  acknowledgedGeneration?: number;
-}
-
-const embeddedLaunches = new WeakMap<SessionController, EmbeddedLaunch>();
-
-function acceptsEmbeddedLaunchEvent(
-  controller: SessionController,
-  generation: number,
-): boolean {
-  const launch = embeddedLaunches.get(controller);
-  // After a timeout, even a new `started` event may belong to the expired
-  // launch. Only the successor's start reply can confirm its generation.
-  return (
-    !launch ||
-    (launch.status === 'current' &&
-      (!launch.requireAcknowledgement ||
-        generation === launch.acknowledgedGeneration))
-  );
-}
-
 async function startController(
   controller: SessionController,
   project: ProjectSummary,
   sessionPath?: string,
   preserveMessages = false,
-  parentContext?: TraceContext,
 ): Promise<void> {
-  const previousLaunch = embeddedLaunches.get(controller);
-  if (
-    controller.starting ||
-    controller.disposed ||
-    previousLaunch?.status === 'expiring'
-  )
-    return;
-  const embeddedLaunch: EmbeddedLaunch | undefined =
-    isIosTarget && project.connectionString
-      ? {
-          status: 'current',
-          requireAcknowledgement: Boolean(
-            previousLaunch &&
-            (previousLaunch.status === 'expired' ||
-              previousLaunch.requireAcknowledgement),
-          ),
-        }
-      : undefined;
-  if (embeddedLaunch) embeddedLaunches.set(controller, embeddedLaunch);
-  const ownsLaunch = (): boolean =>
-    !embeddedLaunch ||
-    (embeddedLaunch.status === 'current' &&
-      embeddedLaunches.get(controller) === embeddedLaunch);
+  if (controller.starting || controller.disposed) return;
   retireProjectTrustGeneration(controller, controller.generation);
   controller.projectTrustSuspended = false;
   // A grant confirmed while this launch is in flight may be too late for Pi.
@@ -296,18 +237,13 @@ async function startController(
   controller.reloadFence = undefined;
   cancelSetup(controller);
   resetQueue(controller, controller.generation > 0);
-  setControllerLifecycle(
-    controller,
-    {
-      ready: false,
-      starting: true,
-      stopping: false,
-      working: Boolean(controller.pendingPrompt),
-      connectingRemote: Boolean(project.connectionString),
-    },
-    'controller_start',
-    parentContext,
-  );
+  setControllerLifecycle(controller, {
+    ready: false,
+    starting: true,
+    stopping: false,
+    working: Boolean(controller.pendingPrompt),
+    connectingRemote: Boolean(project.connectionString),
+  });
   controller.compacting = false;
   controller.compactionReason = undefined;
   controller.compactionStartedWhileStreaming = false;
@@ -344,8 +280,7 @@ async function startController(
   clearMaterializationVerificationWatch(controller);
   clearAbortWatch(controller);
   clearRemoteConnectionWatch(controller);
-  if (project.connectionString)
-    watchRemoteConnection(controller, embeddedLaunch);
+  if (project.connectionString) watchRemoteConnection(controller);
   if (!preserveMessages && controller.messages.length === 0) {
     controller.messages = [];
   }
@@ -355,36 +290,25 @@ async function startController(
   controller.commandsLoaded = false;
   controller.retry = undefined;
   discardControllerDialogs(controller);
-  void refreshModelScope(controller, project, parentContext);
-
+  void refreshModelScope(controller, project);
   let startedGeneration: number | undefined;
   try {
     if (project.connectionString) {
-      const generation = await invokeTraced<number>(
-        'start_pi_remote',
-        {
-          ...piOwnerArgs(),
-          runtimeId: controller.runtimeId,
-          connectionString: project.connectionString,
-          workingDirectory: project.workingDirectory,
-          sessionPath: sessionPath ?? null,
-        },
-        parentContext,
-      );
-      if (!ownsLaunch()) return;
-      if (embeddedLaunch) embeddedLaunch.acknowledgedGeneration = generation;
+      const generation = await invoke<number>('start_pi_remote', {
+        ...piOwnerArgs(),
+        runtimeId: controller.runtimeId,
+        connectionString: project.connectionString,
+        workingDirectory: project.workingDirectory,
+        sessionPath: sessionPath ?? null,
+      });
       controller.generation = generation;
     } else {
-      controller.generation = await invokeTraced<number>(
-        'start_pi',
-        {
-          ...piOwnerArgs(),
-          runtimeId: controller.runtimeId,
-          projectPath: project.workingDirectory,
-          sessionPath: sessionPath ?? null,
-        },
-        parentContext,
-      );
+      controller.generation = await invoke<number>('start_pi', {
+        ...piOwnerArgs(),
+        runtimeId: controller.runtimeId,
+        projectPath: project.workingDirectory,
+        sessionPath: sessionPath ?? null,
+      });
     }
     startedGeneration = controller.generation;
     adoptProjectTrustGeneration(controller, startedGeneration);
@@ -392,17 +316,16 @@ async function startController(
       controller.disposed ||
       (project.connectionString && !controller.connectingRemote)
     ) {
-      await stopControllerProcess(controller, parentContext, false);
+      await stopControllerProcess(controller, false);
       return;
     }
     // Only commands from the new generation can inherit its trust revision.
     controller.commands = [];
     controller.commandsLoaded = false;
     controller.commandCatalogueTrustRevision = trustRevisionAtLaunch;
-    await requestBootstrap(controller, parentContext);
+    await requestBootstrap(controller);
   } catch {
     if (
-      !ownsLaunch() ||
       controller.disposed ||
       (startedGeneration !== undefined &&
         controller.generation !== startedGeneration)
@@ -413,12 +336,11 @@ async function startController(
       controller.projectTrust?.generation ?? controller.generation,
     );
     clearRemoteConnectionWatch(controller);
-    setControllerLifecycle(
-      controller,
-      { starting: false, connectingRemote: false, syncing: false },
-      'controller_start_failed',
-      parentContext,
-    );
+    setControllerLifecycle(controller, {
+      starting: false,
+      connectingRemote: false,
+      syncing: false,
+    });
     const message = project.connectionString
       ? errorCopy.remoteConnection
       : errorCopy.piStart;
@@ -426,7 +348,7 @@ async function startController(
       cancelPendingPrompt(controller, message, !project.connectionString);
     }
     if (controller.recoveringRuntime || controller.runtimeDisconnected) {
-      failRuntimeRecovery(controller, parentContext);
+      failRuntimeRecovery(controller);
     } else if (project.connectionString) {
       presentRemoteConnectionError(controller, message);
     } else setControllerError(controller, message);
@@ -438,7 +360,6 @@ const modelScopeReads = new WeakMap<SessionController, symbol>();
 async function refreshModelScope(
   controller: SessionController,
   project: ProjectSummary,
-  parentContext?: TraceContext,
 ): Promise<void> {
   const read = Symbol();
   modelScopeReads.set(controller, read);
@@ -450,12 +371,10 @@ async function refreshModelScope(
       revision === localModelScopeRevision());
   try {
     const patterns = project.connectionString
-      ? await invokeTraced<string[]>(
-          'read_remote_model_scope',
-          { connectionString: project.connectionString },
-          parentContext,
-        )
-      : await invokeTraced<string[]>('read_model_scope', {}, parentContext);
+      ? await invoke<string[]>('read_remote_model_scope', {
+          connectionString: project.connectionString,
+        })
+      : await invoke<string[]>('read_model_scope', {});
     if (!isCurrent() || !Array.isArray(patterns)) return;
     controller.modelScope = patterns.filter(
       (pattern) => typeof pattern === 'string',
@@ -464,34 +383,24 @@ async function refreshModelScope(
     if (isCurrent()) controller.modelScope = [];
   }
 }
-
-async function requestBootstrap(
-  controller: SessionController,
-  parentContext?: TraceContext,
-): Promise<void> {
+async function requestBootstrap(controller: SessionController): Promise<void> {
   const snapshot = captureRpcDispatchSnapshot(controller);
-  await rpc(
-    controller,
-    { id: nextRequestId('models'), type: 'get_available_models' },
-    parentContext,
-  );
+  await rpc(controller, {
+    id: nextRequestId('models'),
+    type: 'get_available_models',
+  });
   if (!rpcDispatchStillCurrent(controller, snapshot)) return;
-  await rpc(
-    controller,
-    { id: nextRequestId('commands'), type: 'get_commands' },
-    parentContext,
-  );
+  await rpc(controller, {
+    id: nextRequestId('commands'),
+    type: 'get_commands',
+  });
   if (!rpcDispatchStillCurrent(controller, snapshot)) return;
   const stateRequestId = nextRequestId('state');
   controller.bootstrapStateRequestId = stateRequestId;
   if (controller.pendingPrompt) {
     controller.pendingPrompt.stateRequestId = stateRequestId;
   }
-  await rpc(
-    controller,
-    { id: stateRequestId, type: 'get_state' },
-    parentContext,
-  );
+  await rpc(controller, { id: stateRequestId, type: 'get_state' });
 }
 
 function captureRpcDispatchSnapshot(
@@ -521,7 +430,6 @@ function rpcDispatchStillCurrent(
 ): boolean {
   return (
     !controller.disposed &&
-    (embeddedLaunches.get(controller)?.status ?? 'current') === 'current' &&
     controller.generation === snapshot.generation &&
     controller.sessionId === snapshot.sessionId &&
     controller.sessionPath === snapshot.sessionPath &&
@@ -549,22 +457,14 @@ function cleanupRejectedRpcDispatch(
   if (method === 'get_messages') failCompactionRefresh(controller, requestId);
   if (controller.bootstrapStateRequestId === requestId) {
     controller.bootstrapStateRequestId = '';
-    setControllerLifecycle(
-      controller,
-      { starting: false, syncing: false },
-      'bridge_event_failed',
-    );
+    setControllerLifecycle(controller, { starting: false, syncing: false });
   }
   if (controller.runStateRequestId === requestId) {
     controller.runStateRequestId = '';
   }
   if (controller.startMessagesRequestId === requestId) {
     controller.startMessagesRequestId = '';
-    setControllerLifecycle(
-      controller,
-      { starting: false, syncing: false },
-      'bridge_event_failed',
-    );
+    setControllerLifecycle(controller, { starting: false, syncing: false });
   }
   if (controller.commandPromptRequestId === requestId) {
     controller.commandPromptRequestId = '';
@@ -644,29 +544,20 @@ function cleanupRejectedRpcDispatch(
     rejectsMaterializationMessages ||
     rejectsMaterializationPrerequisite
   ) {
-    setControllerLifecycle(
-      controller,
-      { syncing: false },
-      'bridge_event_failed',
-    );
+    setControllerLifecycle(controller, { syncing: false });
     scheduleMaterializationVerificationRetry(controller);
   } else if (
     method === 'get_messages' &&
     controller.syncing &&
     retainsProvisionalReplacement(controller)
   ) {
-    setControllerLifecycle(
-      controller,
-      { syncing: false },
-      'bridge_event_failed',
-    );
+    setControllerLifecycle(controller, { syncing: false });
   }
 }
 
 async function rpc(
   controller: SessionController,
   request: Record<string, unknown>,
-  parentContext?: TraceContext,
 ): Promise<void> {
   const requestId = stringValue(request.id);
   const method = stringValue(request.type);
@@ -725,91 +616,60 @@ async function rpc(
     watchCompactionRefresh(controller, requestId, snapshot);
   }
   const key = requestId
-    ? rpcSpanKey(controller.runtimeId, controller.generation, requestId)
+    ? rpcRequestKey(controller.runtimeId, controller.generation, requestId)
     : undefined;
   const expectsResponse = method !== 'extension_ui_response';
-  let fireAndForgetSpanEnd: ((outcome: PiRpcOutcome) => void) | undefined;
-  if (key) {
-    const span = startRpcSpan(
-      method as PiRpcMethod,
-      requestId,
-      controller.runtimeId,
-      controller.generation,
-      parentContext,
-      {
-        sessionId: controller.sessionId,
-        controllerId: controller.key,
-      },
-    );
-    if (expectsResponse) {
-      registerPendingRpcSpan(
-        key,
-        span.end,
-        snapshot,
-        method,
-        span.context,
-        () => {
-          if (
-            rpcDispatchStillCurrent(controller, snapshot, method) &&
-            controller.recoveringRuntime &&
-            (controller.bootstrapStateRequestId === requestId ||
-              controller.startMessagesRequestId === requestId)
-          ) {
-            cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
-            return;
-          }
-          if (
-            method === 'prompt' &&
-            controller.submittedPrompt?.requestId === requestId &&
-            controller.submittedPrompt.attachmentId &&
-            !controller.submittedPrompt.accepted
-          ) {
-            settleInterruptedSubmittedPrompt(controller);
-            controller.commandPromptRequestId = '';
-            setControllerLifecycle(
-              controller,
-              { working: controller.streaming },
-              'prompt_failed',
-            );
-            return;
-          }
-          if (
-            controller.pendingPrompt?.attachmentId &&
-            controller.pendingPrompt === snapshot.pendingPrompt
-          ) {
-            cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
-          }
-          // Span expiry must also settle an unanswered reconciliation read.
-          if (
-            !rpcDispatchStillCurrent(controller, snapshot, method) ||
-            !(
-              (method === 'get_state' &&
-                controller.materializationStateRequestId === requestId) ||
-              (method === 'get_messages' &&
-                controller.materializationMessagesRequestId === requestId) ||
-              (method === 'get_available_thinking_levels' &&
-                Boolean(snapshot.materializationMessagesRequestId) &&
-                controller.materializationMessagesRequestId ===
-                  snapshot.materializationMessagesRequestId) ||
-              (method === 'get_messages' &&
-                controller.syncing &&
-                retainsProvisionalReplacement(controller))
-            )
-          )
-            return;
-          setControllerError(controller, rpcFailureCopy(method));
-          cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
-        },
-      );
+  if (key && expectsResponse) {
+    registerPendingRpc(key, snapshot, method, () => {
+      if (
+        rpcDispatchStillCurrent(controller, snapshot, method) &&
+        controller.recoveringRuntime &&
+        (controller.bootstrapStateRequestId === requestId ||
+          controller.startMessagesRequestId === requestId)
+      ) {
+        cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
+        return;
+      }
       if (
         method === 'prompt' &&
-        controller.commandPromptRequestId === requestId
+        controller.submittedPrompt?.requestId === requestId &&
+        controller.submittedPrompt.attachmentId &&
+        !controller.submittedPrompt.accepted
+      ) {
+        settleInterruptedSubmittedPrompt(controller);
+        controller.commandPromptRequestId = '';
+        setControllerLifecycle(controller, { working: controller.streaming });
+        return;
+      }
+      if (
+        controller.pendingPrompt?.attachmentId &&
+        controller.pendingPrompt === snapshot.pendingPrompt
+      ) {
+        cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
+      }
+      // Request expiry must also settle an unanswered reconciliation read.
+      if (
+        !rpcDispatchStillCurrent(controller, snapshot, method) ||
+        !(
+          (method === 'get_state' &&
+            controller.materializationStateRequestId === requestId) ||
+          (method === 'get_messages' &&
+            controller.materializationMessagesRequestId === requestId) ||
+          (method === 'get_available_thinking_levels' &&
+            Boolean(snapshot.materializationMessagesRequestId) &&
+            controller.materializationMessagesRequestId ===
+              snapshot.materializationMessagesRequestId) ||
+          (method === 'get_messages' &&
+            controller.syncing &&
+            retainsProvisionalReplacement(controller))
+        )
       )
-        retainCommandDispatch(key);
-    } else {
-      // Pi consumes extension UI responses without emitting a response envelope.
-      fireAndForgetSpanEnd = span.end;
-    }
+        return;
+      setControllerError(controller, rpcFailureCopy(method));
+      cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
+    });
+    if (method === 'prompt' && controller.commandPromptRequestId === requestId)
+      retainCommandDispatch(key);
   }
   try {
     await invoke('send_pi', {
@@ -818,10 +678,8 @@ async function rpc(
       runtimeId: controller.runtimeId,
       request,
     });
-    fireAndForgetSpanEnd?.('success');
   } catch (error) {
-    if (fireAndForgetSpanEnd) fireAndForgetSpanEnd('error');
-    else if (key) endPendingRpcSpan(key, 'error');
+    if (key) finishPendingRpc(key);
     if (key) discardCommandDispatch(key);
     if (requestId) {
       cleanupRejectedRpcDispatch(controller, requestId, method, snapshot);
@@ -844,11 +702,7 @@ const runtimeDisconnectedMessage = 'The connection was lost.';
 
 const remoteReconnectFailureMessage =
   'The remote connection failed. Try reconnecting again.';
-
-function failRuntimeRecovery(
-  controller: SessionController,
-  parentContext?: TraceContext,
-): void {
+function failRuntimeRecovery(controller: SessionController): void {
   const remote =
     controller.connectingRemote ||
     state.workspace?.projects.find(
@@ -856,17 +710,17 @@ function failRuntimeRecovery(
     )?.connectionString;
   controller.recoveringRuntime = false;
   controller.runtimeDisconnected = true;
-  setControllerLifecycle(
-    controller,
-    { ready: false, starting: false, syncing: false, connectingRemote: false },
-    'controller_start_failed',
-    parentContext,
-  );
+  setControllerLifecycle(controller, {
+    ready: false,
+    starting: false,
+    syncing: false,
+    connectingRemote: false,
+  });
   setControllerError(
     controller,
     remote ? remoteReconnectFailureMessage : piConnectionFailureMessage,
   );
-  void stopControllerProcess(controller, parentContext, false);
+  void stopControllerProcess(controller, false);
 }
 
 const remoteConnectionTimeoutMessage =
@@ -888,55 +742,21 @@ const sessionNameRefreshTimers = new Map<
   string,
   ReturnType<typeof setTimeout>
 >();
-
-function watchRemoteConnection(
-  controller: SessionController,
-  embeddedLaunch?: EmbeddedLaunch,
-): void {
+function watchRemoteConnection(controller: SessionController): void {
   clearRemoteConnectionWatch(controller);
   remoteConnectionTimers.set(
     controller.key,
     setTimeout(() => {
       remoteConnectionTimers.delete(controller.key);
-      void expireRemoteConnection(controller, embeddedLaunch);
+      void expireRemoteConnection(controller);
     }, remoteConnectionTimeoutMs),
   );
 }
 
 async function expireRemoteConnection(
   controller: SessionController,
-  embeddedLaunch?: EmbeddedLaunch,
 ): Promise<void> {
   if (controller.disposed || !controller.connectingRemote) return;
-  if (embeddedLaunch) {
-    if (embeddedLaunches.get(controller) !== embeddedLaunch) return;
-    // Stop the reservation or installed runtime before admitting another launch.
-    // In either case, the expiring launch's events and IPC reply are now stale.
-    embeddedLaunch.status = 'expiring';
-    const generation = controller.generation;
-    controller.projectTrustSuspended = true;
-    retireProjectTrustGeneration(
-      controller,
-      controller.projectTrust?.generation ?? generation,
-    );
-    let stopped = false;
-    try {
-      await invokeTraced('stop_pi', {
-        ...piOwnerArgs(),
-        runtimeId: controller.runtimeId,
-      });
-      stopped = true;
-    } catch {
-      // Retry can replace a failed stop; Reconnect must try stopping again.
-    }
-    if (!controller.disposed) {
-      if (stopped) reconcileStoppedController(controller, generation);
-      else if (controller.recoveringRuntime)
-        controller.recoveryStopFailed = true;
-    }
-    embeddedLaunch.status = 'expired';
-    if (controller.disposed) return;
-  }
   controller.remoteConnectionTimedOut = true;
   if (controller.pendingPrompt) {
     cancelPendingPrompt(controller, remoteConnectionTimeoutMessage, false);
@@ -944,18 +764,16 @@ async function expireRemoteConnection(
   if (controller.recoveringRuntime) {
     controller.recoveringRuntime = false;
     controller.runtimeDisconnected = true;
-    setControllerLifecycle(
-      controller,
-      { starting: false, connectingRemote: false, syncing: false },
-      'bridge_event_failed',
-    );
+    setControllerLifecycle(controller, {
+      starting: false,
+      connectingRemote: false,
+      syncing: false,
+    });
     setControllerError(controller, remoteReconnectFailureMessage);
   } else {
     presentRemoteConnectionError(controller, remoteConnectionTimeoutMessage);
   }
-  if (!embeddedLaunch) void stopControllerProcess(controller, undefined, false);
-  else if (!controller.generation)
-    await discardReleasedEmptySession(controller);
+  void stopControllerProcess(controller, false);
 }
 
 function clearRemoteConnectionWatch(controller: SessionController): void {
@@ -1025,9 +843,8 @@ async function requestSessionNameRefresh(
     controller.key,
     setTimeout(() => {
       if (controller.sessionNameStateRequestId !== requestId) return;
-      endPendingRpcSpan(
-        rpcSpanKey(controller.runtimeId, controller.generation, requestId),
-        'timeout',
+      finishPendingRpc(
+        rpcRequestKey(controller.runtimeId, controller.generation, requestId),
       );
       const trailing = finishSessionNameRefresh(
         controller,
@@ -1160,11 +977,7 @@ function scheduleMaterializationVerificationRetry(
     materializationVerificationRetries.delete(controller.key);
     controller.postSettlementHydration = false;
     controller.settledAssistantActivity = false;
-    setControllerLifecycle(
-      controller,
-      { syncing: false },
-      'materialization_retry',
-    );
+    setControllerLifecycle(controller, { syncing: false });
     releaseOrCacheRuntime(controller);
     return;
   }
@@ -1199,11 +1012,7 @@ async function verifySessionMaterialization(
     clearMaterializationVerificationWatch(controller);
     return;
   }
-  setControllerLifecycle(
-    controller,
-    { syncing: true },
-    'materialization_retry',
-  );
+  setControllerLifecycle(controller, { syncing: true });
   const requestId = nextRequestId('materialization-retry');
   controller.materializationStateRequestId = requestId;
   try {
@@ -1250,11 +1059,7 @@ async function probeAbort(controller: SessionController): Promise<void> {
     await rpc(controller, { id: requestId, type: 'get_state' });
   } catch {
     controller.abortProbeRequestId = '';
-    setControllerLifecycle(
-      controller,
-      { stopping: false },
-      'abort_probe_failed',
-    );
+    setControllerLifecycle(controller, { stopping: false });
     setControllerError(controller, errorCopy.stopWork);
   }
 }
@@ -1280,7 +1085,7 @@ async function reconcileAcknowledgedAbort(
   controller.postSettlementHydration = true;
   controller.settledAssistantActivity =
     hasMeaningfulAssistantActivity(controller);
-  setControllerLifecycle(controller, { syncing: true }, 'abort_acknowledged');
+  setControllerLifecycle(controller, { syncing: true });
   const stateRequestId = nextRequestId('abort-settled-state');
   controller.materializationStateRequestId = stateRequestId;
   if (controller.submittedPrompt?.accepted) {
@@ -1330,7 +1135,6 @@ async function persistSessionName(
 
 async function registerConnectedSession(
   controller: SessionController,
-  parentContext?: TraceContext,
   // Set when Pi handed Tau this identity rather than Tau opening a session it
   // already listed: adopting a session means its row must exist and be
   // reachable, even when Tau had archived it before Pi handed it back.
@@ -1350,7 +1154,7 @@ async function registerConnectedSession(
   const mutation = beginRegistrationMutation(identity);
   const archivedAtDispatch = registrationArchiveSnapshot(identity);
   try {
-    const session = await registerSession(identity, adopted, parentContext);
+    const session = await registerSession(identity, adopted);
     if (!identityHolds() || !registrationMutationIsCurrent(mutation)) {
       return;
     }
@@ -1371,7 +1175,6 @@ async function registerConnectedSession(
       identity,
       mutation,
       archivedAtDispatch,
-      parentContext,
     );
   } catch (error) {
     if (
@@ -1380,8 +1183,7 @@ async function registerConnectedSession(
       !registrationMutationIsCurrent(mutation)
     )
       return;
-    if (controller.recoveringRuntime)
-      failRuntimeRecovery(controller, parentContext);
+    if (controller.recoveringRuntime) failRuntimeRecovery(controller);
     else setControllerError(controller, errorCopy.sessionRegistration);
     return false;
   } finally {
@@ -1400,7 +1202,7 @@ async function promoteMaterializedSession(
   ) {
     return;
   }
-  await registerConnectedSession(controller, undefined, true);
+  await registerConnectedSession(controller, true);
 }
 
 async function retireUnsavedSession(
@@ -1409,7 +1211,7 @@ async function retireUnsavedSession(
   const staleSessionId = controller.sessionId;
   if (workspaceContainsSession(controller)) {
     try {
-      const result = await invokeTraced<{
+      const result = await invoke<{
         sessionId: string;
         archived: boolean;
         activeSessionId: string;
@@ -1642,7 +1444,7 @@ async function discardReleasedEmptySession(
     controller.sessionPath &&
     sessionHasPiActivity(controller)
   ) {
-    await registerConnectedSession(controller, undefined, true, true);
+    await registerConnectedSession(controller, true, true);
     if (controller.disposed || workspaceContainsSession(controller)) {
       return false;
     }
@@ -1676,7 +1478,6 @@ function releaseIdleRuntimes(): void {
 
 async function stopControllerProcess(
   controller: SessionController,
-  parentContext?: TraceContext,
   restartSelected = true,
 ): Promise<void> {
   if (!controller.generation && !controller.starting) return;
@@ -1688,11 +1489,10 @@ async function stopControllerProcess(
   );
   const stoppedSessionId = controller.sessionId;
   try {
-    await invokeTraced(
-      'stop_pi',
-      { ...piOwnerArgs(), runtimeId: controller.runtimeId },
-      parentContext,
-    );
+    await invoke('stop_pi', {
+      ...piOwnerArgs(),
+      runtimeId: controller.runtimeId,
+    });
   } catch {
     if (controller.generation !== generation || controller.disposed) return;
     if (controller.runtimeDisconnected) {
@@ -1708,8 +1508,7 @@ async function stopControllerProcess(
   // predecessor sat idle must not be read as permission to drop the successor
   // that landed while it was in flight.
   const replacedDuringStop = controller.sessionId !== stoppedSessionId;
-  reconcileStoppedController(controller, generation, parentContext);
-
+  reconcileStoppedController(controller, generation);
   if (!replacedDuringStop && (await discardReleasedEmptySession(controller))) {
     return;
   }
@@ -1733,7 +1532,6 @@ async function stopControllerProcess(
 function reconcileStoppedController(
   controller: SessionController,
   generation: number,
-  parentContext?: TraceContext,
 ): void {
   clearSessionReplacementWatch(controller);
   clearSessionNameRefresh(controller);
@@ -1746,8 +1544,7 @@ function reconcileStoppedController(
   clearAbortWatch(controller);
   clearRemoteConnectionWatch(controller);
   discardControllerDialogs(controller, generation);
-  abandonPendingRpcSpans(controller.runtimeId, generation, 'abandoned_stop');
-  flushStreamAggregate(controller.runtimeId, generation);
+  abandonPendingRpcs(controller.runtimeId, generation);
   resetQueue(controller, true);
   cancelSetup(controller);
   controller.generation = 0;
@@ -1759,20 +1556,15 @@ function reconcileStoppedController(
   clearCompactionRefreshWatch(controller);
   controller.compactionReconciliationPending = false;
   controller.compactionStreamSequence = controller.streamSequence;
-  setControllerLifecycle(
-    controller,
-    {
-      ready: false,
-      streaming: false,
-      stopping: false,
-      starting: false,
-      working: false,
-      connectingRemote: false,
-      syncing: false,
-    },
-    'process_stopped',
-    parentContext,
-  );
+  setControllerLifecycle(controller, {
+    ready: false,
+    streaming: false,
+    stopping: false,
+    starting: false,
+    working: false,
+    connectingRemote: false,
+    syncing: false,
+  });
   controller.runStateRequestId = '';
   controller.abortProbeRequestId = '';
   controller.historyRequestId = '';
@@ -1785,7 +1577,6 @@ function reconcileStoppedController(
 
 export {
   startController,
-  acceptsEmbeddedLaunchEvent,
   refreshModelScope,
   requestBootstrap,
   rpcDispatchStillCurrent,

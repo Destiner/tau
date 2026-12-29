@@ -1,12 +1,12 @@
-import { invoke } from '@tauri-apps/api/core';
+import { reactive } from '@vue/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { reactive } from 'vue';
 
 import sessionControllerFixture from '../../../../tests/support/session-controller';
 import { state, type SessionController } from '../../../composables/state';
 
 import { applyPendingSessionSettings, sendPhantomMessage } from './delivery';
 import { handleBridgeEvent } from './events';
+import { rpcInvoke as invoke } from './invoke-fixture';
 import {
   canReleaseRuntime,
   startController,
@@ -15,16 +15,10 @@ import {
 import handleResponse from './responses';
 import { invalidateSetup, recoverSetupModel, retrySetup } from './setup';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 
 const mockInvoke = vi.mocked(invoke);
 const controllers: SessionController[] = [];

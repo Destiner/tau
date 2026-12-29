@@ -1,4 +1,4 @@
-import { invokeTraced } from '../../lib/telemetry';
+import { invoke } from '../../lib/native-transport';
 import { type ProjectSummary, type SessionSummary } from '../state';
 
 // Serialize workspace writes without making navigation wait for disk I/O.
@@ -30,7 +30,7 @@ function writeWorkspace<T = void>(
 ): Promise<T> {
   const write = workspaceWrite
     .catch(() => undefined)
-    .then(() => invokeTraced<T>(command, args));
+    .then(() => invoke<T>(command, args));
   workspaceWrite = write.then(
     () => undefined,
     () => undefined,

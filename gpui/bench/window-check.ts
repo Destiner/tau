@@ -10,7 +10,7 @@ await withIsolatedPi(
     throw new Error('Unexpected submission');
   },
   async (profile) => {
-    const { env } = await seed(profile, 'gpui', 'mixed');
+    const { env } = await seed(profile, 'mixed');
     await withDriver(
       env,
       async ({ run, expect, until }) => {

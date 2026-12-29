@@ -1,7 +1,8 @@
-import { computed, watch, type ComputedRef } from 'vue';
+import { computed, type ComputedRef } from '@vue/reactivity';
 
 import type { SshDestination } from '../src/composables/state';
 import type useTau from '../src/composables/useTau';
+import { watch } from '../src/lib/observation';
 
 type Tau = Pick<
   ReturnType<typeof useTau>,

@@ -99,7 +99,6 @@ export default async function checkOptions(
     await expect('id:model', { label: 'Beta Shared' });
     await expect('id:effort', { label: 'High' });
     await run('click id:model');
-    // The shared .ui-menu-item rule wins in the built Vue app.
     await height(driver, 'Beta Shared', 24);
     await filter(driver, 'Alpha');
     await expect(row('Alpha Shared'));

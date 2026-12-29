@@ -98,8 +98,8 @@ const tree: Fixture[] = [
   { pid: 11, ppid: 10, exe: 'bun' },
   { pid: 12, ppid: 11, exe: 'node' }, // supplied Pi root
   { pid: 13, ppid: 12, exe: 'bun' }, // Pi ancestry wins over executable
-  { pid: 14, ppid: 10, exe: 'WebKitWebProcess' },
-  { pid: 15, ppid: 14, exe: 'WebKitNetworkProcess' },
+  { pid: 14, ppid: 10, exe: 'bun' },
+  { pid: 15, ppid: 14, exe: 'bun' },
   { pid: 16, ppid: 10, exe: 'bun (deleted)' },
   { pid: 90, ppid: 91 }, // disconnected cycle must terminate
   { pid: 91, ppid: 90 },
@@ -109,9 +109,8 @@ assert.equal(first.total.processes, 7);
 assert.equal(first.total.pssMiB, 8); // PSS, never RSS or Pss_Anon
 assert.equal(first.total.cpuTicks, 105); // no double counting child CPU
 assert.equal(first.groups.app.processes, 1);
-assert.equal(first.groups.bun.processes, 2);
+assert.equal(first.groups.bun.processes, 4);
 assert.equal(first.groups.pi.processes, 2);
-assert.equal(first.groups.webkit.processes, 2);
 assert.equal(first.groups.pi.pssMiB, 2);
 assert.equal(Object.values(first.coverage).some(Boolean), false);
 assert.equal(JSON.stringify(first).includes('synthetic'), false);

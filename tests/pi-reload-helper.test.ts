@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import register from '../src-tauri/pi-extensions/tau-reload';
+import register from '../native/pi-extensions/tau-reload';
 
 type API = Parameters<typeof register>[0];
 type Command = Parameters<API['registerCommand']>[1];

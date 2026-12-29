@@ -1,13 +1,10 @@
-import { open } from '@tauri-apps/plugin-dialog';
-
 import { removeProjectAttachmentDrafts } from '../../lib/attachment-store';
 import { errorCopy } from '../../lib/error-copy';
-import isIosTarget from '../../lib/native-target';
+import { invoke } from '../../lib/native-transport';
 import {
   removeProjectUiState,
   stopControllerProcess,
 } from '../../lib/pi/runtime';
-import { invokeTraced } from '../../lib/telemetry';
 import {
   projectActionsDisabled,
   clearActiveSession,
@@ -47,8 +44,6 @@ function mergeImportedProject(
   return workspace.projects[workspace.projects.length - 1];
 }
 
-let localOpening = false;
-
 // oxlint-disable-next-line typescript/explicit-function-return-type
 function createProjects(
   selectSession: (
@@ -81,39 +76,16 @@ function createProjects(
     else void newSession(target);
   }
 
-  async function addLocalProject(path?: string | MouseEvent): Promise<boolean> {
-    if (isIosTarget || projectActionsDisabled.value || localOpening)
-      return false;
-    const suppliedPath = typeof path === 'string' ? path : undefined;
+  async function addLocalProject(path: string): Promise<boolean> {
+    if (projectActionsDisabled.value || !path) return false;
     const intent = beginNavigation();
-    localOpening = true;
-    let selection: string | null;
-    try {
-      selection =
-        suppliedPath ??
-        (await open({
-          directory: true,
-          multiple: false,
-          title: 'Choose a Project Folder',
-        }));
-    } catch {
-      if (isCurrentNavigation(intent))
-        setWorkspaceError(errorCopy.folderPicker);
-      return false;
-    } finally {
-      localOpening = false;
-    }
-    if (!selection || !isCurrentNavigation(intent)) return false;
     try {
       const imported = await writeWorkspace<ProjectSummary>('import_project', {
-        path: selection,
+        path,
       });
       if (!isCurrentNavigation(intent)) return false;
       if (state.workspace && !state.workspace.piPath) {
-        const workspace = await invokeTraced<WorkspaceSnapshot>(
-          'load_workspace',
-          {},
-        );
+        const workspace = await invoke<WorkspaceSnapshot>('load_workspace', {});
         if (!isCurrentNavigation(intent)) return false;
         if (state.workspace) state.workspace.piPath = workspace.piPath;
       }
@@ -122,10 +94,7 @@ function createProjects(
       activateProject(project);
       return true;
     } catch {
-      if (suppliedPath) throw new Error(errorCopy.importProject);
-      if (isCurrentNavigation(intent))
-        setWorkspaceError(errorCopy.importProject);
-      return false;
+      throw new Error(errorCopy.importProject);
     }
   }
 
@@ -222,7 +191,7 @@ function createProjects(
       const removingActiveView = project.path === state.activeProjectPath;
       await writeWorkspace('remove_project', { path: project.path });
       // The native mutation already committed. Don't leave a removed project
-      // active if cleanup in the WebView's separate store fails.
+      // active if cleanup in the attachment store fails.
       await removeProjectAttachmentDrafts(project).catch(() => {
         setWorkspaceError(
           'Project removed, but saved attachment drafts could not be cleared.',

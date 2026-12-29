@@ -196,7 +196,7 @@ async function recoverReload(
   if (!project) return;
   controller.recoveringRuntime = true;
   controller.stopping = true;
-  await stopControllerProcess(controller, undefined, false);
+  await stopControllerProcess(controller, false);
   if (controller.generation || controller.disposed) {
     controller.stopping = false;
     controller.recoveringRuntime = false;
@@ -226,11 +226,7 @@ async function startReload(
     setupFailure: controller.setupFailure,
   };
   controller.promptSubmitting = false;
-  setControllerLifecycle(
-    controller,
-    { starting: false, working: false },
-    'pending_prompt_dispatch',
-  );
+  setControllerLifecycle(controller, { starting: false, working: false });
   watch(controller, 30_000);
   if (controller.commandsLoaded) await dispatchReload(controller);
   else await read(controller, 'get_commands');
@@ -296,8 +292,13 @@ async function handleReloadResponse(
     if (operation.phase !== 'dispatch') return true;
     if (
       response.success !== true ||
-      (response.data as { disposition?: string } | undefined)?.disposition ===
-        'rejected'
+      (
+        response.data as
+          | {
+              disposition?: string;
+            }
+          | undefined
+      )?.disposition === 'rejected'
     ) {
       fail(
         controller,

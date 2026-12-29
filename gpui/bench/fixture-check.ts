@@ -69,19 +69,16 @@ interface Entry {
 }
 
 const snapshots: Entry[][][] = [];
-for (const shell of ['tauri', 'gpui'] as const) {
+{
   await temporary(async (profile) => {
     const original = { ...profile.env };
-    const { env, sessions } = await seed(profile, shell);
+    const { env, sessions } = await seed(profile);
     assert.deepEqual(profile.env, original);
-    assert.equal(env.TAU_GPUI_RESUME, shell === 'gpui' ? '1' : undefined);
+    assert.equal(env.TAU_GPUI_RESUME, '1');
     const root = env.TAU_GPUI_TEST_ROOT!;
     const workspace = join(root, 'workspace');
     const project = join(workspace, 'projects', 'atlas');
-    const data =
-      shell === 'gpui'
-        ? join(workspace, 'tau')
-        : join(env.XDG_DATA_HOME!, 'tau');
+    const data = join(workspace, 'tau');
     assert.deepEqual(
       JSON.parse(await readFile(join(data, 'projects.json'), 'utf8')),
       {
@@ -90,19 +87,13 @@ for (const shell of ['tauri', 'gpui'] as const) {
         projects: [{ path: project, collapsed: false }],
       },
     );
-    const sessionRoot =
-      shell === 'gpui'
-        ? join(workspace, 'sessions')
-        : join(env.PI_CODING_AGENT_DIR!, 'sessions');
+    const sessionRoot = join(workspace, 'sessions');
     const directory = join(
       sessionRoot,
       `--${project.slice(1).replace(/[/\\:]/g, '-')}--`,
     );
     const registry = JSON.parse(
-      await readFile(
-        join(directory, shell === 'gpui' ? '.tau-dev.json' : '.tau.json'),
-        'utf8',
-      ),
+      await readFile(join(directory, '.tau-dev.json'), 'utf8'),
     );
     assert.equal(registry.version, 1);
     assert.equal(registry.activeSessionId, registry.sessions[0].id);
@@ -198,7 +189,7 @@ for (const shell of ['tauri', 'gpui'] as const) {
       sortTimes,
     );
     snapshots.push(snapshot);
-    await assert.rejects(seed(profile, shell), { code: 'EEXIST' });
+    await assert.rejects(seed(profile), { code: 'EEXIST' });
     assert.equal(
       await readFile(sessions[0]!, 'utf8'),
       snapshot[0]!
@@ -209,14 +200,14 @@ for (const shell of ['tauri', 'gpui'] as const) {
     );
   });
 }
-assert.deepEqual(snapshots[0], snapshots[1]);
+assert.equal(snapshots.length, 1);
 
 await temporary(async (profile) => {
   const root = profile.env.TAU_GPUI_TEST_ROOT!;
   const link = join(root, 'linked-data');
   await symlink(profile.env.XDG_DATA_HOME!, link);
   profile.env.XDG_DATA_HOME = link;
-  await assert.rejects(seed(profile, 'tauri'));
+  await assert.rejects(seed(profile));
   await assert.rejects(
     readFile(join(root, 'workspace', 'tau', 'projects.json')),
     { code: 'ENOENT' },
@@ -224,6 +215,6 @@ await temporary(async (profile) => {
 });
 await temporary(async (profile) => {
   profile.env.PI_CODING_AGENT_SESSION_DIR = '/synthetic-not-allowed';
-  await assert.rejects(seed(profile, 'gpui'));
+  await assert.rejects(seed(profile));
 });
 console.log('Benchmark fixture checks passed (synthetic files; no Pi or GUI).');

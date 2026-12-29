@@ -1,8 +1,6 @@
-import type { UnlistenFn } from '@tauri-apps/api/event';
-
 import { stopAttachmentDraftObservation } from '../../lib/attachment-store';
 import { errorCopy } from '../../lib/error-copy';
-import { listenPi } from '../../lib/native-transport';
+import { invoke, listenPi, type UnlistenFn } from '../../lib/native-transport';
 import { frontendOwnership, OwnershipClaimError } from '../../lib/pi/ownership';
 import {
   clearAbortWatch,
@@ -15,7 +13,6 @@ import {
   startController,
   stopControllerProcess,
 } from '../../lib/pi/runtime';
-import { invokeTraced } from '../../lib/telemetry';
 import {
   activeController,
   controllerByRuntimeId,
@@ -36,7 +33,6 @@ import {
   currentLifecycle,
   invalidateLifecycle,
   readSavedSession,
-  cancelSelectionTracking,
   cancelSavedPreview,
 } from './navigation';
 import { clearProjectRename } from './project-rename';
@@ -102,11 +98,7 @@ function createLifecycle(
           ) {
             return;
           }
-          setControllerLifecycle(
-            controller,
-            { syncing: false },
-            'bridge_event_failed',
-          );
+          setControllerLifecycle(controller, { syncing: false });
           setControllerError(controller, errorCopy.bridgeEvent);
           releaseOrCacheRuntime(controller);
         });
@@ -134,10 +126,7 @@ function createLifecycle(
     if (operation.lifecycle !== currentLifecycle()) return;
 
     try {
-      const workspace = await invokeTraced<WorkspaceSnapshot>(
-        'load_workspace',
-        {},
-      );
+      const workspace = await invoke<WorkspaceSnapshot>('load_workspace', {});
       if (operation.lifecycle !== currentLifecycle()) return;
       state.workspace = workspace;
       state.activeProjectPath = state.workspace.activeProjectPath;
@@ -167,7 +156,7 @@ function createLifecycle(
       ) {
         const controller = await newSession(selectedProject, true);
         if (operation.lifecycle !== currentLifecycle() && controller) {
-          await stopControllerProcess(controller, undefined, false);
+          await stopControllerProcess(controller, false);
         }
       } else if (selectedProject && selectedSession) {
         const controller = ensureController(selectedProject, selectedSession);
@@ -185,17 +174,13 @@ function createLifecycle(
           selectedSession.path || undefined,
         );
         if (operation.lifecycle !== currentLifecycle()) {
-          await stopControllerProcess(controller, undefined, false);
+          await stopControllerProcess(controller, false);
         }
       }
     } catch {
       const controller = activeController.value;
       if (controller) {
-        setControllerLifecycle(
-          controller,
-          { starting: false },
-          'workspace_load_failed',
-        );
+        setControllerLifecycle(controller, { starting: false });
         setControllerError(controller, errorCopy.loadWorkspace);
       } else {
         setWorkspaceError(errorCopy.loadWorkspace);
@@ -207,7 +192,6 @@ function createLifecycle(
     stopAttachmentDraftObservation();
     clearProjectRename();
     state.projectRemoval = null;
-    cancelSelectionTracking();
     cancelSavedPreview();
     invalidateLifecycle();
     state.remoteForgetPending = false;

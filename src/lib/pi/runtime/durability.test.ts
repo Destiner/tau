@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import sessionControllerFixture from '../../../../tests/support/session-controller';
@@ -10,17 +9,12 @@ import {
 } from '../../../composables/state';
 import type { PiBridgeEvent } from '../bridge';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
+import { rpcInvoke as invoke } from './invoke-fixture';
 
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 
 const mockInvoke = vi.mocked(invoke);
 
@@ -57,9 +51,9 @@ beforeEach(async () => {
   state.remoteDialogMode = 'add';
   state.remoteConnectionError = '';
   state.remoteConnecting = false;
-  const telemetry = await import('../../telemetry');
-  vi.mocked(telemetry.invokeTraced).mockReset();
-  vi.mocked(telemetry.invokeTraced).mockResolvedValue(undefined);
+  const transport = await import('./invoke-fixture');
+  vi.mocked(transport.commandInvoke).mockReset();
+  vi.mocked(transport.commandInvoke).mockResolvedValue(undefined);
 });
 describe('command-created session durability — durability', () => {
   function addEphemeral(
@@ -131,7 +125,7 @@ describe('command-created session durability — durability', () => {
   }
 
   it('hydrates bootstrap without waiting for registration persistence', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, rpc } = await import('./index');
     const controller = makeController({ materializationVerified: true });
     addEphemeral(controller);
@@ -140,7 +134,7 @@ describe('command-created session durability — durability', () => {
     const registration = new Promise<SessionSummary | null>((resolve) => {
       finishRegistration = resolve;
     });
-    vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) =>
+    vi.mocked(transport.commandInvoke).mockImplementation(async (command) =>
       command === 'register_session' ? registration : undefined,
     );
     const requestId = nextRequestId('bootstrap-state');
@@ -172,13 +166,13 @@ describe('command-created session durability — durability', () => {
   });
 
   it('keeps a newer archive when an older registration resolves', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, rpc } = await import('./index');
     const controller = makeController({ materializationVerified: true });
     addEphemeral(controller);
     state.workspace = registeredWorkspace(controller, 'Before');
     let finishRegistration!: (value: SessionSummary | null) => void;
-    vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) =>
+    vi.mocked(transport.commandInvoke).mockImplementation(async (command) =>
       command === 'register_session'
         ? new Promise<SessionSummary | null>((resolve) => {
             finishRegistration = resolve;
@@ -209,7 +203,7 @@ describe('command-created session durability — durability', () => {
   });
 
   it('does not register an identity reported by command sync alone', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, rpc } = await import('./index');
     const controller = makeController({
       sessionId: 'command-session',
@@ -235,7 +229,7 @@ describe('command-created session durability — durability', () => {
       },
     });
 
-    expect(telemetry.invokeTraced).not.toHaveBeenCalled();
+    expect(transport.commandInvoke).not.toHaveBeenCalled();
     expect(state.ephemeralSessions).toHaveLength(1);
   });
 
@@ -245,7 +239,7 @@ describe('command-created session durability — durability', () => {
   ])(
     'keeps a user-only %s replacement ephemeral and discards it on release',
     async (_kind, connectionString) => {
-      const telemetry = await import('../../telemetry');
+      const transport = await import('./invoke-fixture');
       const { handleResponse, rpc, stopControllerProcess } =
         await import('./index');
       const controller = makeController({
@@ -271,14 +265,13 @@ describe('command-created session durability — durability', () => {
 
       expect(controller.hasPiTranscript).toBe(true);
       expect(controller.materializationVerified).toBe(false);
-      expect(telemetry.invokeTraced).not.toHaveBeenCalledWith(
+      expect(transport.commandInvoke).not.toHaveBeenCalledWith(
         'register_session',
-        expect.anything(),
         expect.anything(),
       );
       expect(state.ephemeralSessions).toHaveLength(1);
 
-      await stopControllerProcess(controller, undefined, false);
+      await stopControllerProcess(controller, false);
 
       expect(state.ephemeralSessions).toEqual([]);
       expect(state.controllers).toEqual([]);
@@ -291,7 +284,7 @@ describe('command-created session durability — durability', () => {
   ])(
     'retains an unverified %s session until explicit recovery can adopt its file',
     async (_kind, connectionString) => {
-      const telemetry = await import('../../telemetry');
+      const transport = await import('./invoke-fixture');
       const { handleBridgeEvent, handleRpc } = await import('./index');
       const controller = makeController({
         sessionId: 'materialized-session',
@@ -304,7 +297,7 @@ describe('command-created session durability — durability', () => {
       // A run this long never settles, so Tau holds no materialization proof.
       // Pi's file exists, so the probe's snapshot lists the session.
       const adopted = registeredWorkspace(controller, 'Materialized');
-      vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) =>
+      vi.mocked(transport.commandInvoke).mockImplementation(async (command) =>
         command === 'register_session' ? registrationRow(adopted) : undefined,
       );
 
@@ -323,9 +316,8 @@ describe('command-created session durability — durability', () => {
         code: 1,
       } satisfies PiBridgeEvent);
 
-      expect(telemetry.invokeTraced).not.toHaveBeenCalledWith(
+      expect(transport.commandInvoke).not.toHaveBeenCalledWith(
         'register_session',
-        expect.anything(),
         expect.anything(),
       );
       expect(state.ephemeralSessions).toHaveLength(1);
@@ -339,7 +331,7 @@ describe('command-created session durability — durability', () => {
   );
 
   it('keeps a session Pi swapped in while the stop was in flight', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { stopControllerProcess } = await import('./index');
     const controller = makeController({
       sessionId: 'predecessor-session',
@@ -348,7 +340,7 @@ describe('command-created session durability — durability', () => {
     });
     addEphemeral(controller);
 
-    vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) => {
+    vi.mocked(transport.commandInvoke).mockImplementation(async (command) => {
       // Pi replaces the session on the live runtime, keeping the generation,
       // while the stop this controller authorised is still awaited.
       if (command === 'stop_pi') {
@@ -393,7 +385,7 @@ describe('command-created session durability — durability', () => {
   it('keeps an idle runtime until its final replacement probe answers', async () => {
     vi.useFakeTimers();
     try {
-      const telemetry = await import('../../telemetry');
+      const transport = await import('./invoke-fixture');
       const {
         canReleaseRuntime,
         handleResponse,
@@ -429,7 +421,7 @@ describe('command-created session durability — durability', () => {
       releaseIdleRuntimes();
       expect(
         vi
-          .mocked(telemetry.invokeTraced)
+          .mocked(transport.commandInvoke)
           .mock.calls.some(([command]) => command === 'stop_pi'),
       ).toBe(false);
 
@@ -445,10 +437,9 @@ describe('command-created session durability — durability', () => {
       });
 
       expect(watchingSessionReplacement(controller)).toBe(false);
-      expect(telemetry.invokeTraced).toHaveBeenCalledWith(
+      expect(transport.commandInvoke).toHaveBeenCalledWith(
         'stop_pi',
         expect.objectContaining({ runtimeId: controller.runtimeId }),
-        undefined,
       );
     } finally {
       vi.useRealTimers();
@@ -461,7 +452,7 @@ describe('command-created session durability — durability', () => {
   ])(
     'preserves an unwritten partial assistant stream for explicit %s recovery',
     async (_kind, connectionString) => {
-      const telemetry = await import('../../telemetry');
+      const transport = await import('./invoke-fixture');
       const { handleBridgeEvent, handleRpc } = await import('./index');
       const controller = makeController({
         sessionId: 'partial-session',
@@ -472,7 +463,7 @@ describe('command-created session durability — durability', () => {
       });
       addEphemeral(controller, connectionString);
 
-      vi.mocked(telemetry.invokeTraced).mockResolvedValue(null);
+      vi.mocked(transport.commandInvoke).mockResolvedValue(null);
 
       await handleRpc(controller, {
         type: 'message_start',
@@ -495,9 +486,8 @@ describe('command-created session durability — durability', () => {
       expect(
         controller.messages.some((entry) => entry.text === 'Partial'),
       ).toBe(true);
-      expect(telemetry.invokeTraced).not.toHaveBeenCalledWith(
+      expect(transport.commandInvoke).not.toHaveBeenCalledWith(
         'register_session',
-        expect.anything(),
         expect.anything(),
       );
     },
@@ -509,7 +499,7 @@ describe('command-created session durability — durability', () => {
   ])(
     'promotes a completed %s assistant after its message_end barrier while the run continues',
     async (_kind, connectionString) => {
-      const telemetry = await import('../../telemetry');
+      const transport = await import('./invoke-fixture');
       const { handleResponse, handleRpc } = await import('./index');
       const controller = makeController({
         sessionId: 'completed-session',
@@ -524,7 +514,7 @@ describe('command-created session durability — durability', () => {
       const registrationHeld = new Promise<void>((resolve) => {
         releaseRegistration = resolve;
       });
-      vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) => {
+      vi.mocked(transport.commandInvoke).mockImplementation(async (command) => {
         if (command === 'register_session') {
           await registrationHeld;
           return registrationRow(workspace);
@@ -544,7 +534,7 @@ describe('command-created session durability — durability', () => {
         },
       });
       expect(controller.materializationBarrierRequestId).toBe('');
-      expect(telemetry.invokeTraced).not.toHaveBeenCalled();
+      expect(transport.commandInvoke).not.toHaveBeenCalled();
 
       await handleRpc(controller, {
         type: 'message_end',
@@ -568,19 +558,18 @@ describe('command-created session durability — durability', () => {
         },
       });
       await vi.waitFor(() => {
-        expect(telemetry.invokeTraced).toHaveBeenCalled();
+        expect(transport.commandInvoke).toHaveBeenCalled();
       });
       expect(controller.materializationBarrierRequestId).toBe(barrierRequestId);
       releaseRegistration?.();
       await promotion;
 
-      expect(telemetry.invokeTraced).toHaveBeenCalledWith(
+      expect(transport.commandInvoke).toHaveBeenCalledWith(
         'register_session',
         expect.objectContaining({
           sessionId: controller.sessionId,
           adopted: true,
         }),
-        undefined,
       );
       expect(controller.materializationVerified).toBe(true);
       expect(controller.streaming).toBe(true);
@@ -597,7 +586,7 @@ describe('command-created session durability — durability', () => {
   );
 
   it('does not promote when the message_end barrier no longer owns the exact identity', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, handleRpc } = await import('./index');
     const controller = makeController({
       sessionId: 'completed-session',
@@ -626,13 +615,13 @@ describe('command-created session durability — durability', () => {
       },
     });
 
-    expect(telemetry.invokeTraced).not.toHaveBeenCalled();
+    expect(transport.commandInvoke).not.toHaveBeenCalled();
     expect(controller.materializationVerified).toBe(false);
     expect(state.ephemeralSessions).toHaveLength(1);
   });
 
   it('registers the completed predecessor when its message_end barrier discovers a replacement', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, handleRpc } = await import('./index');
     const controller = makeController({
       sessionId: 'completed-session',
@@ -642,7 +631,7 @@ describe('command-created session durability — durability', () => {
       working: true,
     });
     addEphemeral(controller);
-    vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) =>
+    vi.mocked(transport.commandInvoke).mockImplementation(async (command) =>
       command === 'register_session'
         ? registrationRow(registeredWorkspace(controller, 'Completed work'))
         : undefined,
@@ -669,14 +658,13 @@ describe('command-created session durability — durability', () => {
       },
     });
 
-    expect(telemetry.invokeTraced).toHaveBeenCalledWith(
+    expect(transport.commandInvoke).toHaveBeenCalledWith(
       'register_session',
       expect.objectContaining({
         sessionId: 'completed-session',
         sessionPath: '/tmp/project/completed.jsonl',
         adopted: true,
       }),
-      undefined,
     );
     expect(
       state.workspace?.projects[0]?.sessions.some(
@@ -691,7 +679,7 @@ describe('command-created session durability — durability', () => {
   });
 
   it('keeps a completed predecessor proof when its successor starts before the barrier responds', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, handleRpc } = await import('./index');
     const controller = makeController({
       sessionId: 'completed-session',
@@ -701,7 +689,7 @@ describe('command-created session durability — durability', () => {
       working: true,
     });
     addEphemeral(controller);
-    vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) =>
+    vi.mocked(transport.commandInvoke).mockImplementation(async (command) =>
       command === 'register_session'
         ? registrationRow(registeredWorkspace(controller, 'Completed work'))
         : undefined,
@@ -732,14 +720,13 @@ describe('command-created session durability — durability', () => {
       },
     });
 
-    expect(telemetry.invokeTraced).toHaveBeenCalledWith(
+    expect(transport.commandInvoke).toHaveBeenCalledWith(
       'register_session',
       expect.objectContaining({
         sessionId: 'completed-session',
         sessionPath: '/tmp/project/completed.jsonl',
         adopted: true,
       }),
-      undefined,
     );
     expect(controller.sessionId).toBe('replacement-session');
     expect(controller.materializationBarrierRequestId).toBe('');
@@ -754,7 +741,7 @@ describe('command-created session durability — durability', () => {
   ])(
     'still promotes a completed %s assistant from settled hydration when its barrier was missed',
     async (_kind, connectionString) => {
-      const telemetry = await import('../../telemetry');
+      const transport = await import('./invoke-fixture');
       const { handleResponse, handleRpc } = await import('./index');
       const controller = makeController({
         sessionId: 'completed-session',
@@ -790,13 +777,13 @@ describe('command-created session durability — durability', () => {
           },
         ],
       };
-      vi.mocked(telemetry.invokeTraced).mockResolvedValueOnce(workspace);
+      vi.mocked(transport.commandInvoke).mockResolvedValueOnce(workspace);
 
       await handleRpc(controller, {
         type: 'message_update',
         assistantMessageEvent: { type: 'text_delta', delta: 'Complete reply' },
       });
-      expect(telemetry.invokeTraced).not.toHaveBeenCalled();
+      expect(transport.commandInvoke).not.toHaveBeenCalled();
 
       await handleRpc(controller, { type: 'agent_settled' });
       const settledState = mockInvoke.mock.calls
@@ -834,10 +821,9 @@ describe('command-created session durability — durability', () => {
         },
       });
 
-      expect(telemetry.invokeTraced).toHaveBeenCalledWith(
+      expect(transport.commandInvoke).toHaveBeenCalledWith(
         'register_session',
         expect.objectContaining({ sessionId: controller.sessionId }),
-        undefined,
       );
       expect(controller.materializationVerified).toBe(true);
       expect(state.ephemeralSessions).toEqual([]);

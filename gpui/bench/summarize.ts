@@ -10,7 +10,7 @@ interface Memory {
 }
 
 interface Run {
-  shell: 'tauri' | 'gpui';
+  shell: 'gpui';
   shown: number;
   readable: number;
   modelReady: number;
@@ -46,20 +46,12 @@ function p95(values: number[]): number {
 }
 
 const files = process.argv.slice(2);
-assert(
-  files.length >= 2 && files.length % 2 === 0,
-  'Supply one JSON file per run in chronological pairs',
-);
-const tauri: Run[] = [];
+assert(files.length >= 1, 'Supply one JSON file per GPUI run');
 const gpui: Run[] = [];
 let includeFinal = true;
 for (const [index, path] of files.entries()) {
   const run = JSON.parse(await readFile(path, 'utf8')) as Run;
-  assert.equal(
-    run.shell,
-    [0, 3].includes(index % 4) ? 'tauri' : 'gpui',
-    'Expected alternating pairs, Tauri first',
-  );
+  assert.equal(run.shell, 'gpui', 'Expected a GPUI benchmark run');
   for (const memory of [
     run.single,
     run.before,
@@ -84,11 +76,7 @@ for (const [index, path] of files.entries()) {
         `Incomplete post-return PSS at launch ${index + 1}; omitting final PSS for the entire series`,
       );
     }
-    for (const group of [
-      'app',
-      'pi',
-      run.shell === 'gpui' ? 'bun' : 'webkit',
-    ] as const)
+    for (const group of ['app', 'pi', 'bun'] as const)
       assert((memory.groups[group] ?? 0) > 0, 'Missing process group');
   }
   for (const interval of [run.idle, run.busy])
@@ -97,38 +85,27 @@ for (const [index, path] of files.entries()) {
   assert(
     chunks === 121 && firstKey > 0 && lastKey > firstKey && lastKey < chunks,
   );
-  (run.shell === 'gpui' ? gpui : tauri).push(run);
+  gpui.push(run);
 }
 
-console.log(
-  '| Metric | n per app | Tauri median | GPUI median | Tauri p95 | GPUI p95 | Lower in GPUI (pairs) |',
-);
-console.log('|:--|--:|--:|--:|--:|--:|--:|');
+console.log('| Metric | n | GPUI median | GPUI p95 |');
+console.log('|:--|--:|--:|--:|');
 function report(
   label: string,
   read: (run: Run) => number | number[],
   repeat = 1,
 ): void {
-  const sides = [tauri, gpui].map((runs) =>
-    runs.map((run) => {
-      const values = [read(run)].flat();
-      assert(
-        values.length === repeat &&
-          values.every((n) => Number.isFinite(n) && n >= 0),
-        `Invalid ${label} sample`,
-      );
-      return values;
-    }),
-  );
-  const [left, right] = sides;
-  const wins = right!.filter(
-    (values, i) => median(values) < median(left![i]!),
-  ).length;
-  const stats = [median, p95].flatMap((fn) =>
-    sides.map((samples) => fn(samples.flat()).toFixed(1)),
-  );
+  const samples = gpui.flatMap((run) => {
+    const values = [read(run)].flat();
+    assert(
+      values.length === repeat &&
+        values.every((n) => Number.isFinite(n) && n >= 0),
+      `Invalid ${label} sample`,
+    );
+    return values;
+  });
   console.log(
-    `| ${label} | ${repeat * gpui.length} | ${stats.join(' | ')} | ${wins}/${gpui.length} |`,
+    `| ${label} | ${samples.length} | ${median(samples).toFixed(1)} | ${p95(samples).toFixed(1)} |`,
   );
 }
 for (const key of ['single', 'before', 'after', 'loaded'] as const)
@@ -136,17 +113,11 @@ for (const key of ['single', 'before', 'after', 'loaded'] as const)
 if (includeFinal) report('final (MiB)', (r) => r.final.mib);
 for (const key of ['single', 'loaded'] as const) {
   report(`${key} excluding Pi (MiB)`, (r) => r[key].mib - r[key].groups.pi!);
-  report(
-    `${key} WebKit / Bun (MiB)`,
-    (r) => r[key].groups[r.shell === 'tauri' ? 'webkit' : 'bun']!,
-  );
+  report(`${key} Bun (MiB)`, (r) => r[key].groups.bun!);
 }
 for (const key of ['idle', 'busy'] as const)
   report(`${key} (% core)`, (r) => r[key].total.cpuPercent);
-report(
-  'busy WebKit / Bun (% core)',
-  (r) => r.busy.groups[r.shell === 'tauri' ? 'webkit' : 'bun']!.cpuPercent,
-);
+report('busy Bun (% core)', (r) => r.busy.groups.bun!.cpuPercent);
 for (const key of ['shown', 'readable', 'modelReady'] as const)
   report(`${key} (ms)`, (r) => r[key]);
 for (const [key, n] of Object.entries({

@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import sessionControllerFixture from '../../../../tests/support/session-controller';
@@ -9,17 +8,12 @@ import {
   type SessionSummary,
 } from '../../../composables/state';
 
-vi.mock('@tauri-apps/api/core', () => ({
-  invoke: vi.fn(async () => undefined),
-}));
+import { rpcInvoke as invoke } from './invoke-fixture';
 
-vi.mock('../../telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock(
+  '../../native-transport',
+  async () => (await import('./invoke-fixture')).nativeTransportFixture,
+);
 
 const mockInvoke = vi.mocked(invoke);
 
@@ -67,9 +61,9 @@ beforeEach(async () => {
   state.remoteDialogMode = 'add';
   state.remoteConnectionError = '';
   state.remoteConnecting = false;
-  const telemetry = await import('../../telemetry');
-  vi.mocked(telemetry.invokeTraced).mockReset();
-  vi.mocked(telemetry.invokeTraced).mockResolvedValue(undefined);
+  const transport = await import('./invoke-fixture');
+  vi.mocked(transport.commandInvoke).mockReset();
+  vi.mocked(transport.commandInvoke).mockResolvedValue(undefined);
 });
 describe('command-created session durability — registration', () => {
   function addEphemeral(
@@ -141,7 +135,7 @@ describe('command-created session durability — registration', () => {
   }
 
   it('ignores an old registration rejection after explicit recovery starts a new generation', async () => {
-    const { invokeTraced } = await import('../../telemetry');
+    const { commandInvoke } = await import('./invoke-fixture');
     const { handleBridgeEvent, registerConnectedSession } =
       await import('./index');
     const { recoverSession } =
@@ -154,7 +148,7 @@ describe('command-created session durability — registration', () => {
     state.activeSessionId = controller.sessionId;
     state.activeSessionPath = controller.sessionPath;
     let rejectRegistration!: (error: Error) => void;
-    vi.mocked(invokeTraced).mockImplementation(async (command) => {
+    vi.mocked(commandInvoke).mockImplementation(async (command) => {
       if (command === 'register_session') {
         return new Promise<never>((_resolve, reject) => {
           rejectRegistration = reject;
@@ -184,7 +178,7 @@ describe('command-created session durability — registration', () => {
       recoveringRuntime: true,
     });
     expect(
-      vi.mocked(invokeTraced).mock.calls.map(([command]) => command),
+      vi.mocked(commandInvoke).mock.calls.map(([command]) => command),
     ).not.toContain('stop_pi');
     expect(controller.feedback.filter((entry) => !entry.acknowledged)).toEqual([
       expect.objectContaining({ action: 'reconnect' }),
@@ -192,7 +186,7 @@ describe('command-created session durability — registration', () => {
   });
 
   it('merges only the registered row after unrelated workspace edits', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { registerConnectedSession } = await import('./index');
     const controller = makeController();
     state.controllers.push(controller);
@@ -201,11 +195,11 @@ describe('command-created session durability — registration', () => {
     const registration = new Promise<SessionSummary | null>((resolve) => {
       resolveRegistration = resolve;
     });
-    vi.mocked(telemetry.invokeTraced).mockReturnValueOnce(registration);
+    vi.mocked(transport.commandInvoke).mockReturnValueOnce(registration);
 
     const pending = registerConnectedSession(controller);
     await vi.waitFor(() =>
-      expect(telemetry.invokeTraced).toHaveBeenCalledTimes(1),
+      expect(transport.commandInvoke).toHaveBeenCalledTimes(1),
     );
     state.workspace.projects.push({
       path: '/other',
@@ -233,7 +227,7 @@ describe('command-created session durability — registration', () => {
   });
 
   it('does not rewrite selection when registration reports it already selected', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { registerConnectedSession } = await import('./index');
     const controller = makeController();
     state.controllers.push(controller);
@@ -241,7 +235,7 @@ describe('command-created session durability — registration', () => {
     state.activeProjectPath = controller.projectPath;
     state.activeSessionId = controller.sessionId;
     state.activeControllerKey = controller.key;
-    vi.mocked(telemetry.invokeTraced).mockResolvedValueOnce({
+    vi.mocked(transport.commandInvoke).mockResolvedValueOnce({
       ...registrationRow(registeredWorkspace(controller, 'New title'))!,
       selected: true,
     });
@@ -249,30 +243,29 @@ describe('command-created session durability — registration', () => {
     await registerConnectedSession(controller);
 
     expect(state.workspace.projects[0]?.sessions[0]?.title).toBe('New title');
-    expect(telemetry.invokeTraced).toHaveBeenCalledTimes(1);
+    expect(transport.commandInvoke).toHaveBeenCalledTimes(1);
   });
 
   it('keeps an unmaterialized registration null without replacing the workspace', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { registerConnectedSession } = await import('./index');
     const controller = makeController({ materializationVerified: true });
     addEphemeral(controller);
     const workspace = state.workspace;
-    vi.mocked(telemetry.invokeTraced).mockResolvedValueOnce(null);
+    vi.mocked(transport.commandInvoke).mockResolvedValueOnce(null);
 
     await registerConnectedSession(controller);
 
     expect(state.workspace).toBe(workspace);
     expect(state.ephemeralSessions[0]?.id).toBe(controller.sessionId);
-    expect(telemetry.invokeTraced).not.toHaveBeenCalledWith(
+    expect(transport.commandInvoke).not.toHaveBeenCalledWith(
       'set_active_session',
       expect.anything(),
-      undefined,
     );
   });
 
   it('retiring an unsaved registered row applies only the archive mutation', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { retireUnsavedSession } = await import('./index');
     const controller = makeController();
     state.controllers.push(controller);
@@ -283,7 +276,7 @@ describe('command-created session durability — registration', () => {
       title: 'Other',
     };
     state.workspace.projects[0]!.sessions.push(unrelated);
-    vi.mocked(telemetry.invokeTraced).mockResolvedValueOnce({
+    vi.mocked(transport.commandInvoke).mockResolvedValueOnce({
       sessionId: 'session-1',
       archived: true,
       activeSessionId: 'other',
@@ -296,14 +289,14 @@ describe('command-created session durability — registration', () => {
       { id: 'other', title: 'Other', selected: true },
     ]);
     expect(controller.phantom).toBe(true);
-    expect(telemetry.invokeTraced).toHaveBeenCalledWith('archive_session', {
+    expect(transport.commandInvoke).toHaveBeenCalledWith('archive_session', {
       projectPath: controller.projectPath,
       sessionId: 'session-1',
     });
   });
 
   it('projects only the latest title from overlapping registrations', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { persistSessionName } = await import('./index');
     const controller = makeController({
       sessionId: 'title-session',
@@ -327,18 +320,18 @@ describe('command-created session durability — registration', () => {
         resolveSecond = resolve;
       },
     );
-    vi.mocked(telemetry.invokeTraced)
+    vi.mocked(transport.commandInvoke)
       .mockReturnValueOnce(firstRegistration.then(registrationRow))
       .mockReturnValueOnce(secondRegistration.then(registrationRow));
 
     const first = persistSessionName(controller);
     await vi.waitFor(() => {
-      expect(telemetry.invokeTraced).toHaveBeenCalledTimes(1);
+      expect(transport.commandInvoke).toHaveBeenCalledTimes(1);
     });
     controller.sessionName = 'Second title';
     const second = persistSessionName(controller);
     await vi.waitFor(() => {
-      expect(telemetry.invokeTraced).toHaveBeenCalledTimes(2);
+      expect(transport.commandInvoke).toHaveBeenCalledTimes(2);
     });
 
     resolveSecond(registeredWorkspace(controller, 'Second title'));
@@ -353,7 +346,7 @@ describe('command-created session durability — registration', () => {
     );
     expect(
       vi
-        .mocked(telemetry.invokeTraced)
+        .mocked(transport.commandInvoke)
         .mock.calls.map(
           ([, args]) => (args as { sessionName?: string }).sessionName,
         ),
@@ -361,7 +354,7 @@ describe('command-created session durability — registration', () => {
   });
 
   it('promotes a materialized external transcript but not an absent row', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { registerConnectedSession } = await import('./index');
     const { canArchiveSession } = await import('../../../composables/state');
     const controller = makeController({
@@ -371,7 +364,7 @@ describe('command-created session durability — registration', () => {
       materializationVerified: true,
     });
     addEphemeral(controller);
-    vi.mocked(telemetry.invokeTraced).mockResolvedValueOnce(null);
+    vi.mocked(transport.commandInvoke).mockResolvedValueOnce(null);
     await registerConnectedSession(controller);
     expect(state.ephemeralSessions).toHaveLength(1);
     expect(
@@ -381,17 +374,16 @@ describe('command-created session durability — registration', () => {
       ),
     ).toBe(false);
 
-    vi.mocked(telemetry.invokeTraced).mockResolvedValueOnce(
+    vi.mocked(transport.commandInvoke).mockResolvedValueOnce(
       registrationRow(registeredWorkspace(controller, 'Mission')),
     );
     await registerConnectedSession(controller);
-    expect(telemetry.invokeTraced).toHaveBeenCalledWith(
+    expect(transport.commandInvoke).toHaveBeenCalledWith(
       'register_session',
       expect.objectContaining({
         projectPath: controller.projectPath,
         sessionPath: '/tmp/mission/sessions/external-session.jsonl',
       }),
-      undefined,
     );
     expect(state.ephemeralSessions).toHaveLength(0);
     expect(
@@ -403,7 +395,7 @@ describe('command-created session durability — registration', () => {
   });
 
   it('does not let a weaker registration overwrite overlapping adoption', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { registerConnectedSession } = await import('./index');
     const controller = makeController({
       sessionId: 'adoption-session',
@@ -429,17 +421,17 @@ describe('command-created session durability — registration', () => {
     >((resolve) => {
       resolveAdoption = resolve;
     });
-    vi.mocked(telemetry.invokeTraced)
+    vi.mocked(transport.commandInvoke)
       .mockReturnValueOnce(ordinaryRegistration.then(registrationRow))
       .mockReturnValueOnce(adoptionRegistration.then(registrationRow));
 
     const ordinary = registerConnectedSession(controller);
     await vi.waitFor(() => {
-      expect(telemetry.invokeTraced).toHaveBeenCalledTimes(1);
+      expect(transport.commandInvoke).toHaveBeenCalledTimes(1);
     });
-    const adoption = registerConnectedSession(controller, undefined, true);
+    const adoption = registerConnectedSession(controller, true);
     await vi.waitFor(() => {
-      expect(telemetry.invokeTraced).toHaveBeenCalledTimes(2);
+      expect(transport.commandInvoke).toHaveBeenCalledTimes(2);
     });
 
     resolveAdoption(registeredWorkspace(controller, 'Session'));
@@ -450,13 +442,13 @@ describe('command-created session durability — registration', () => {
     expect(state.workspace?.projects[0]?.sessions[0]?.archived).toBe(false);
     expect(
       vi
-        .mocked(telemetry.invokeTraced)
+        .mocked(transport.commandInvoke)
         .mock.calls.map(([, args]) => (args as { adopted?: boolean }).adopted),
     ).toEqual([false, true]);
   });
 
   it('does not register a replacement that races session selection', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, rpc } = await import('./index');
     const controller = makeController({
       sessionId: 'verified-a',
@@ -491,7 +483,7 @@ describe('command-created session durability — registration', () => {
     const selection = new Promise<typeof registeredWorkspace>((resolve) => {
       resolveSelection = resolve;
     });
-    vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) =>
+    vi.mocked(transport.commandInvoke).mockImplementation(async (command) =>
       command === 'set_active_session'
         ? await selection.then(() => undefined)
         : registrationRow(registeredWorkspace),
@@ -510,10 +502,9 @@ describe('command-created session durability — registration', () => {
       data: { messages: [{ role: 'assistant', content: 'Durable A' }] },
     });
     await vi.waitFor(() => {
-      expect(telemetry.invokeTraced).toHaveBeenCalledWith(
+      expect(transport.commandInvoke).toHaveBeenCalledWith(
         'set_active_session',
         expect.objectContaining({ sessionId: 'verified-a' }),
-        undefined,
       );
     });
 
@@ -537,7 +528,7 @@ describe('command-created session durability — registration', () => {
 
     expect(
       vi
-        .mocked(telemetry.invokeTraced)
+        .mocked(transport.commandInvoke)
         .mock.calls.filter(([command]) => command === 'register_session')
         .map(([, args]) => (args as { sessionId: string }).sessionId),
     ).toEqual(['verified-a']);
@@ -545,7 +536,7 @@ describe('command-created session durability — registration', () => {
   });
 
   it('does not adopt a replacement that races selection fallback', async () => {
-    const telemetry = await import('../../telemetry');
+    const transport = await import('./invoke-fixture');
     const { handleResponse, rpc } = await import('./index');
     const controller = makeController({
       sessionId: 'verified-a',
@@ -581,7 +572,7 @@ describe('command-created session durability — registration', () => {
       resolveAdoption = resolve;
     });
     let registrationCount = 0;
-    vi.mocked(telemetry.invokeTraced).mockImplementation(async (command) => {
+    vi.mocked(transport.commandInvoke).mockImplementation(async (command) => {
       if (command === 'set_active_session') {
         throw new Error('Missing registry row');
       }
@@ -629,7 +620,7 @@ describe('command-created session durability — registration', () => {
 
     expect(
       vi
-        .mocked(telemetry.invokeTraced)
+        .mocked(transport.commandInvoke)
         .mock.calls.filter(([command]) => command === 'register_session')
         .map(([, args]) => ({
           sessionId: (args as { sessionId: string }).sessionId,

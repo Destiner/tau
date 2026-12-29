@@ -11,7 +11,6 @@ import {
   mainSessionState,
   successfulBootstrapSteps,
 } from './fixtures';
-import iosRemoteProject from './ios-remote-project';
 import paletteSettingsScenarios from './palette-settings';
 import phantomCommandOnly from './phantom-command-only';
 import phantomCommandRegistration from './phantom-command-registration';
@@ -227,7 +226,6 @@ const scenarios = [
   ...reloadScenarios,
   ...initialSettingsFailureScenarios,
   ...paletteSettingsScenarios,
-  iosRemoteProject,
   commandListScrolling,
   crossProjectSidebarMetadataActions,
   delayedSuccessorVerification,
@@ -286,41 +284,16 @@ function piScenarioCatalogue(): readonly PiScenarioMetadata[] {
 }
 
 function findPiScenario(name: string): PiScenario | undefined {
-  // The browser adapter's native fixtures are keyed by established scenario
-  // names. Queue cases vary the RPC script, not those native fixtures.
-  const location = (globalThis as { location?: { search: string } }).location;
-  const variant = new URLSearchParams(location?.search).get(
-    'test-scenario-variant',
-  );
-  const setupScenario = initialSettingsFailureScenarios.find(
-    (scenario) =>
-      scenario.metadata.name === variant || scenario.metadata.name === name,
-  );
-  if (setupScenario) {
-    // Reuse the disposable phantom session's native fixture; only the RPC tape differs.
-    if (
-      name !== 'phantom-command-only' &&
-      name !== setupScenario.metadata.name
-    ) {
-      throw new Error(
-        `Setup scenario ${variant} requires native profile phantom-command-only.`,
-      );
-    }
-    return setupScenario;
-  }
-  const queueScenario = compactionQueueScenarios.find(
-    (scenario) => scenario.metadata.name === variant,
-  );
-  if (queueScenario) {
-    const profile = compactionQueueNativeProfile(queueScenario.metadata.name);
-    if (name !== profile) {
-      throw new Error(
-        `Queue scenario ${variant} requires native profile ${profile}.`,
-      );
-    }
-    return queueScenario;
-  }
   return catalogue.get(name);
 }
 
-export { findPiScenario, piScenarioCatalogue };
+// Some scripts exercise different RPC sequences against the same native fixture.
+function nativeProfile(name: string): string {
+  if (initialSettingsFailureScenarios.some((s) => s.metadata.name === name))
+    return 'phantom-command-only';
+  if (compactionQueueScenarios.some((s) => s.metadata.name === name))
+    return compactionQueueNativeProfile(name);
+  return name;
+}
+
+export { findPiScenario, nativeProfile, piScenarioCatalogue };

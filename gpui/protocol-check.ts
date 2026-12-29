@@ -14,7 +14,7 @@ function check(condition: unknown, message: string): asserts condition {
 }
 
 // Deliberately do not inherit Tau/Pi selectors, credentials, loader options or
-// caller profiles. This host must only install the in-memory browser sandbox.
+// caller profiles. This host must only install the in-memory sandbox.
 interface Host {
   raw: (text: string) => void;
   frame: (value: Frame) => void;

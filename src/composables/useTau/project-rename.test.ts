@@ -1,6 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { invoke } from '../../lib/native-transport';
 import {
   createController,
   setActiveSessionView,
@@ -10,11 +10,10 @@ import {
 
 import useTau from './index';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(async () => vi.fn()),
+vi.mock('../../lib/native-transport', () => ({
+  invoke: vi.fn(),
+  listenPi: vi.fn(async () => vi.fn()),
 }));
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
 
 function deferred<T>(): {
   promise: Promise<T>;

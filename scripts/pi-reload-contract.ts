@@ -590,7 +590,7 @@ function piCommand(): string {
 
 async function copyHelper(root: string): Promise<string> {
   const source = new URL(
-    '../src-tauri/pi-extensions/tau-reload.ts',
+    '../native/pi-extensions/tau-reload.ts',
     import.meta.url,
   );
   // Copy only bundled source into the isolated root; no repository discovery/imports.
@@ -751,7 +751,7 @@ async function trustDecision(
   operation: 'inspect' | 'grant',
 ): Promise<{ saved: boolean; exact: boolean; identity: JsonRecord }> {
   const helper = fileURLToPath(
-    new URL('../src-tauri/pi-extensions/project-trust.mjs', import.meta.url),
+    new URL('../native/pi-extensions/project-trust.mjs', import.meta.url),
   );
   let result: JsonRecord | undefined;
   try {

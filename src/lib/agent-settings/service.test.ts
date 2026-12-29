@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { invoke } from '../native-transport';
 import { piOwnerArgs } from '../pi/ownership';
-import { invokeTraced } from '../telemetry';
 
 import { agentSettingsService, settingsRequest } from './service';
 import type { SettingsRequest } from './types';
 
-vi.mock('../telemetry', () => ({ invokeTraced: vi.fn() }));
+vi.mock('../native-transport', () => ({ invoke: vi.fn() }));
 
 const base = { targetId: 'target', revision: 'revision' };
 const requests: SettingsRequest[] = [
@@ -35,7 +35,7 @@ const requests: SettingsRequest[] = [
   },
 ];
 
-beforeEach(() => vi.mocked(invokeTraced).mockReset());
+beforeEach(() => vi.mocked(invoke).mockReset());
 afterEach(() => vi.restoreAllMocks());
 
 describe('agent settings private protocol projection', () => {
@@ -52,18 +52,15 @@ describe('agent settings private protocol projection', () => {
         metadata: { rawError: 'fixture-private-error' },
       };
       const reply = { kind: 'error', error: { code: 'unsupported' } };
-      vi.mocked(invokeTraced).mockResolvedValueOnce(reply);
+      vi.mocked(invoke).mockResolvedValueOnce(reply);
       await expect(
         agentSettingsService.request('owner', polluted),
       ).resolves.toBe(reply);
-      expect(invokeTraced).toHaveBeenCalledExactlyOnceWith(
-        'agent_settings_request',
-        {
-          ...piOwnerArgs(),
-          settingsId: 'owner',
-          request,
-        },
-      );
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('agent_settings_request', {
+        ...piOwnerArgs(),
+        settingsId: 'owner',
+        request,
+      });
       expect(settingsRequest(polluted)).toEqual(request);
       expect(settingsRequest(polluted)).not.toBe(polluted);
     },
@@ -78,14 +75,11 @@ describe('agent settings private protocol projection', () => {
       value: 'fixture-secret',
       models: ['injected'],
     } as SettingsRequest);
-    expect(invokeTraced).toHaveBeenCalledExactlyOnceWith(
-      'agent_settings_request',
-      {
-        ...piOwnerArgs(),
-        settingsId: 'owner',
-        request: { kind: 'read' },
-      },
-    );
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('agent_settings_request', {
+      ...piOwnerArgs(),
+      settingsId: 'owner',
+      request: { kind: 'read' },
+    });
   });
 
   it('copies mutable lists without changing legacy model rules', () => {
@@ -135,7 +129,7 @@ describe('agent settings traced native boundary', () => {
     await agentSettingsService.request('first-open', { kind: 'read' });
     await agentSettingsService.close('first-open');
     await agentSettingsService.request('second-open', { kind: 'read' });
-    expect(vi.mocked(invokeTraced).mock.calls).toEqual([
+    expect(vi.mocked(invoke).mock.calls).toEqual([
       [
         'agent_settings_request',
         {
@@ -160,7 +154,7 @@ describe('agent settings traced native boundary', () => {
 
   it('uses dedicated commands and exact owner/operation identities for authentication and teardown', async () => {
     const state = { state: 'waiting' };
-    vi.mocked(invokeTraced).mockResolvedValueOnce(state);
+    vi.mocked(invoke).mockResolvedValueOnce(state);
     await expect(agentSettingsService.poll('owner', 'operation')).resolves.toBe(
       state,
     );
@@ -172,7 +166,7 @@ describe('agent settings traced native boundary', () => {
     );
     await agentSettingsService.cancel('owner', 'operation');
     await agentSettingsService.close('owner');
-    expect(vi.mocked(invokeTraced).mock.calls).toEqual([
+    expect(vi.mocked(invoke).mock.calls).toEqual([
       [
         'agent_settings_auth_poll',
         { ...piOwnerArgs(), settingsId: 'owner', operationId: 'operation' },
@@ -213,13 +207,11 @@ describe('agent settings traced native boundary', () => {
       'fixture-answer-secret',
     );
     const raw = new Error('fixture-private-native-failure');
-    vi.mocked(invokeTraced).mockRejectedValueOnce(raw);
+    vi.mocked(invoke).mockRejectedValueOnce(raw);
     await expect(
       agentSettingsService.request('owner', { kind: 'read' }),
     ).rejects.toBe(raw);
     for (const log of logs) expect(log).not.toHaveBeenCalled();
-    // invokeTraced is the sole telemetry export in this mock: payloads must not
-    // be copied into an event/span/logger call alongside the native invocation.
-    expect(invokeTraced).toHaveBeenCalledTimes(3);
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 });

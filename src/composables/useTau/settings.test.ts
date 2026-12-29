@@ -1,22 +1,14 @@
-import { invoke } from '@tauri-apps/api/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import sessionControllerFixture from '../../../tests/support/session-controller';
 import { errorCopy } from '../../lib/error-copy';
+import { invoke } from '../../lib/native-transport';
 import handleResponse from '../../lib/pi/runtime/responses';
 import { state, type SessionController } from '../state';
 
 import { renameSession, selectEffort, selectModel } from './settings';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
-vi.mock('../../lib/telemetry', () => ({
-  invokeTraced: vi.fn(async () => undefined),
-  recordControllerTransition: vi.fn(),
-  recordRpcResponseAnomaly: vi.fn(),
-  recordStreamAggregate: vi.fn(),
-  startActionSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-  startRpcSpan: vi.fn(() => ({ context: undefined, end: vi.fn() })),
-}));
+vi.mock('../../lib/native-transport', () => ({ invoke: vi.fn() }));
 
 function deferred(): {
   promise: Promise<void>;

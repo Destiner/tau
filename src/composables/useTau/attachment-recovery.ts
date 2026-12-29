@@ -1,5 +1,5 @@
 import {
-  enableAttachmentDraftStore,
+  getAttachmentDraftStore,
   observeAttachmentDrafts,
   type DraftIdentity,
 } from '../../lib/attachment-store';
@@ -38,7 +38,7 @@ function attachmentIdentity(
 async function restoreAttachmentDrafts(
   isCurrent: () => boolean,
 ): Promise<void> {
-  const store = enableAttachmentDraftStore();
+  const store = getAttachmentDraftStore();
   if (!store) return;
   const recovered = await store.restore();
   if (!isCurrent()) return;

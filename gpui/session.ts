@@ -1,9 +1,9 @@
-import { computed, shallowRef } from 'vue';
+import { computed, shallowRef } from '@vue/reactivity';
 
 import { controllerByKey, type SessionSummary } from '../src/composables/state';
 import useTau from '../src/composables/useTau';
-import installBrowserSandbox from '../src/dev/browser-sandbox';
-import installPiScenarioAdapter from '../src/dev/pi-scenario-adapter';
+import createPiScenarioTransport from '../src/dev/pi-scenario-adapter';
+import createSandboxTransport from '../src/dev/sandbox';
 import { groupArchivedByTime } from '../src/lib/archived-groups';
 import { displayAttachmentText } from '../src/lib/attachment-references';
 import {
@@ -88,14 +88,11 @@ type Action =
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function createSession(scenario?: string, native?: NativeTransport) {
-  if (native) installNativeTransport(native);
-  else {
-    // Only the in-memory fixtures require Tauri's mocked window registry.
-    const location = { search: '' };
-    Object.assign(globalThis, { location, window: { crypto, location } });
-    if (scenario) installPiScenarioAdapter(scenario);
-    else installBrowserSandbox(90);
-  }
+  const fixture =
+    !native && scenario ? createPiScenarioTransport(scenario) : undefined;
+  installNativeTransport(
+    native ?? fixture?.transport ?? createSandboxTransport(90),
+  );
 
   const tau = useTau();
   const remote = createRemote(tau, !!native);
@@ -290,7 +287,7 @@ function createSession(scenario?: string, native?: NativeTransport) {
         }
         return;
       }
-      const tape = window.__TAU_PI_SCENARIO__;
+      const tape = fixture?.scenario;
       if (!tape) return;
       step = step.then(async () => {
         const next = tape.gates().find((g) => !g.released);
@@ -455,6 +452,7 @@ function createSession(scenario?: string, native?: NativeTransport) {
   }
 
   return {
+    scenario: fixture?.scenario,
     view,
     dispatch,
     initialize: tau.initialize,

@@ -1,6 +1,5 @@
 import { invoke } from '../native-transport';
 import { piOwnerArgs } from '../pi/ownership';
-import { invokeTraced } from '../telemetry';
 
 import type {
   SettingsAuthState,
@@ -73,19 +72,19 @@ function settingsRequest(request: SettingsRequest): SettingsRequest {
 }
 const agentSettingsService: SettingsService = {
   request: (ownerId, request) =>
-    invokeTraced('agent_settings_request', {
+    invoke('agent_settings_request', {
       ...piOwnerArgs(),
       settingsId: ownerId,
       request: settingsRequest(request),
     }),
   poll: (ownerId, operationId) =>
-    invokeTraced('agent_settings_auth_poll', {
+    invoke('agent_settings_auth_poll', {
       ...piOwnerArgs(),
       settingsId: ownerId,
       operationId,
     }),
   reply: (ownerId, operationId, promptId, value) =>
-    invokeTraced('agent_settings_auth_reply', {
+    invoke('agent_settings_auth_reply', {
       ...piOwnerArgs(),
       settingsId: ownerId,
       operationId,
@@ -100,13 +99,13 @@ const agentSettingsService: SettingsService = {
       promptId,
     }),
   cancel: (ownerId, operationId) =>
-    invokeTraced('agent_settings_cancel', {
+    invoke('agent_settings_cancel', {
       ...piOwnerArgs(),
       settingsId: ownerId,
       operationId,
     }),
   close: (ownerId) =>
-    invokeTraced('agent_settings_close', {
+    invoke('agent_settings_close', {
       ...piOwnerArgs(),
       settingsId: ownerId,
     }),

@@ -1,22 +1,15 @@
 import type { SessionController } from '../../composables/state';
-import { recordStreamAggregate } from '../telemetry';
-import type { PiRpcOutcome } from '../telemetry/attributes';
-import type { TraceContext } from '../telemetry/trace-context';
 
-// Each request owns its timeout and span; runtime/generation keys fence concurrent sessions.
-const RPC_SPAN_TIMEOUT_MS = 10 * 60 * 1000;
-
-interface PendingRpcSpan {
-  end: (outcome: PiRpcOutcome) => void;
-  context?: TraceContext;
+// Each request owns its timeout; runtime/generation keys fence concurrent sessions.
+const RPC_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
+interface PendingRpc {
   dispatchSnapshot: RpcDispatchSnapshot;
   method: string;
   timeoutHandle: ReturnType<typeof setTimeout>;
   startedAt: number;
 }
-
-const pendingRpcSpans = new Map<string, PendingRpcSpan>();
-// Command execution may outlive the telemetry span. Keep only its dispatch
+const pendingRpcs = new Map<string, PendingRpc>();
+// Command execution may outlive its request timeout. Keep only its dispatch
 // correlation until Pi replies or the owning runtime is released.
 const commandDispatches = new Set<string>();
 
@@ -33,31 +26,25 @@ function takeCommandDispatch(key: string): boolean {
 function discardCommandDispatch(key: string): void {
   commandDispatches.delete(key);
 }
-
-function rpcSpanKey(
+function rpcRequestKey(
   runtimeId: string,
   generation: number,
   requestId: string,
 ): string {
   return `${runtimeId}:${generation}:${requestId}`;
 }
-
-function registerPendingRpcSpan(
+function registerPendingRpc(
   key: string,
-  end: (outcome: PiRpcOutcome) => void,
   dispatchSnapshot: RpcDispatchSnapshot,
   method: string,
-  context?: TraceContext,
   onTimeout?: () => void,
 ): void {
-  endPendingRpcSpan(key, 'abandoned_duplicate_request');
+  finishPendingRpc(key);
   const timeoutHandle = setTimeout(() => {
-    endPendingRpcSpan(key, 'timeout');
+    finishPendingRpc(key);
     onTimeout?.();
-  }, RPC_SPAN_TIMEOUT_MS);
-  pendingRpcSpans.set(key, {
-    end,
-    context,
+  }, RPC_REQUEST_TIMEOUT_MS);
+  pendingRpcs.set(key, {
     dispatchSnapshot,
     method,
     timeoutHandle,
@@ -66,13 +53,13 @@ function registerPendingRpcSpan(
 }
 
 function pendingRpcCount(): number {
-  return pendingRpcSpans.size;
+  return pendingRpcs.size;
 }
 
 function oldestPendingRpcAgeMs(): number {
   const now = Date.now();
   let oldest = 0;
-  for (const pending of pendingRpcSpans.values()) {
+  for (const pending of pendingRpcs.values()) {
     const age = now - pending.startedAt;
     if (age > oldest) oldest = age;
   }
@@ -81,98 +68,34 @@ function oldestPendingRpcAgeMs(): number {
 
 interface EndPendingRpcResult {
   matched: boolean;
-  context?: TraceContext;
   dispatchSnapshot?: RpcDispatchSnapshot;
   method?: string;
 }
-
-function endPendingRpcSpan(
-  key: string,
-  outcome: PiRpcOutcome,
-): EndPendingRpcResult {
-  const pending = pendingRpcSpans.get(key);
+function finishPendingRpc(key: string): EndPendingRpcResult {
+  const pending = pendingRpcs.get(key);
   if (!pending) return { matched: false };
-  pendingRpcSpans.delete(key);
+  pendingRpcs.delete(key);
   clearTimeout(pending.timeoutHandle);
-  pending.end(outcome);
   return {
     matched: true,
-    context: pending.context,
     dispatchSnapshot: pending.dispatchSnapshot,
     method: pending.method,
   };
 }
-
-function abandonPendingRpcSpans(
+function abandonPendingRpcs(
   runtimeId: string,
   generation: number,
-  outcome: PiRpcOutcome,
   retainedRequestId?: string,
 ): void {
   const prefix = `${runtimeId}:${generation}:`;
-  for (const key of pendingRpcSpans.keys()) {
+  for (const key of pendingRpcs.keys()) {
     if (key.startsWith(prefix) && key !== `${prefix}${retainedRequestId}`)
-      endPendingRpcSpan(key, outcome);
+      finishPendingRpc(key);
   }
   for (const key of commandDispatches) {
     if (key.startsWith(prefix) && key !== `${prefix}${retainedRequestId}`)
       commandDispatches.delete(key);
   }
-}
-
-interface StreamAggregate {
-  deltaCount: number;
-  characterCount: number;
-  startedAt: number;
-  sessionId: string;
-  controllerId: string;
-}
-
-const streamAggregates = new Map<string, StreamAggregate>();
-
-function streamAggregateKey(runtimeId: string, generation: number): string {
-  return `${runtimeId}:${generation}`;
-}
-
-function resetStreamAggregate(runtimeId: string, generation: number): void {
-  streamAggregates.delete(streamAggregateKey(runtimeId, generation));
-}
-
-function recordStreamDelta(controller: SessionController, delta: string): void {
-  if (!delta) return;
-  const key = streamAggregateKey(controller.runtimeId, controller.generation);
-  const aggregate =
-    streamAggregates.get(key) ??
-    ({
-      deltaCount: 0,
-      characterCount: 0,
-      startedAt: Date.now(),
-      sessionId: controller.sessionId,
-      controllerId: controller.key,
-    } satisfies StreamAggregate);
-  aggregate.deltaCount += 1;
-  aggregate.characterCount += delta.length;
-  streamAggregates.set(key, aggregate);
-}
-
-function flushStreamAggregate(runtimeId: string, generation: number): void {
-  const key = streamAggregateKey(runtimeId, generation);
-  const aggregate = streamAggregates.get(key);
-  if (!aggregate) return;
-  streamAggregates.delete(key);
-  if (aggregate.deltaCount === 0) return;
-  recordStreamAggregate(
-    runtimeId,
-    generation,
-    aggregate.deltaCount,
-    aggregate.characterCount,
-    aggregate.startedAt,
-    Date.now(),
-    {
-      sessionId: aggregate.sessionId,
-      controllerId: aggregate.controllerId,
-    },
-  );
 }
 
 interface RpcDispatchSnapshot {
@@ -191,15 +114,12 @@ interface RpcDispatchSnapshot {
 }
 
 export {
-  rpcSpanKey,
-  registerPendingRpcSpan,
+  rpcRequestKey,
+  registerPendingRpc,
   pendingRpcCount,
   oldestPendingRpcAgeMs,
-  endPendingRpcSpan,
-  abandonPendingRpcSpans,
-  resetStreamAggregate,
-  recordStreamDelta,
-  flushStreamAggregate,
+  finishPendingRpc,
+  abandonPendingRpcs,
   retainCommandDispatch,
   takeCommandDispatch,
   discardCommandDispatch,

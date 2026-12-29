@@ -58,7 +58,7 @@ one fenced `text` block containing the whole prompt. Each block must be usable
 without this conversation:
 
 - Identify the actual repository working directory and describe Tau as a native
-  Tauri UI for Pi with Vue and Rust. Ask the agent to read `AGENTS.md`,
+  GPUI app for Pi with Rust services and a headless Bun TypeScript controller. Ask the agent to read `AGENTS.md`,
   `docs/quality.md`, and relevant repository docs.
 - Include the Linear identifier/link, complete report description, readable date
   with timezone, original `timeUnixNano` and exact session ID when present. State
@@ -100,13 +100,13 @@ source links/trace IDs in findings so another agent can reproduce the evidence.
 Tau telemetry contains operation names, lifecycle state, timings, outcomes,
 counts, and reviewed identifiers — never prompts, transcripts, paths, payloads,
 credentials, report descriptions, or raw errors. Metrics do not carry session IDs.
-Collection requires both admin mode and a configured Grafana connection; delivery
-is bounded and best-effort. There is no historical backfill when a user connects
-Grafana after encountering a problem.
+Legacy collection required both admin mode and a configured Grafana connection;
+delivery was bounded and best-effort. The current GPUI app has no cloud reporting
+or setup UI; do not promise fresh diagnostics or direct users to obsolete controls.
 
-Use deterministic Pi scenarios for reproduction after evidence gathering:
-`bun run repro -- --list` and `docs/reproduction.md`. If more evidence is needed,
-request a fresh reproduction with Grafana already connected, not a local file dump.
+Use deterministic GPUI scenarios for reproduction after evidence gathering; see
+`docs/reproduction.md`. If more evidence is needed, request a minimal description
+and app revision, not private profiles, conversations or a local file dump.
 
 ## Investigating and fixing selected reports
 

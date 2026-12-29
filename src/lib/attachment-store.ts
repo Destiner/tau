@@ -1,9 +1,9 @@
-import { isTauri } from '@tauri-apps/api/core';
-import { watch, type WatchStopHandle } from 'vue';
+import { type WatchStopHandle } from '@vue/reactivity';
 
 import type { ProjectSummary, SessionController } from '../composables/state';
 
 import type { Attachment, AttachmentDraft } from './attachments';
+import { watch } from './observation';
 
 interface DraftIdentity {
   projectPath: string;
@@ -51,96 +51,6 @@ interface AttachmentStorage {
 
 const storageError =
   'Attachments could not be saved for restart recovery. Keep this window open and try again.';
-
-function fileKeys(record?: StoredAttachmentRecord): Set<string> {
-  return new Set(
-    record
-      ? [
-          record.composer,
-          ...record.reviews,
-          ...(record.send ? [record.send] : []),
-        ]
-          .flatMap((draft) => draft.files)
-          .flatMap((file) => (file.blobKey ? [file.blobKey] : []))
-      : [],
-  );
-}
-
-function request<T>(operation: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    operation.onsuccess = (): void => resolve(operation.result);
-    operation.onerror = (): void => reject(new Error(storageError));
-  });
-}
-
-function completed(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = (): void => resolve();
-    transaction.onerror = transaction.onabort = (): void =>
-      reject(new Error(storageError));
-  });
-}
-
-function indexedDbStorage(): AttachmentStorage {
-  let database: Promise<IDBDatabase> | undefined;
-  function open(): Promise<IDBDatabase> {
-    database ??= new Promise((resolve, reject) => {
-      const operation = indexedDB.open('tau-attachment-drafts-v1', 1);
-      operation.onupgradeneeded = (): void => {
-        operation.result.createObjectStore('drafts', { keyPath: 'id' });
-        operation.result.createObjectStore('bytes');
-      };
-      operation.onsuccess = (): void => {
-        operation.result.onversionchange = (): void => operation.result.close();
-        resolve(operation.result);
-      };
-      operation.onerror = operation.onblocked = (): void =>
-        reject(new Error(storageError));
-    });
-    return database;
-  }
-  return {
-    async read(): Promise<StoredAttachmentRecord[]> {
-      const db = await open();
-      return request(db.transaction('drafts').objectStore('drafts').getAll());
-    },
-    async bytes(key): Promise<ArrayBuffer | undefined> {
-      const db = await open();
-      return request(db.transaction('bytes').objectStore('bytes').get(key));
-    },
-    async commit(id, record, bytes, superseded = []): Promise<void> {
-      const db = await open();
-      const transaction = db.transaction(['drafts', 'bytes'], 'readwrite');
-      const done = completed(transaction);
-      const drafts = transaction.objectStore('drafts');
-      const blobs = transaction.objectStore('bytes');
-      for (const obsoleteId of superseded) {
-        if (obsoleteId === id) continue;
-        const obsolete = drafts.get(obsoleteId) as IDBRequest<
-          StoredAttachmentRecord | undefined
-        >;
-        obsolete.onsuccess = (): void => {
-          for (const key of fileKeys(obsolete.result)) blobs.delete(key);
-          drafts.delete(obsoleteId);
-        };
-      }
-      const previous = drafts.get(id) as IDBRequest<
-        StoredAttachmentRecord | undefined
-      >;
-      previous.onsuccess = (): void => {
-        const oldKeys = fileKeys(previous.result);
-        const nextKeys = fileKeys(record);
-        for (const key of oldKeys) if (!nextKeys.has(key)) blobs.delete(key);
-        for (const key of nextKeys) {
-          if (!oldKeys.has(key)) blobs.put(bytes.get(key), key);
-        }
-        if (record) drafts.put(record);
-        else drafts.delete(id);
-      };
-      await done;
-    },
-  };
-}
 
 class AttachmentDraftStore {
   private tail: Promise<void> = Promise.resolve();
@@ -415,11 +325,7 @@ function installAttachmentDraftStorage(storage: AttachmentStorage): {
   };
 }
 
-function enableAttachmentDraftStore(): AttachmentDraftStore | undefined {
-  // Browser fixtures and disposable native development must never reuse drafts.
-  if (!import.meta.env?.DEV && isTauri() && typeof indexedDB !== 'undefined') {
-    activeStore ??= new AttachmentDraftStore(indexedDbStorage());
-  }
+function getAttachmentDraftStore(): AttachmentDraftStore | undefined {
   return activeStore;
 }
 
@@ -558,7 +464,7 @@ function stopAttachmentDraftObservation(): void {
 
 export {
   AttachmentDraftStore,
-  enableAttachmentDraftStore,
+  getAttachmentDraftStore,
   installAttachmentDraftStorage,
   observeAttachmentDrafts,
   flushAttachmentDrafts,

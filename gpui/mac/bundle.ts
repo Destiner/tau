@@ -48,11 +48,6 @@ async function bundle(): Promise<void> {
       write: false,
       define: {
         'process.env.NODE_ENV': JSON.stringify('production'),
-        'import.meta.env': JSON.stringify({
-          DEV: false,
-          PROD: true,
-          TAURI_ENV_PLATFORM: 'macos',
-        }),
       },
     });
     const artifact = result.outputs[0];

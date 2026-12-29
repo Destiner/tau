@@ -1,6 +1,6 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
 
-import { computed, shallowRef, watch, type ComputedRef } from 'vue';
+import { computed, shallowRef, type ComputedRef } from '@vue/reactivity';
 
 import type { SessionController } from '../src/composables/state';
 import type useTau from '../src/composables/useTau';
@@ -17,6 +17,7 @@ import {
   type Attachment,
   type AttachmentDraft,
 } from '../src/lib/attachments';
+import { watch } from '../src/lib/observation';
 
 import { attachmentDraftLimits } from './attachment-drafts';
 import {
