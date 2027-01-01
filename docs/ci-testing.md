@@ -19,7 +19,9 @@ availability affect timings; the topology is not a speed guarantee.
 
 ## Apple Silicon checks
 
-The separate [GPUI Mac workflow](../.github/workflows/gpui-mac.yml) checks the
+Pull requests run only on Linux. The [GPUI Mac workflow](../.github/workflows/gpui-mac.yml)
+runs only during releases or on manual dispatch. For a check without release credentials, run
+`gh workflow run gpui-mac.yml --ref main` without `sign_commit`. It checks the
 production and preview bundles, Launch Services and the desktop runtime using a
 disposable `HOME` and loopback Pi provider. It is not part of the Linux `check`
 aggregate. See [Mac verification](../gpui/mac/README.md#verification) and

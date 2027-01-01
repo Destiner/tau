@@ -2,7 +2,7 @@
 
 ## GPUI signing and notarization
 
-`bun run build:macos` builds an ad-hoc [Mac desktop app](../gpui/mac/README.md). The [Apple Silicon workflow](../.github/workflows/gpui-mac.yml) tests it, then uses a disposable, self-signed identity to rehearse signing a copy, creating a DMG and checking the mounted app. PRs, pushes and manual runs with an empty `sign_commit` do not use release credentials.
+`bun run build:macos` builds an ad-hoc [Mac desktop app](../gpui/mac/README.md). The [Apple Silicon workflow](../.github/workflows/gpui-mac.yml) tests it, then uses a disposable, self-signed identity to rehearse signing a copy, creating a DMG and checking the mounted app. Manual runs with an empty `sign_commit` do not use release credentials.
 
 To verify Developer ID signing **without releasing**, after approval dispatch this workflow on `main` with the reviewed, full 40-character current main SHA:
 
