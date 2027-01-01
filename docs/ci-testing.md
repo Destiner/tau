@@ -2,8 +2,8 @@
 
 ## Pull-request gates
 
-[PR CI](../.github/workflows/ci.yml) runs on [Boat GitHub Actions runners](https://docs.boat.dev/ci)
-(fresh Ubuntu VMs). Its parallel lanes are:
+[PR CI](../.github/workflows/ci.yml) runs on GitHub-hosted Ubuntu runners.
+Its parallel lanes are:
 
 - `controller`: frozen Bun install, `bun run lint`, `bun run typecheck`, `bun run test`
   (Vitest unit tests and Node settings-helper tests), `bun run test:gpui` and
@@ -17,16 +17,11 @@ remain frozen; Bun caches downloads, not `node_modules`. Rust cache identity inc
 compiler, platform and dependency inputs. Cache warmth, host contention and runner
 availability affect timings; the topology is not a speed guarantee.
 
-The Boat CI GitHub App must have repository access and a linked paid Boat account.
-Public repositories also need public CI and allowed actors configured in Boat.
-No Boat API key or sandbox environment is needed by the workflow. Inspect runner
-setup with `boat ci --repo Destiner/tau` and `boat ci repos`.
-
 ## Apple Silicon checks
 
 The separate [GPUI Mac workflow](../.github/workflows/gpui-mac.yml) checks the
 production and preview bundles, Launch Services and the desktop runtime using a
-disposable `HOME` and loopback Pi provider. It is not part of the Boat `check`
+disposable `HOME` and loopback Pi provider. It is not part of the Linux `check`
 aggregate. See [Mac verification](../gpui/mac/README.md#verification) and
 [release infrastructure](releases.md) for signing/notarization boundaries.
 
