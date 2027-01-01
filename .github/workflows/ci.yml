@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   controller:
-    runs-on: boat
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -38,7 +38,7 @@ jobs:
       - run: bun run test:gpui:bench
 
   native:
-    runs-on: boat
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -68,7 +68,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native -> target
-          key: boat-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain*') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain*') }}
       - run: cargo fmt --check --manifest-path native/Cargo.toml
       - run: cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path native/Cargo.toml
@@ -76,7 +76,7 @@ jobs:
   check:
     if: always()
     needs: [controller, native]
-    runs-on: boat
+    runs-on: ubuntu-latest
     steps:
       - name: Require all lanes to pass
         env:
