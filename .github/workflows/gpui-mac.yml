@@ -1,10 +1,6 @@
 name: Tau GPUI · Apple Silicon
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
   workflow_call:
     inputs:
       sign_commit:
